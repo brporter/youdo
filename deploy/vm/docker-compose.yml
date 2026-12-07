@@ -1,0 +1,37 @@
+name: youdo
+services:
+  app:
+    image: ${YOUDO_IMAGE:-youdo:vm}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://youdo:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/youdo
+      YOUDO_ACCESS_KEY: ${YOUDO_ACCESS_KEY:?set YOUDO_ACCESS_KEY in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+    labels:
+      com.centurylinklabs.watchtower.enable: "${YOUDO_WATCHTOWER:-false}"
+    networks:
+      default: {}
+      web:
+        aliases: [youdo]
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: youdo
+      POSTGRES_DB: youdo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U youdo -d youdo"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+volumes:
+  pgdata:
+networks:
+  web:
+    external: true

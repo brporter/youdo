@@ -1,0 +1,15 @@
+*
+!Dockerfile
+!package.json
+!package-lock.json
+!index.html
+!src/
+!src/**
+!backend/
+!backend/Cargo.toml
+!backend/Cargo.lock
+!backend/build.rs
+!backend/migrations/
+!backend/migrations/**
+!backend/src/
+!backend/src/**

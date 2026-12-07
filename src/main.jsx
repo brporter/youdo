@@ -1,0 +1,495 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Icon } from './icons';
+import { IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, WorkspaceDialog } from './panels';
+import {
+  completeTask, createTask, dateKey, emptyWorkspace, INBOX, listName, moveItem, plusDays,
+  prettyDate, readWorkspace, reopenTask, scheduledDate, sortTasks, STORAGE_KEY,
+  suggestions, updateTask, views, visibleTasks, writeWorkspace,
+} from './tasks';
+import { mergeWorkspaces, sameValue, SYNC_EVENT } from './sync';
+import { useSync } from './useSync';
+import './style.css';
+
+const saveError = 'Changes could not be saved to this browser. Try again.';
+const emptyMessages = {
+  today: ['Your day is open', 'Add a task or open Suggestions to choose work from your lists.'],
+  inbox: ['Inbox is empty', 'Add a task here to capture it for later.'],
+  upcoming: ['Nothing scheduled', 'Add a task with a due date to see it here.'],
+  priority: ['No priority tasks', 'Flag a task to see it here.'],
+  completed: ['No completed tasks', 'Tasks you finish will appear here.'],
+};
+
+function TaskRow({ task, today, source, open, complete, prioritize }) {
+  const done = Boolean(task.completedAt);
+  const date = scheduledDate(task);
+  const overdue = !done && date && date < today;
+  return <li className={'task-row' + (done ? ' task-done' : '')}>
+    <label className="task-check-target">
+      <input className="task-check" type="checkbox" checked={done}
+        aria-label={(done ? 'Reopen ' : 'Complete ') + task.title} onChange={() => complete(task.id)} />
+    </label>
+    <button className="task-title" type="button" onClick={event => open(task.id, event.currentTarget)}>
+      <span>{task.title}</span>
+      <span className="task-meta">
+        {source && <span><Icon name="list" size={13} />{source}</span>}
+        {date && <span className={overdue ? 'overdue' : undefined}>
+          <Icon name={task.due ? 'calendar' : 'bell'} size={13} />
+          {overdue ? 'Overdue · ' : ''}{date === today ? 'Today' : prettyDate(date)}
+        </span>}
+        {task.steps.length > 0 && <span><Icon name="check" size={13} />
+          {task.steps.filter(step => step.done).length} of {task.steps.length} steps</span>}
+        {task.repeat && <span><Icon name="repeat" size={13} />Repeats</span>}
+      </span>
+    </button>
+    <IconButton icon="flag" label={'Priority for ' + task.title} aria-pressed={task.priority}
+      onClick={() => prioritize(task.id)} />
+  </li>;
+}
+
+function Composer({ view, today, add, error, inputRef }) {
+  const [title, setTitle] = useState('');
+  const [due, setDue] = useState(view === 'upcoming' ? today : '');
+  const [priority, setPriority] = useState(view === 'priority');
+  const [options, setOptions] = useState(view === 'upcoming');
+  return <form className="composer" onSubmit={event => {
+    event.preventDefault();
+    if (!title.trim() || (view === 'upcoming' && !due)) return;
+    if (add({ title: title.trim(), due, priority })) {
+      setTitle('');
+      setDue(view === 'upcoming' ? today : '');
+      setPriority(view === 'priority');
+      inputRef.current?.focus();
+    }
+  }}>
+    <div className="composer-line">
+      <Icon name="plus" size={20} />
+      <input ref={inputRef} aria-label="Task title" placeholder="Add a task" value={title} required
+        onChange={event => setTitle(event.target.value)} />
+      {view !== 'upcoming' && <IconButton icon="calendar" label="Capture options" aria-expanded={options}
+        onClick={() => setOptions(!options)} />}
+      <button className="button primary" disabled={!title.trim() || (view === 'upcoming' && !due)}>Add task</button>
+    </div>
+    {options && <div className="composer-options">
+      <label>Due date<input type="date" value={due} required={view === 'upcoming'} onChange={event => setDue(event.target.value)} /></label>
+      {view !== 'priority' && <label className="checkbox-label"><input type="checkbox" checked={priority}
+        onChange={event => setPriority(event.target.checked)} />Mark as priority</label>}
+    </div>}
+    {error && <p className="error composer-error" role="alert">{error}</p>}
+  </form>;
+}
+
+function useWorkspace() {
+  const [state, setState] = useState(() => {
+    try { return { data: readWorkspace(), loadError: '' }; }
+    catch { return { data: emptyWorkspace(), loadError: 'Your saved tasks could not be loaded. Reload to try again.' }; }
+  });
+  useEffect(() => {
+    function refresh(event) {
+      if (event.type === 'storage' && event.key !== STORAGE_KEY && event.key !== null) return;
+      try { setState({ data: readWorkspace(), loadError: '' }); }
+      catch { setState(previous => ({ ...previous, loadError: 'Your saved tasks could not be loaded. Reload to try again.' })); }
+    }
+    window.addEventListener('storage', refresh);
+    window.addEventListener(SYNC_EVENT, refresh);
+    return () => {
+      window.removeEventListener('storage', refresh);
+      window.removeEventListener(SYNC_EVENT, refresh);
+    };
+  }, []);
+  return [state, setState];
+}
+
+function App() {
+  const [{ data, loadError }, setWorkspace] = useWorkspace();
+  const sync = useSync(data);
+  const [view, setView] = useState('today');
+  const [query, setQuery] = useState('');
+  const [pane, setPane] = useState(null);
+  const [drawer, setDrawer] = useState(false);
+  const [dialog, setDialog] = useState(null);
+  const [clock, setClock] = useState(Date.now);
+  const [completedOpen, setCompletedOpen] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  const [undoEntry, setUndoEntry] = useState(null);
+  const [failure, setFailure] = useState(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const focusReturn = useRef(null);
+  const afterRender = useRef(null);
+  const viewHeading = useRef(null);
+  const composerInput = useRef(null);
+  const paneBack = useRef(null);
+  const suggestionEmpty = useRef(null);
+  const undoButton = useRef(null);
+  const main = useRef(null);
+  const scrollPosition = useRef(0);
+  const today = dateKey(new Date(clock));
+  const activeList = data.lists.find(list => list.id === view);
+  const activeView = views.find(item => item.id === view);
+  const activeTask = data.tasks.find(task => task.id === pane?.id);
+  const showPane = pane?.kind === 'suggestions' || Boolean(activeTask);
+  const contextError = location => failure?.location === location ? failure.message : '';
+
+  function commit(transform, message, { undoable = false, location = 'main' } = {}) {
+    try {
+      const before = readWorkspace();
+      const after = transform(before);
+      if (after === before) return false;
+      writeWorkspace(after);
+      setWorkspace({ data: after, loadError: '' });
+      setFailure(null);
+      if (undoable) setUndoEntry({ before, after });
+      else setUndoEntry(null);
+      setFeedback(message ? { message } : null);
+      return true;
+    } catch {
+      setFailure({ location, message: saveError });
+      return false;
+    }
+  }
+
+  useEffect(() => {
+    if (!feedback || undoEntry) return;
+    const timer = window.setTimeout(() => setFeedback(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [feedback, undoEntry]);
+
+  function undo() {
+    if (!undoEntry) return;
+    try {
+      if (!sameValue(readWorkspace(), undoEntry.after)) {
+        setUndoEntry(null);
+        setFeedback({ message: 'Undo is no longer available because the workspace changed.' });
+        return;
+      }
+      writeWorkspace(undoEntry.before);
+      setWorkspace({ data: undoEntry.before, loadError: '' });
+      setUndoEntry(null);
+      setFailure(null);
+      setFeedback({ message: 'Change undone' });
+      requestAnimationFrame(() => (showPane ? paneBack.current : viewHeading.current)?.focus());
+    } catch { setFailure({ location: 'undo', message: saveError }); }
+  }
+
+  useEffect(() => {
+    function tick() { setClock(Date.now()); }
+    const id = window.setInterval(tick, 5_000);
+    const now = new Date();
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const rollover = window.setTimeout(tick, Math.max(0, midnight.getTime() - now.getTime()));
+    window.addEventListener('focus', tick);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      window.clearTimeout(rollover);
+      window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [today]);
+
+  // A reminder stays visible until dismissed, including after a reload.
+  useEffect(() => {
+    if (!data.tasks.some(task => !task.completedAt && !task.reminderDelivered && task.reminder !== null && task.reminder <= clock)) return;
+    try {
+      const current = readWorkspace();
+      const updated = {
+        ...current, tasks: current.tasks.map(task => !task.completedAt && !task.reminderDelivered &&
+          task.reminder !== null && task.reminder <= clock ? { ...task, reminderDelivered: true } : task),
+      };
+      if (sameValue(current, updated)) return;
+      writeWorkspace(updated);
+      setWorkspace({ data: updated, loadError: '' });
+      // Keep an existing undo available when only delivery flags changed.
+      setUndoEntry(entry => entry && sameValue(entry.after, current) ? {
+        before: { ...entry.before, tasks: entry.before.tasks.map(task => {
+          const delivered = updated.tasks.find(item => item.id === task.id);
+          return delivered?.reminder === task.reminder && delivered.reminderDelivered
+            ? { ...task, reminderDelivered: true } : task;
+        }) }, after: updated,
+      } : entry);
+      setFailure(previous => previous?.location === 'reminder' ? null : previous);
+    } catch { setFailure({ location: 'reminder', message: 'Reminder status could not be saved. YouDo will retry.' }); }
+  }, [clock, data]);
+
+  useEffect(() => {
+    if (activeList || activeView || view === 'search') return;
+    setView(INBOX);
+  }, [activeList, activeView, view]);
+
+  useLayoutEffect(() => {
+    const action = afterRender.current;
+    afterRender.current = null;
+    action?.();
+  });
+
+  function navigate(id, closeDrawer = true) {
+    setView(id);
+    setPane(null);
+    setFailure(null);
+    setCompletedOpen(false);
+    setMenuOpen(false);
+    if (closeDrawer) {
+      setDrawer(false);
+      if (id === view && !showPane && !drawer) viewHeading.current?.focus();
+      else afterRender.current = () => viewHeading.current?.focus();
+    }
+    if (main.current) main.current.scrollTop = 0;
+  }
+
+  function openPane(next, opener) {
+    focusReturn.current = opener;
+    scrollPosition.current = main.current?.scrollTop ?? 0;
+    setPane(next);
+    setFailure(null);
+    afterRender.current = () => paneBack.current?.focus();
+  }
+
+  function closePane() {
+    setPane(null);
+    setFailure(null);
+    afterRender.current = () => {
+      if (main.current) main.current.scrollTop = scrollPosition.current;
+      const target = focusReturn.current?.isConnected ? focusReturn.current : viewHeading.current;
+      target?.focus({ preventScroll: true });
+    };
+  }
+
+  function openDialog(next) {
+    setFailure(null);
+    setMenuOpen(false);
+    setDrawer(false);
+    setDialog(next);
+  }
+
+  function closeDialog() {
+    setDialog(null);
+    setFailure(null);
+  }
+
+  function addTask(fields) {
+    const task = createTask({ ...fields, listId: activeList?.id ?? INBOX, selectedDate: view === 'today' ? dateKey() : '' });
+    return commit(current => ({ ...current, tasks: [...current.tasks, task] }), 'Task added', { location: 'composer' });
+  }
+
+  function changeTask(id, changes, message, location = 'main') {
+    return commit(current => current.tasks.some(task => task.id === id) ? updateTask(current, id, changes) : current,
+      message, { location });
+  }
+
+  function toggleToday(id) {
+    const selected = data.tasks.find(task => task.id === id)?.selectedDate === dateKey();
+    const source = document.activeElement;
+    if (changeTask(id, { selectedDate: selected ? '' : dateKey() },
+      selected ? 'Removed from Today' : 'Added to Today', 'pane') && pane?.kind === 'suggestions') {
+      requestAnimationFrame(() => {
+        if (!source?.isConnected) {
+          (document.querySelector('.suggestions button') ?? suggestionEmpty.current ?? paneBack.current)?.focus();
+        }
+      });
+    }
+  }
+
+  function toggleCompletion(id) {
+    const task = data.tasks.find(item => item.id === id);
+    if (!task) return;
+    if (task.completedAt && task.successorId) {
+      const successor = data.tasks.find(item => item.id === task.successorId);
+      if (!successor || successor.completedAt) {
+        setFeedback({ message: 'Only the latest occurrence with an open successor can be reopened.' });
+        return;
+      }
+      openDialog({ kind: 'reopen', id, successorId: successor.id, successorTitle: successor.title, successorDue: successor.due });
+      return;
+    }
+    const now = Date.now();
+    const source = document.activeElement;
+    const saved = commit(current => {
+      const latest = current.tasks.find(item => item.id === id);
+      if (!latest || latest.completedAt !== task.completedAt) return current;
+      return latest.completedAt ? reopenTask(current, latest) : completeTask(current, latest, now);
+    }, task.completedAt ? 'Task reopened' : 'Task completed', { undoable: true });
+    if (saved) requestAnimationFrame(() => {
+      if (!source?.isConnected) undoButton.current?.focus();
+    });
+  }
+
+  function deleteTask(id) {
+    if (commit(current => ({ ...current, tasks: current.tasks.filter(task => task.id !== id) }),
+      'Task deleted', { undoable: true, location: 'pane' })) closePane();
+  }
+
+  const todo = sortTasks(visibleTasks(data.tasks, view, today, query), activeList?.sort);
+  const open = todo.filter(task => !task.completedAt);
+  const completed = todo.filter(task => task.completedAt);
+  const suggested = pane?.kind === 'suggestions' ? suggestions(data.tasks, today) : [];
+  const reminders = data.tasks.filter(task => task.reminderDelivered && !task.reminderDismissed && !task.completedAt);
+  const heading = activeView?.label ?? activeList?.name ?? 'Search';
+  const icon = activeView?.icon ?? (activeList ? 'list' : 'search');
+  const todayDate = prettyDate(today, { weekday: 'long', month: 'long', day: 'numeric' });
+  const subtitle = view === 'today' ? todayDate : view === 'search' ? null : ({
+    inbox: 'Tasks without a list', upcoming: 'Due dates and reminders', priority: 'Flagged tasks', completed: 'Finished tasks across your lists',
+  })[view];
+  const empty = view === 'search' ? (query.trim() ? ['No matching tasks', 'Try another title, step, note, or hashtag.'] : ['Search your tasks', 'Enter a title, step, note, or hashtag.'])
+    : emptyMessages[view] ?? ['This list is empty', 'Add a task to get started.'];
+  const sidebarProps = { data, view, navigate, openDialog, query, setQuery, syncStatus: sync.status.kind };
+  const siblingLists = activeList ? data.lists.filter(list => list.groupId === activeList.groupId) : [];
+  const listIndex = siblingLists.findIndex(list => list.id === view);
+
+  function renderRows(tasks) {
+    return <ul className="task-list">{tasks.map(task => <TaskRow key={task.id} task={task} today={today}
+      source={activeList || view === INBOX ? '' : listName(data.lists, task.listId)}
+      open={(id, opener) => openPane({ kind: 'task', id }, opener)} complete={toggleCompletion}
+      prioritize={id => changeTask(id, { priority: !task.priority }, task.priority ? 'Priority removed' : 'Marked as priority')} />)}</ul>;
+  }
+
+  return <div className={'workspace' + (showPane ? ' has-pane' : '')} onKeyDown={event => {
+    if (event.key === 'Escape' && !dialog && !drawer) {
+      if (menuOpen) { setMenuOpen(false); return; }
+      if (showPane) { event.preventDefault(); closePane(); }
+    }
+  }}>
+    <aside className="sidebar"><Sidebar {...sidebarProps} /></aside>
+    <main ref={main} className="main-content">
+      <div className="mobile-bar">
+        <button className="button secondary" onClick={() => setDrawer(true)}><Icon name="list" size={17} />Lists</button>
+        <div className="brand"><Icon name="logo" size={25} /><span>YouDo</span></div>
+      </div>
+      <div className="content-inner">
+        {loadError && <p className="error banner" role="alert">{loadError}</p>}
+        {sync.status.kind === 'conflict' && <div className="sync-banner">
+          <p role="status">This device and the server have conflicting changes.</p>
+          <button className="button secondary" onClick={() => openDialog({ kind: 'workspace' })}>Resolve conflict</button>
+        </div>}
+        <header className="view-header">
+          <div className="view-heading">
+            <span className="view-icon"><Icon name={icon} size={25}/></span>
+            <div><h1 ref={viewHeading} tabIndex={-1}>{heading}</h1>{subtitle && <p>{subtitle}</p>}</div>
+          </div>
+          {view === 'today' && <button className="button secondary" aria-expanded={pane?.kind === 'suggestions'}
+            onClick={event => pane?.kind === 'suggestions' ? closePane() : openPane({ kind: 'suggestions' }, event.currentTarget)}>
+            <Icon name="bulb" size={18} />Suggestions
+          </button>}
+          {activeList && <div className="list-tools">
+            <label className="sort-field"><Icon name="sort" size={18} /><select aria-label="Sort tasks" value={activeList.sort}
+              onChange={event => {
+                const sort = event.target.value;
+                commit(current => ({ ...current, lists: current.lists.map(list => list.id === view ? { ...list, sort } : list) }), 'Sort order saved');
+              }}>
+              <option value="manual">Manual order</option><option value="date">Due date</option>
+              <option value="priority">Priority</option><option value="title">Title</option>
+            </select></label>
+            <div className="menu-anchor">
+              <IconButton icon="more" label="List options" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)} />
+              {menuOpen && <div className="popover">
+                <button onClick={() => openDialog({ kind: 'editList', id: view })}>Edit list</button>
+                <button disabled={listIndex <= 0} onClick={() => {
+                  commit(current => ({ ...current, lists: moveItem(current.lists, view, -1, list => list.groupId === activeList.groupId) }), 'List moved');
+                }}>Move list up</button>
+                <button disabled={listIndex >= siblingLists.length - 1} onClick={() => {
+                  commit(current => ({ ...current, lists: moveItem(current.lists, view, 1, list => list.groupId === activeList.groupId) }), 'List moved');
+                }}>Move list down</button>
+              </div>}
+            </div>
+          </div>}
+        </header>
+        {view === 'search' && <div className="content-search search"><Icon name="search" size={18} />
+          <input aria-label="Search all tasks" value={query} placeholder="Search titles, notes, steps, and hashtags"
+            onChange={event => setQuery(event.target.value)} />
+          {query && <IconButton icon="close" label="Clear search" onClick={() => setQuery('')} />}
+        </div>}
+        {view !== 'completed' && view !== 'search' &&
+          <Composer key={view} view={view} today={today} add={addTask} error={contextError('composer')} inputRef={composerInput} />}
+        {contextError('main') && <p className="error banner" role="alert">{contextError('main')}</p>}
+        {contextError('reminder') && <p className="error banner" role="alert">{contextError('reminder')}</p>}
+        {!!reminders.length && <section className="reminders" aria-label="Reminders" aria-live="polite">
+          {reminders.map(task => <div key={task.id} className="reminder">
+            <Icon name="bell" size={18} /><div><strong>Reminder</strong>
+              <button className="link-button" onClick={event => openPane({ kind: 'task', id: task.id }, event.currentTarget)}>{task.title}</button>
+            </div><IconButton icon="close" label={'Dismiss reminder for ' + task.title}
+              onClick={() => changeTask(task.id, { reminderDismissed: true }, 'Reminder dismissed')} />
+          </div>)}
+        </section>}
+        {!todo.length && <div className="empty-state">
+          <span className="empty-icon"><Icon name={icon} size={30} /></span>
+          <h2>{empty[0]}</h2><p>{empty[1]}</p>
+        </div>}
+        {view === 'upcoming' && [
+          ['Overdue', task => scheduledDate(task) < today], ['Today', task => scheduledDate(task) === today],
+          ['Tomorrow', task => scheduledDate(task) === plusDays(today, 1)], ['Later', task => scheduledDate(task) > plusDays(today, 1)],
+        ].map(([name, filter]) => {
+          const tasks = sortTasks(open.filter(filter), 'date');
+          return tasks.length > 0 && <section className="task-section" key={name}><h2>{name}</h2>{renderRows(tasks)}</section>;
+        })}
+        {view !== 'upcoming' && (view === 'completed' || view === 'search' ? renderRows(todo) : renderRows(open))}
+        {view !== 'search' && view !== 'completed' && !!completed.length && <section className="completed-section">
+          <button className="completed-toggle" aria-expanded={completedOpen} onClick={() => setCompletedOpen(!completedOpen)}>
+            <Icon name={completedOpen ? 'down' : 'right'} size={16} />Completed <span>{completed.length}</span>
+          </button>
+          {completedOpen && renderRows(completed)}
+        </section>}
+      </div>
+    </main>
+    {showPane && <aside className="side-pane" aria-label={activeTask ? 'Task details' : 'Suggestions'}>
+      <header className="pane-header">
+        <button ref={paneBack} type="button" className="icon-button pane-back" aria-label="Back to list" onClick={closePane}>
+          <Icon name="back" size={19} />
+        </button>
+        <h2>{activeTask ? 'Task details' : 'Suggestions'}</h2>
+      </header>
+      {activeTask ? <TaskEditor key={activeTask.id} task={activeTask} data={data} today={today}
+        save={(id, changes) => changeTask(id, changes, 'Task saved', 'pane')}
+        plan={toggleToday} remove={deleteTask} error={contextError('pane')}
+        sort={activeTask.listId === activeList?.id ? activeList?.sort : undefined} reorder={(id, direction) => commit(current => ({
+          ...current, tasks: moveItem(current.tasks, id, direction, item => item.listId === view && !item.completedAt),
+        }), 'Task order saved', { location: 'pane' })} />
+        : <>
+          <p className="pane-description">Choose tasks from your lists to work on today.</p>
+          {contextError('pane') && <p className="error banner" role="alert">{contextError('pane')}</p>}
+          <SuggestionPanel suggestions={suggested} lists={data.lists} plan={toggleToday} notice={suggestionEmpty} />
+        </>}
+    </aside>}
+    {drawer && <Modal title="Lists" close={() => setDrawer(false)} drawer><Sidebar {...sidebarProps} /></Modal>}
+    {dialog?.kind === 'reopen' && <Modal title="Reopen repeating task?" close={closeDialog}>
+      <p>This will remove its next occurrence, <strong>{dialog.successorTitle}</strong>
+        {dialog.successorDue ? ' · ' + prettyDate(dialog.successorDue) : ''}.</p>
+      {contextError('dialog') && <p className="error" role="alert">{contextError('dialog')}</p>}
+      <div className="dialog-actions">
+        <button className="button secondary" onClick={closeDialog}>Cancel</button>
+        <button className="button primary" onClick={() => {
+          if (commit(current => {
+            const task = current.tasks.find(item => item.id === dialog.id);
+            const successor = current.tasks.find(item => item.id === dialog.successorId);
+            if (!task?.completedAt || !successor || task.successorId !== successor.id || successor.completedAt) return current;
+            return reopenTask(current, task);
+          }, 'Task reopened', { undoable: true, location: 'dialog' })) closeDialog();
+          else setFeedback({ message: 'The occurrence may have changed. Refresh the task and try again.' });
+        }}>Reopen task</button>
+      </div>
+    </Modal>}
+    {dialog?.kind === 'workspace' && <WorkspaceDialog close={closeDialog} data={data} sync={sync} error={contextError('dialog')}
+      importWorkspace={backup => {
+        const current = readWorkspace();
+        const merged = mergeWorkspaces(emptyWorkspace(), current, backup);
+        if (!merged) throw new Error('Some imported records differ from records already in this workspace.');
+        if (sameValue(current, merged)) return 'This backup is already in your workspace.';
+        if (commit(latest => {
+          const next = mergeWorkspaces(emptyWorkspace(), latest, backup);
+          if (!next) throw new Error('Workspace changed during import');
+          return next;
+        }, 'Workspace imported', { location: 'dialog', undoable: true })) return 'Workspace imported.';
+        return '';
+      }} />}
+    {dialog && !['reopen', 'workspace'].includes(dialog.kind) && <ListDialog key={dialog.kind + (dialog.id ?? '')}
+      dialog={dialog} data={data} close={closeDialog} commit={(transform, message, options) =>
+        commit(transform, message, { ...options, location: 'dialog' })}
+      navigate={navigate} setDialog={openDialog} error={contextError('dialog')} />}
+    <div className="status-region" role="status" aria-live="polite">{feedback?.message}</div>
+    {feedback && <div className="toast">
+      <span>{feedback.message}</span>{undoEntry && <button ref={undoButton} className="button undo" onClick={undo}>Undo</button>}
+      <IconButton icon="close" label="Dismiss message" onClick={() => { setFeedback(null); setUndoEntry(null); }} />
+      {contextError('undo') && <span className="toast-error" role="alert">{contextError('undo')}</span>}
+    </div>}
+  </div>;
+}
+
+createRoot(document.getElementById('root')).render(<App />);

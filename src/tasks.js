@@ -1,0 +1,187 @@
+export const STORAGE_KEY = 'youdo.workspace.v1';
+export const INBOX = 'inbox';
+export const views = [
+  { id: 'today', label: 'Today', icon: 'sun' },
+  { id: 'inbox', label: 'Inbox', icon: 'inbox' },
+  { id: 'upcoming', label: 'Upcoming', icon: 'calendar' },
+  { id: 'priority', label: 'Priority', icon: 'flag' },
+  { id: 'completed', label: 'Completed', icon: 'checkCircle' },
+];
+
+export function emptyWorkspace() {
+  return { tasks: [], lists: [], groups: [] };
+}
+
+export function isWorkspace(data) {
+  return Array.isArray(data?.tasks) && Array.isArray(data.lists) && Array.isArray(data.groups);
+}
+
+export function readWorkspaceRecord() {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if (raw === null) return { workspace: emptyWorkspace(), sync: null };
+  const data = JSON.parse(raw);
+  if (!isWorkspace(data)) throw new Error('Invalid workspace');
+  const { tasks, lists, groups, sync } = data;
+  return { workspace: { tasks, lists, groups }, sync: sync ?? null };
+}
+
+export function readWorkspace() {
+  return readWorkspaceRecord().workspace;
+}
+
+export function writeWorkspace(workspace, sync = readWorkspaceRecord().sync) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(sync ? { ...workspace, sync } : workspace));
+}
+
+export function newId() {
+  return globalThis.crypto.randomUUID?.() ?? Array.from(
+    globalThis.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0'),
+  ).join('');
+}
+
+export function dateKey(date = new Date()) {
+  const monthAndDay = [date.getMonth() + 1, date.getDate()]
+    .map(value => String(value).padStart(2, '0')).join('-');
+  return String(date.getFullYear()).padStart(4, '0') + '-' + monthAndDay;
+}
+
+export function localDate(key) {
+  return new Date(key + 'T12:00:00');
+}
+
+export function plusDays(key, days) {
+  const date = localDate(key);
+  date.setDate(date.getDate() + days);
+  return dateKey(date);
+}
+
+export function prettyDate(key, options = { month: 'short', day: 'numeric' }) {
+  return new Intl.DateTimeFormat(undefined, options).format(localDate(key));
+}
+
+export function dateInputValue(timestamp) {
+  const date = new Date(timestamp);
+  return dateKey(date) + 'T' + [date.getHours(), date.getMinutes()]
+    .map(value => String(value).padStart(2, '0')).join(':');
+}
+
+export function scheduledDate(task) {
+  return task.due || (task.reminder && !task.reminderDelivered ? dateKey(new Date(task.reminder)) : '');
+}
+
+export function listName(lists, id) {
+  return lists.find(list => list.id === id)?.name ?? 'Inbox';
+}
+
+export function createTask(fields) {
+  return {
+    id: newId(), title: '', listId: INBOX, due: '', reminder: null, reminderDelivered: false,
+    priority: false, selectedDate: '', completedAt: null, notes: '', steps: [],
+    repeat: '', anchorDay: null, successorId: null, ...fields,
+  };
+}
+
+export function updateTask(data, id, changes) {
+  return { ...data, tasks: data.tasks.map(task => task.id === id ? { ...task, ...changes } : task) };
+}
+
+export function visibleTasks(tasks, view, today, query) {
+  switch (view) {
+    case 'today': return tasks.filter(task => task.selectedDate === today);
+    case 'upcoming': return tasks.filter(task => !task.completedAt && scheduledDate(task));
+    case 'priority': return tasks.filter(task => task.priority && !task.completedAt);
+    case 'completed': return tasks.filter(task => task.completedAt).sort((a, b) => b.completedAt - a.completedAt);
+    case 'search': {
+      const term = query.trim().toLocaleLowerCase();
+      return term ? tasks.filter(task => [task.title, task.notes, ...task.steps.map(step => step.title)]
+        .some(value => value.toLocaleLowerCase().includes(term))) : [];
+    }
+    default: return tasks.filter(task => task.listId === view);
+  }
+}
+
+export function suggestions(tasks, today) {
+  const yesterday = plusDays(today, -1);
+  const reasons = [
+    ['From yesterday', task => task.selectedDate === yesterday],
+    ['Overdue', task => task.due && task.due < today],
+    ['Due today', task => task.due === today],
+    ['Priority', task => task.priority],
+  ];
+  const eligible = tasks.filter(task => !task.completedAt && task.selectedDate !== today);
+  return reasons.flatMap(([reason, matches], index) => eligible
+    .filter(task => matches(task) && !reasons.slice(0, index).some(([, earlier]) => earlier(task)))
+    .map(task => ({ task, reason })));
+}
+
+export function sortTasks(tasks, sort) {
+  const copy = [...tasks];
+  if (sort === 'date') copy.sort((a, b) => (scheduledDate(a) || '9999').localeCompare(scheduledDate(b) || '9999'));
+  if (sort === 'priority') copy.sort((a, b) => Number(b.priority) - Number(a.priority));
+  if (sort === 'title') copy.sort((a, b) => a.title.localeCompare(b.title));
+  return copy;
+}
+
+export function moveItem(items, id, direction, inScope) {
+  const indices = items.flatMap((item, index) => inScope(item) ? [index] : []);
+  const position = indices.findIndex(index => items[index].id === id);
+  if (position < 0) return items;
+  const from = indices[position];
+  const to = indices[position + direction];
+  if (to === undefined) return items;
+  const reordered = [...items];
+  [reordered[from], reordered[to]] = [reordered[to], reordered[from]];
+  return reordered;
+}
+
+export function nextDue(task, finishedOn) {
+  const after = task.due > finishedOn ? task.due : finishedOn;
+  if (task.repeat === 'monthly') {
+    const date = localDate(task.due);
+    const anchor = task.anchorDay ?? date.getDate();
+    date.setDate(1);
+    do {
+      date.setMonth(date.getMonth() + 1, 1);
+      const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+      date.setDate(Math.min(last, anchor));
+    } while (dateKey(date) <= after);
+    return dateKey(date);
+  }
+  if (task.repeat === 'daily') return plusDays(after, 1);
+  if (task.repeat === 'weekdays') {
+    let day = plusDays(after, 1);
+    while ([0, 6].includes(localDate(day).getDay())) day = plusDays(day, 1);
+    return day;
+  }
+  // UTC calendar dates measure days without daylight-saving transitions.
+  const elapsed = (Date.parse(after) - Date.parse(task.due)) / 86_400_000;
+  return plusDays(task.due, (Math.floor(elapsed / 7) + 1) * 7);
+}
+
+function shiftedReminder(reminder, oldDue, newDue) {
+  if (reminder === null) return null;
+  const days = (Date.parse(newDue) - Date.parse(oldDue)) / 86_400_000;
+  const date = new Date(reminder);
+  date.setDate(date.getDate() + days);
+  return date.getTime();
+}
+
+export function completeTask(data, task, now) {
+  if (!task.repeat || !task.due) return updateTask(data, task.id, { completedAt: now });
+
+  const due = nextDue(task, dateKey(new Date(now)));
+  const successor = createTask({
+    title: task.title, listId: task.listId, due, priority: task.priority, notes: task.notes,
+    repeat: task.repeat, anchorDay: task.anchorDay ?? localDate(task.due).getDate(),
+    reminder: shiftedReminder(task.reminder, task.due, due),
+    steps: task.steps.map(step => ({ ...step, done: false })),
+  });
+  const next = updateTask(data, task.id, { completedAt: now, successorId: successor.id });
+  const index = next.tasks.findIndex(candidate => candidate.id === task.id);
+  return { ...next, tasks: next.tasks.toSpliced(index + 1, 0, successor) };
+}
+
+export function reopenTask(data, task) {
+  const next = updateTask(data, task.id, { completedAt: null, successorId: null });
+  return { ...next, tasks: next.tasks.filter(candidate => candidate.id !== task.successorId) };
+}

@@ -1,0 +1,3 @@
+youdo.betaporter.dev {
+	reverse_proxy youdo:8080
+}

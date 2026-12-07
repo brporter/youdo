@@ -1,0 +1,63 @@
+# Run YouDo on shell.betaporter.dev
+
+The `linux/amd64` image `youdo:vm` serves the React app and its Rust API on port 8080. The VM’s Caddy terminates HTTPS over the existing external `web` Docker network. YouDo uses its own PostgreSQL 17 container and persistent `youdo_pgdata` volume. Compose leaves both services’ ports private.
+
+## Load the image
+
+The build runs from the YouDo project root. The second command streams the image into the VM’s Docker store.
+
+```sh
+docker build --platform linux/amd64 -t youdo:vm .
+docker image save --platform linux/amd64 youdo:vm | ssh shell.betaporter.dev 'sudo -n docker image load'
+```
+
+If using the supplied archive, load it with:
+
+```sh
+ssh shell.betaporter.dev 'sudo -n docker image load' < artifacts/youdo-linux-amd64.tar.gz
+```
+
+## Start the stack
+
+Copy `deploy/vm/docker-compose.yml` and `deploy/vm/.env.example` to `/opt/youdo` on the VM. Create `/opt/youdo/.env` with mode 600. Fill in the two values with independently generated keys. Run `openssl rand -hex 32` once for each.
+
+- `POSTGRES_PASSWORD` is used by the database and the app.
+- `YOUDO_ACCESS_KEY` is the password for username `youdo` in the browser’s sign-in prompt. Use the same credentials on each device. The app serves one private workspace.
+
+```sh
+cd /opt/youdo
+sudo docker compose up -d --wait
+sudo docker compose ps
+sudo docker compose logs --tail=50 app
+```
+
+The Rust service applies its embedded database migrations on startup. To use an image registry, set `YOUDO_IMAGE` in `.env`. To enable the shared Watchtower, set `YOUDO_WATCHTOWER=true` once the VM can pull that image.
+
+## Add the site to Caddy
+
+The supplied Caddy stanza assumes `youdo.betaporter.dev`. Point that hostname at the VM and append the [Caddyfile snippet](Caddyfile) to `/opt/shared/Caddyfile`. Use HTTPS for the browser and API. The public health routes return status codes only.
+
+```sh
+sudo docker exec shared-caddy-1 caddy validate --config /etc/caddy/Caddyfile
+sudo docker exec shared-caddy-1 caddy reload --config /etc/caddy/Caddyfile
+curl -fsS https://youdo.betaporter.dev/ready
+curl --user youdo -fsS https://youdo.betaporter.dev/api/workspace
+```
+
+The second `curl` prompts for the access key. The authenticated response contains private workspace data. A fresh workspace has revision zero. In the app, **Workspace settings** shows the current sync status.
+
+## Bring over existing browser data
+
+Open the updated YouDo frontend at the original browser origin and choose **Workspace settings → Export workspace**. Sign in at the hosted URL, then select the JSON file under **Workspace settings → Import workspace**. Browser storage is scoped to each origin, including its port. The import merges records with distinct IDs and leaves the existing workspace intact when a matching ID has different data.
+
+YouDo saves edits locally first. It syncs shortly after edits and checks the server about every ten seconds while open. Independent changes merge automatically. If both devices changed the same record or their edits cannot be merged safely, the app asks which workspace version to keep. Export the device version first if you want a copy.
+
+## Updates and backups
+
+Load a replacement image and run `sudo docker compose up -d --force-recreate app` from `/opt/youdo`. Back up the database before production updates and on a regular schedule. For example, run this on the VM from `/opt/youdo`:
+
+```sh
+sudo docker compose exec -T db pg_dump -U youdo -d youdo -Fc > youdo.dump
+```
+
+Protect both the dump and browser exports as private task data. Preserve the named PostgreSQL volume across updates.
