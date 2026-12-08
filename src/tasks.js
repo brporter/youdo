@@ -1,4 +1,4 @@
-export const STORAGE_KEY = 'youdo.workspace.v1';
+const legacyKey = 'youdo.workspace.v1';
 export const INBOX = 'inbox';
 export const views = [
   { id: 'today', label: 'Today', icon: 'sun' },
@@ -16,21 +16,28 @@ export function isWorkspace(data) {
   return Array.isArray(data?.tasks) && Array.isArray(data.lists) && Array.isArray(data.groups);
 }
 
-export function readWorkspaceRecord() {
-  const raw = localStorage.getItem(STORAGE_KEY);
-  if (raw === null) return { workspace: emptyWorkspace(), sync: null };
-  const data = JSON.parse(raw);
-  if (!isWorkspace(data)) throw new Error('Invalid workspace');
-  const { tasks, lists, groups, sync } = data;
-  return { workspace: { tasks, lists, groups }, sync: sync ?? null };
-}
+export function workspaceStorage(accountId) {
+  const key = accountId ? 'youdo.workspace.account.' + accountId : 'youdo.workspace.guest.v1';
 
-export function readWorkspace() {
-  return readWorkspaceRecord().workspace;
-}
+  function read() {
+    let raw = localStorage.getItem(key);
+    if (!accountId && raw === null) {
+      const previous = localStorage.getItem(legacyKey);
+      // An old synced cache can contain the former owner's private workspace.
+      if (previous !== null && !JSON.parse(previous)?.sync) raw = previous;
+    }
+    if (raw === null) return { workspace: emptyWorkspace(), sync: null };
+    const data = JSON.parse(raw);
+    if (!isWorkspace(data)) throw new Error('Invalid workspace');
+    const { tasks, lists, groups, sync } = data;
+    return { workspace: { tasks, lists, groups }, sync: sync ?? null };
+  }
 
-export function writeWorkspace(workspace, sync = readWorkspaceRecord().sync) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(sync ? { ...workspace, sync } : workspace));
+  function write(workspace, sync = read().sync) {
+    localStorage.setItem(key, JSON.stringify(sync ? { ...workspace, sync } : workspace));
+  }
+
+  return { key, read, write };
 }
 
 export function newId() {

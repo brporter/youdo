@@ -6,6 +6,13 @@ rust-version = "1.94"
 
 [dependencies]
 axum = "0.8.9"
+axum-extra = { version = "0.12", features = ["cookie"] }
+base64 = "0.22"
+openidconnect = { version = "4.0.1", default-features = false, features = ["reqwest", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+uuid = "1"
+getrandom = "0.4"
+time = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

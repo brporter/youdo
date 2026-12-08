@@ -268,7 +268,9 @@ const syncMessages = {
   conflict: 'This device and the server have conflicting changes. Choose which version to keep. Export this device’s workspace first if you want a copy.',
 };
 
-export function WorkspaceDialog({ close, data, sync, error, importWorkspace }) {
+const providerLabels = { microsoft: 'Microsoft', google: 'Google', apple: 'Apple' };
+
+export function WorkspaceDialog({ close, data, session, sync, error, importWorkspace }) {
   const [notice, setNotice] = useState(null);
   const [accessKey, setAccessKey] = useState('');
   function download() {
@@ -296,22 +298,40 @@ export function WorkspaceDialog({ close, data, sync, error, importWorkspace }) {
   return <Modal title="Workspace settings" close={close}>
     <div className="form-stack">
       <p role="status">{status.message ?? syncMessages[status.kind]}</p>
-      {sync.connected ? (
-        <button type="button" className="button secondary" onClick={sync.disconnect}>Disconnect sync</button>
-      ) : (
-        <form className="form-stack" onSubmit={event => {
+      {session.account ? (
+        <button type="button" className="button secondary" onClick={async () => {
+          try { await session.signOut(); }
+          catch { setNotice({ error: true, text: 'Could not sign out. Try again.' }); }
+        }}>Sign out</button>
+      ) : session.providers.filter(provider => Object.hasOwn(providerLabels, provider)).map(provider => (
+        <a className="button secondary" key={provider} href={'/auth/' + provider + '/start'}>
+          Sign in with {providerLabels[provider]}
+        </a>
+      ))}
+      {session.account && <details>
+        <summary>Move an existing synced workspace</summary>
+        <form className="form-stack" onSubmit={async event => {
           event.preventDefault();
-          sync.connect(accessKey);
           setAccessKey('');
+          try {
+            const response = await fetch('/api/workspace/claim', {
+              method: 'POST', headers: { 'Content-Type': 'application/json', 'X-YouDo-Account': session.account.id },
+              body: JSON.stringify({ key: accessKey.trim() }),
+            });
+            if (response.status === 401) { session.onExpired(); return; }
+            if (response.status === 409) throw new Error('This workspace was already moved, or your account already has synced tasks.');
+            if (response.status === 403) throw new Error('The old sync access key was rejected.');
+            if (!response.ok) throw new Error('The existing workspace could not be moved.');
+            setNotice({ text: 'Workspace moved to your account.' });
+            void sync.retry();
+          } catch (cause) { setNotice({ error: true, text: cause.message }); }
         }}>
-          <label>Sync access key
-            <input type="password" value={accessKey} onChange={event => setAccessKey(event.target.value)}
-              autoComplete="off" spellCheck={false} aria-describedby="sync-description" />
+          <label>Previous sync access key
+            <input type="password" value={accessKey} autoComplete="off" onChange={event => setAccessKey(event.target.value)} />
           </label>
-          <p id="sync-description" className="muted">Connect to a private workspace to merge and sync your tasks across devices.</p>
-          <button className="button secondary" disabled={!/^[a-f0-9]{64}$/i.test(accessKey.trim())}>Connect sync</button>
+          <button className="button secondary" disabled={!/^[a-f0-9]{64}$/i.test(accessKey.trim())}>Move workspace to this account</button>
         </form>
-      )}
+      </details>}
       {status.kind === 'conflict' && <div className="dialog-inline">
         <button type="button" className="button secondary" onClick={() => sync.resolve('server')}>Use server version</button>
         <button type="button" className="button secondary" onClick={() => sync.resolve('device')}>Keep this device</button>

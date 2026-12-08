@@ -1,4 +1,4 @@
-import { emptyWorkspace, INBOX, isWorkspace, readWorkspaceRecord, writeWorkspace } from './tasks.js';
+import { emptyWorkspace, INBOX, isWorkspace } from './tasks.js';
 
 export const SYNC_EVENT = 'youdo-workspace-sync';
 const collections = ['groups', 'lists', 'tasks'];
@@ -116,27 +116,27 @@ export function parseWorkspaceBackup(raw) {
   return { tasks: tasks.map(task => ({ reminder: null, completedAt: null, ...task })), lists, groups };
 }
 
-function applySnapshot(workspace, snapshot) {
-  const current = readWorkspaceRecord();
+function applySnapshot(storage, workspace, snapshot) {
+  const current = storage.read();
   const sync = { revision: snapshot.revision, base: snapshot.workspace };
   const changed = !sameValue(workspace, current.workspace);
-  if (changed || !sameValue(current.sync, sync)) writeWorkspace(workspace, sync);
-  if (changed) window.dispatchEvent(new Event(SYNC_EVENT));
+  if (changed || !sameValue(current.sync, sync)) storage.write(workspace, sync);
+  if (changed) window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: storage.key }));
 }
 
-async function requestWorkspace({ key, signal }, { headers, ...options } = {}) {
+async function requestWorkspace({ signal, accountId }, { headers, ...options } = {}) {
   return fetch('/api/workspace', {
     signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
-    credentials: 'omit',
+    credentials: 'same-origin',
     redirect: 'error',
     cache: 'no-store',
-    headers: { Authorization: 'Bearer ' + key, ...headers },
+    headers: { 'X-YouDo-Account': accountId, ...headers },
     ...options,
   });
 }
 
 function statusFor(response) {
-  if (response.status === 401) return { kind: 'unauthorized', message: 'The access key was rejected. Check the key and try again.' };
+  if (response.status === 401) return { kind: 'unauthorized', message: 'Your session ended. Sign in again to sync.' };
   if (response.status === 413) return { kind: 'error', message: 'This workspace is too large to sync. Export a backup before removing items.' };
   if (response.status === 422) return { kind: 'error', message: 'The server could not accept this workspace. Export a backup to keep a copy.' };
   return { kind: 'offline', message: 'The server is unavailable. Changes stay on this device and sync will retry.' };
@@ -152,7 +152,8 @@ async function snapshotFrom(response) {
 
 async function reconcile(connection, resolution) {
   const response = await requestWorkspace(connection);
-  const { workspace, sync } = readWorkspaceRecord();
+  const { storage } = connection;
+  const { workspace, sync } = storage.read();
   if (response.status === 404 || (response.ok && response.headers.get('content-type')?.includes('text/html'))) {
     return { kind: 'unavailable', message: 'This installation has no sync server.' };
   }
@@ -170,7 +171,7 @@ async function reconcile(connection, resolution) {
 
   // Record the revision we read before pushing. Later edits remain local when
   // the response arrives, and are compared against the newly acknowledged base.
-  applySnapshot(merged, remote);
+  applySnapshot(storage, merged, remote);
   if (sameValue(merged, remote.workspace)) return { kind: 'synced' };
 
   const body = JSON.stringify({ baseRevision: remote.revision, workspace: merged });
@@ -180,8 +181,8 @@ async function reconcile(connection, resolution) {
   if (!sent.ok) return statusFor(sent);
   const result = await snapshotFrom(sent);
   connection.signal.throwIfAborted();
-  const latest = readWorkspaceRecord();
-  applySnapshot(latest.workspace, result);
+  const latest = storage.read();
+  applySnapshot(storage, latest.workspace, result);
   return { kind: sameValue(latest.workspace, result.workspace) ? 'synced' : 'retry' };
 }
 
@@ -189,7 +190,7 @@ export async function syncWorkspace(connection, resolution) {
   try {
     // Serialize pulls and pushes from tabs sharing this browser workspace.
     const locks = globalThis.navigator?.locks;
-    return await (locks ? locks.request('youdo-workspace-sync', { signal: connection.signal }, () => reconcile(connection, resolution)) : reconcile(connection, resolution));
+    return await (locks ? locks.request(connection.storage.key, { signal: connection.signal }, () => reconcile(connection, resolution)) : reconcile(connection, resolution));
   } catch (error) {
     if (error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name)) {
       return { kind: 'error', message: 'The browser could not save sync data. Export a backup to keep a copy.' };

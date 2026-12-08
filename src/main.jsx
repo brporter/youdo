@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Icon } from './icons';
 import { IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, WorkspaceDialog } from './panels';
 import {
   completeTask, createTask, dateKey, emptyWorkspace, INBOX, listName, moveItem, plusDays,
-  prettyDate, readWorkspace, reopenTask, scheduledDate, sortTasks, STORAGE_KEY,
-  suggestions, updateTask, views, visibleTasks, writeWorkspace,
+  prettyDate, reopenTask, scheduledDate, sortTasks,
+  suggestions, updateTask, views, visibleTasks, workspaceStorage,
 } from './tasks';
 import { mergeWorkspaces, sameValue, SYNC_EVENT } from './sync';
 import { useSync } from './useSync';
@@ -79,15 +79,16 @@ function Composer({ view, today, add, error, inputRef }) {
   </form>;
 }
 
-function useWorkspace() {
+function useWorkspace(storage) {
   const [state, setState] = useState(() => {
-    try { return { data: readWorkspace(), loadError: '' }; }
+    try { return { data: storage.read().workspace, loadError: '' }; }
     catch { return { data: emptyWorkspace(), loadError: 'Your saved tasks could not be loaded. Reload to try again.' }; }
   });
   useEffect(() => {
     function refresh(event) {
-      if (event.type === 'storage' && event.key !== STORAGE_KEY && event.key !== null) return;
-      try { setState({ data: readWorkspace(), loadError: '' }); }
+      if (event.type === 'storage' && event.key !== storage.key && event.key !== null) return;
+      if (event.type === SYNC_EVENT && event.detail !== storage.key) return;
+      try { setState({ data: storage.read().workspace, loadError: '' }); }
       catch { setState(previous => ({ ...previous, loadError: 'Your saved tasks could not be loaded. Reload to try again.' })); }
     }
     window.addEventListener('storage', refresh);
@@ -96,13 +97,13 @@ function useWorkspace() {
       window.removeEventListener('storage', refresh);
       window.removeEventListener(SYNC_EVENT, refresh);
     };
-  }, []);
+  }, [storage]);
   return [state, setState];
 }
 
-function App() {
-  const [{ data, loadError }, setWorkspace] = useWorkspace();
-  const sync = useSync(data);
+function App({ storage, session }) {
+  const [{ data, loadError }, setWorkspace] = useWorkspace(storage);
+  const sync = useSync(data, storage, session);
   const [view, setView] = useState('today');
   const [query, setQuery] = useState('');
   const [pane, setPane] = useState(null);
@@ -132,10 +133,10 @@ function App() {
 
   function commit(transform, message, { undoable = false, location = 'main' } = {}) {
     try {
-      const before = readWorkspace();
+      const before = storage.read().workspace;
       const after = transform(before);
       if (after === before) return false;
-      writeWorkspace(after);
+      storage.write(after);
       setWorkspace({ data: after, loadError: '' });
       setFailure(null);
       if (undoable) setUndoEntry({ before, after });
@@ -157,12 +158,12 @@ function App() {
   function undo() {
     if (!undoEntry) return;
     try {
-      if (!sameValue(readWorkspace(), undoEntry.after)) {
+      if (!sameValue(storage.read().workspace, undoEntry.after)) {
         setUndoEntry(null);
         setFeedback({ message: 'Undo is no longer available because the workspace changed.' });
         return;
       }
-      writeWorkspace(undoEntry.before);
+      storage.write(undoEntry.before);
       setWorkspace({ data: undoEntry.before, loadError: '' });
       setUndoEntry(null);
       setFailure(null);
@@ -191,13 +192,13 @@ function App() {
   useEffect(() => {
     if (!data.tasks.some(task => !task.completedAt && !task.reminderDelivered && task.reminder !== null && task.reminder <= clock)) return;
     try {
-      const current = readWorkspace();
+      const current = storage.read().workspace;
       const updated = {
         ...current, tasks: current.tasks.map(task => !task.completedAt && !task.reminderDelivered &&
           task.reminder !== null && task.reminder <= clock ? { ...task, reminderDelivered: true } : task),
       };
       if (sameValue(current, updated)) return;
-      writeWorkspace(updated);
+      storage.write(updated);
       setWorkspace({ data: updated, loadError: '' });
       // Keep an existing undo available when only delivery flags changed.
       setUndoEntry(entry => entry && sameValue(entry.after, current) ? {
@@ -356,6 +357,7 @@ function App() {
       </div>
       <div className="content-inner">
         {loadError && <p className="error banner" role="alert">{loadError}</p>}
+        {session.authError && <p className="error banner" role="alert">{session.authError}</p>}
         {sync.status.kind === 'conflict' && <div className="sync-banner">
           <p role="status">This device and the server have conflicting changes.</p>
           <button className="button secondary" onClick={() => openDialog({ kind: 'workspace' })}>Resolve conflict</button>
@@ -466,9 +468,9 @@ function App() {
         }}>Reopen task</button>
       </div>
     </Modal>}
-    {dialog?.kind === 'workspace' && <WorkspaceDialog close={closeDialog} data={data} sync={sync} error={contextError('dialog')}
+    {dialog?.kind === 'workspace' && <WorkspaceDialog close={closeDialog} data={data} session={session} sync={sync} error={contextError('dialog')}
       importWorkspace={backup => {
-        const current = readWorkspace();
+        const current = storage.read().workspace;
         const merged = mergeWorkspaces(emptyWorkspace(), current, backup);
         if (!merged) throw new Error('Some imported records differ from records already in this workspace.');
         if (sameValue(current, merged)) return 'This backup is already in your workspace.';
@@ -492,4 +494,44 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+function Root() {
+  const [identity, setIdentity] = useState({ account: null, providers: [], loading: true });
+  const [authError, setAuthError] = useState(() => new URLSearchParams(window.location.search).get('auth') === 'failed'
+    ? 'Sign-in failed. Try again.' : '');
+  const storage = useMemo(() => workspaceStorage(identity.account?.id), [identity.account?.id]);
+  const onExpired = useCallback(() => {
+    setIdentity(current => ({ ...current, account: null }));
+    setAuthError('Your session ended. Sign in again to sync.');
+  }, []);
+
+  useEffect(() => {
+    try { sessionStorage.removeItem('youdo.sync-access-key'); } catch { /* Storage may be blocked. */ }
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('auth')) {
+      url.searchParams.delete('auth');
+      window.history.replaceState(null, '', url);
+    }
+    const controller = new AbortController();
+    fetch('/api/session', { cache: 'no-store', signal: controller.signal }).then(response => {
+      if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
+      return response.json();
+    }).then(result => {
+      if (result) setIdentity({ ...result, loading: false });
+      else setIdentity(current => ({ ...current, loading: false }));
+    }).catch(() => {
+      if (!controller.signal.aborted) setIdentity(current => ({ ...current, loading: false }));
+    });
+    return () => controller.abort();
+  }, []);
+
+  async function signOut() {
+    const response = await fetch('/auth/logout', { method: 'POST', headers: { 'X-YouDo-Account': identity.account.id } });
+    if (!response.ok) throw new Error('Could not sign out. Try again.');
+    setAuthError('');
+    setIdentity(current => ({ ...current, account: null }));
+  }
+
+  return <App key={storage.key} storage={storage} session={{ ...identity, authError, signOut, onExpired }} />;
+}
+
+createRoot(document.getElementById('root')).render(<Root />);

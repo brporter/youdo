@@ -41,10 +41,10 @@ ssh shell.betaporter.dev 'sudo -n docker image load' < artifacts/youdo-linux-amd
 
 ## Start the stack
 
-Copy `deploy/vm/docker-compose.yml` and `deploy/vm/.env.example` to `/opt/youdo` on the VM. Create `/opt/youdo/.env` with mode 600. Fill in the two values with independently generated keys. Run `openssl rand -hex 32` once for each.
+Copy `deploy/vm/docker-compose.yml` and `deploy/vm/.env.example` to `/opt/youdo` on the VM. Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials and account migration.
 
 - `POSTGRES_PASSWORD` is used by the database and the app.
-- `YOUDO_ACCESS_KEY` protects the private sync workspace. Enter the key under **Workspace settings → Sync access key** on each device that should sync. Visitors can open the site and use browser-local storage without a key.
+- `YOUDO_ACCESS_KEY` is optional and only used to assign the pre-account workspace to its owner during migration.
 
 ```sh
 cd /opt/youdo
@@ -68,11 +68,11 @@ curl -fsS https://youdo.onebighead.com/ready
 curl -sS -o /dev/null -w '%{http_code}\n' https://youdo.onebighead.com/api/workspace
 ```
 
-The workspace API returns 401 to anonymous requests without a browser authentication prompt. API clients can send the access key as a Bearer credential. In the app, **Workspace settings** shows the current sync status.
+The workspace API returns 401 to anonymous requests without a browser authentication prompt. In the app, **Workspace settings** shows available sign-in providers and the current sync status.
 
 ## Bring over existing browser data
 
-Open the updated YouDo frontend at the original browser origin and choose **Workspace settings → Export workspace**. Open the hosted URL and select the JSON file under **Workspace settings → Import workspace**. Connect sync in Workspace settings if the imported tasks should also be synced. Browser storage is scoped to each origin, including its port. The import merges records with distinct IDs and leaves the existing workspace intact when a matching ID has different data.
+Open the updated YouDo frontend at the original browser origin and choose **Workspace settings → Export workspace**. Open the hosted URL and select the JSON file under **Workspace settings → Import workspace**. Sign in first if the imported tasks should belong to a synced account. Browser storage is scoped to each origin, including its port. The import merges records with distinct IDs and leaves the existing workspace intact when a matching ID has different data.
 
 YouDo saves edits locally first. It syncs shortly after edits and checks the server about every ten seconds while open. Independent changes merge automatically. If both devices changed the same record or their edits cannot be merged safely, the app asks which workspace version to keep. Export the device version first if you want a copy.
 
