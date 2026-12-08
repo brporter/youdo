@@ -2,7 +2,27 @@
 
 The `linux/amd64` image `youdo:vm` serves the React app and its Rust API on port 8080. The VM’s Caddy terminates HTTPS over the existing external `web` Docker network. YouDo uses its own PostgreSQL 17 container and persistent `youdo_pgdata` volume. Compose leaves both services’ ports private.
 
-## Load the image
+## Load a published image
+
+The **Build and publish YouDo** workflow tests the frontend and backend and
+publishes the combined Linux amd64 image to `ghcr.io/brporter/youdo` on pushes to
+`main`. Each build receives the Git commit SHA and `latest` tags. The workflow
+also attaches a Docker archive for seven days. This lets the VM run the private
+image without storing GitHub credentials.
+
+Choose a successful run and use its full commit SHA for `YOUDO_IMAGE` in
+`/opt/youdo/.env`. From a machine with GitHub CLI access to the repository:
+
+```sh
+gh run download -R brporter/youdo RUN_ID -n youdo-linux-amd64 -D artifacts/deploy
+ssh shell.betaporter.dev 'sudo -n docker image load' < artifacts/deploy/youdo-linux-amd64.tar.gz
+```
+
+Set `YOUDO_IMAGE=ghcr.io/brporter/youdo:COMMIT_SHA` on the VM. Deploy with
+`sudo docker compose up -d --wait` from `/opt/youdo`. Use the exact image tag that
+was loaded. Keep Watchtower disabled with this private-image setup.
+
+## Load a locally built image
 
 The build runs from the YouDo project root. The second command streams the image into the VM’s Docker store.
 
@@ -35,13 +55,13 @@ The Rust service applies its embedded database migrations on startup. To use an 
 
 ## Add the site to Caddy
 
-The supplied Caddy stanza assumes `youdo.betaporter.dev`. Point that hostname at the VM and append the [Caddyfile snippet](Caddyfile) to `/opt/shared/Caddyfile`. Use HTTPS for the browser and API. The public health routes return status codes only.
+The supplied Caddy stanza assumes `youdo.onebighead.com`. The Azure DNS record for `youdo` in `onebighead.com` is a CNAME to `shell.betaporter.dev`. The shared Caddyfile tracks the [YouDo stanza](Caddyfile). Use HTTPS for the browser and API. The public health routes return status codes only.
 
 ```sh
 sudo docker exec shared-caddy-1 caddy validate --config /etc/caddy/Caddyfile
 sudo docker exec shared-caddy-1 caddy reload --config /etc/caddy/Caddyfile
-curl -fsS https://youdo.betaporter.dev/ready
-curl --user youdo -fsS https://youdo.betaporter.dev/api/workspace
+curl -fsS https://youdo.onebighead.com/ready
+curl --user youdo -fsS https://youdo.onebighead.com/api/workspace
 ```
 
 The second `curl` prompts for the access key. The authenticated response contains private workspace data. A fresh workspace has revision zero. In the app, **Workspace settings** shows the current sync status.
