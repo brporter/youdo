@@ -1680,7 +1680,6 @@ name = "youdo-server"
 version = "0.1.0"
 dependencies = [
  "axum",
- "base64",
  "chrono",
  "serde",
  "serde_json",
@@ -1688,6 +1687,7 @@ dependencies = [
  "sqlx",
  "subtle",
  "tokio",
+ "tower",
  "tower-http",
 ]
 

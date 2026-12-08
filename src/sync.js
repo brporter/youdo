@@ -124,17 +124,19 @@ function applySnapshot(workspace, snapshot) {
   if (changed) window.dispatchEvent(new Event(SYNC_EVENT));
 }
 
-async function requestWorkspace(options = {}) {
+async function requestWorkspace({ key, signal }, { headers, ...options } = {}) {
   return fetch('/api/workspace', {
-    signal: AbortSignal.timeout(8_000),
-    credentials: 'same-origin',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+    credentials: 'omit',
+    redirect: 'error',
     cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + key, ...headers },
     ...options,
   });
 }
 
 function statusFor(response) {
-  if (response.status === 401) return { kind: 'error', message: 'Reload and sign in to resume syncing.' };
+  if (response.status === 401) return { kind: 'unauthorized', message: 'The access key was rejected. Check the key and try again.' };
   if (response.status === 413) return { kind: 'error', message: 'This workspace is too large to sync. Export a backup before removing items.' };
   if (response.status === 422) return { kind: 'error', message: 'The server could not accept this workspace. Export a backup to keep a copy.' };
   return { kind: 'offline', message: 'The server is unavailable. Changes stay on this device and sync will retry.' };
@@ -148,14 +150,15 @@ async function snapshotFrom(response) {
   return snapshot;
 }
 
-async function reconcile(resolution) {
-  const response = await requestWorkspace();
+async function reconcile(connection, resolution) {
+  const response = await requestWorkspace(connection);
   const { workspace, sync } = readWorkspaceRecord();
-  if (!sync && (response.status === 404 || (response.ok && response.headers.get('content-type')?.includes('text/html')))) {
-    return { kind: 'local' };
+  if (response.status === 404 || (response.ok && response.headers.get('content-type')?.includes('text/html'))) {
+    return { kind: 'unavailable', message: 'This installation has no sync server.' };
   }
   if (!response.ok) return statusFor(response);
   const remote = await snapshotFrom(response);
+  connection.signal.throwIfAborted();
 
   const conflicted = { kind: 'conflict', revision: remote.revision };
   const restoredOlderServer = sync && remote.revision < sync.revision && !sameValue(workspace, remote.workspace);
@@ -172,20 +175,21 @@ async function reconcile(resolution) {
 
   const body = JSON.stringify({ baseRevision: remote.revision, workspace: merged });
   if (new TextEncoder().encode(body).length > encodedLimit) return statusFor({ status: 413 });
-  const sent = await requestWorkspace({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
+  const sent = await requestWorkspace(connection, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
   if (sent.status === 409) return { kind: 'retry' };
   if (!sent.ok) return statusFor(sent);
   const result = await snapshotFrom(sent);
+  connection.signal.throwIfAborted();
   const latest = readWorkspaceRecord();
   applySnapshot(latest.workspace, result);
   return { kind: sameValue(latest.workspace, result.workspace) ? 'synced' : 'retry' };
 }
 
-export async function syncWorkspace(resolution) {
+export async function syncWorkspace(connection, resolution) {
   try {
     // Serialize pulls and pushes from tabs sharing this browser workspace.
     const locks = globalThis.navigator?.locks;
-    return await (locks ? locks.request('youdo-workspace-sync', () => reconcile(resolution)) : reconcile(resolution));
+    return await (locks ? locks.request('youdo-workspace-sync', { signal: connection.signal }, () => reconcile(connection, resolution)) : reconcile(connection, resolution));
   } catch (error) {
     if (error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name)) {
       return { kind: 'error', message: 'The browser could not save sync data. Export a backup to keep a copy.' };

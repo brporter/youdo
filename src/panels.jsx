@@ -270,6 +270,7 @@ const syncMessages = {
 
 export function WorkspaceDialog({ close, data, sync, error, importWorkspace }) {
   const [notice, setNotice] = useState(null);
+  const [accessKey, setAccessKey] = useState('');
   function download() {
     const file = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(file);
@@ -295,6 +296,22 @@ export function WorkspaceDialog({ close, data, sync, error, importWorkspace }) {
   return <Modal title="Workspace settings" close={close}>
     <div className="form-stack">
       <p role="status">{status.message ?? syncMessages[status.kind]}</p>
+      {sync.connected ? (
+        <button type="button" className="button secondary" onClick={sync.disconnect}>Disconnect sync</button>
+      ) : (
+        <form className="form-stack" onSubmit={event => {
+          event.preventDefault();
+          sync.connect(accessKey);
+          setAccessKey('');
+        }}>
+          <label>Sync access key
+            <input type="password" value={accessKey} onChange={event => setAccessKey(event.target.value)}
+              autoComplete="off" spellCheck={false} aria-describedby="sync-description" />
+          </label>
+          <p id="sync-description" className="muted">Connect to a private workspace to merge and sync your tasks across devices.</p>
+          <button className="button secondary" disabled={!/^[a-f0-9]{64}$/i.test(accessKey.trim())}>Connect sync</button>
+        </form>
+      )}
       {status.kind === 'conflict' && <div className="dialog-inline">
         <button type="button" className="button secondary" onClick={() => sync.resolve('server')}>Use server version</button>
         <button type="button" className="button secondary" onClick={() => sync.resolve('device')}>Keep this device</button>

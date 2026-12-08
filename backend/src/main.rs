@@ -10,7 +10,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -19,7 +18,6 @@ use subtle::ConstantTimeEq;
 use tower_http::services::{ServeDir, ServeFile};
 
 const WORKSPACE_LIMIT: usize = 1_500_000;
-const LOGIN_CHALLENGE: &str = "Basic realm=\"YouDo\", charset=\"UTF-8\"";
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 struct Snapshot {
@@ -73,25 +71,21 @@ async fn authenticate(State(expected): State<[u8; 32]>, req: Request, next: Next
         .headers()
         .get(header::AUTHORIZATION)
         .is_some_and(|value| {
-            let decoded = value
+            let key = value
                 .to_str()
                 .ok()
                 .and_then(|value| value.split_once(' '))
-                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("basic"))
-                .and_then(|(_, encoded)| STANDARD.decode(encoded).ok());
-            decoded.is_some_and(|credentials| {
-                let actual: [u8; 32] = Sha256::digest(credentials).into();
+                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+                .map(|(_, key)| key);
+            key.is_some_and(|key| {
+                let actual: [u8; 32] = Sha256::digest(key).into();
                 bool::from(actual.ct_eq(&expected))
             })
         });
     if authenticated {
         return next.run(req).await;
     }
-    (
-        StatusCode::UNAUTHORIZED,
-        [(header::WWW_AUTHENTICATE, LOGIN_CHALLENGE)],
-    )
-        .into_response()
+    StatusCode::UNAUTHORIZED.into_response()
 }
 
 async fn response_headers(req: Request, next: Next) -> Response {
@@ -138,13 +132,33 @@ async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+fn app_router(pool: PgPool, expected: [u8; 32], web: &str) -> Router {
+    let private = Router::new()
+        .route("/api/workspace", get(read_workspace).put(save_workspace))
+        .layer(DefaultBodyLimit::max(WORKSPACE_LIMIT))
+        .route_layer(from_fn_with_state(expected, authenticate))
+        .with_state(pool.clone());
+    Router::new()
+        .merge(private)
+        .nest(
+            "/api",
+            Router::new().fallback(|| async { StatusCode::NOT_FOUND }),
+        )
+        .route_service("/", ServeFile::new(format!("{web}/index.html")))
+        .fallback_service(ServeDir::new(web))
+        .route("/health", get(|| async { StatusCode::OK }))
+        .route("/ready", get(ready))
+        .with_state(pool)
+        .layer(from_fn(response_headers))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let access_key = env::var("YOUDO_ACCESS_KEY")?;
     if access_key.len() != 64 || !access_key.bytes().all(|value| value.is_ascii_hexdigit()) {
         return Err("YOUDO_ACCESS_KEY must be a 64-character hexadecimal key".into());
     }
-    let expected: [u8; 32] = Sha256::digest(format!("youdo:{access_key}")).into();
+    let expected: [u8; 32] = Sha256::digest(access_key).into();
     let addr: SocketAddr = env::var("YOUDO_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
         .parse()?;
@@ -155,23 +169,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     sqlx::migrate!().run(&pool).await?;
 
-    let private = Router::new()
-        .route("/api/workspace", get(read_workspace).put(save_workspace))
-        .nest(
-            "/api",
-            Router::new().fallback(|| async { StatusCode::NOT_FOUND }),
-        )
-        .route_service("/", ServeFile::new(format!("{web}/index.html")))
-        .fallback_service(ServeDir::new(web))
-        .layer(DefaultBodyLimit::max(WORKSPACE_LIMIT))
-        .layer(from_fn_with_state(expected, authenticate))
-        .with_state(pool.clone());
-    let app = Router::new()
-        .route("/health", get(|| async { StatusCode::OK }))
-        .route("/ready", get(ready))
-        .with_state(pool)
-        .merge(private)
-        .layer(from_fn(response_headers));
+    let app = app_router(pool, expected, &web);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     eprintln!("YouDo listening on {}", listener.local_addr()?);
@@ -179,4 +177,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Method};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn public_site_and_private_api_have_separate_access_controls() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://unused:unused@127.0.0.1/unused")
+            .unwrap();
+        let app = app_router(
+            pool,
+            Sha256::digest("test-key").into(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/.."),
+        );
+        for path in ["/", "/index.html", "/health"] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+        }
+        for method in [Method::GET, Method::PUT] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri("/api/workspace")
+                        .header(header::AUTHORIZATION, "Bearer wrong-key")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+        }
+    }
 }
