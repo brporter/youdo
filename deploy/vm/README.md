@@ -2,25 +2,27 @@
 
 The `linux/amd64` image `youdo:vm` serves the React app and its Rust API on port 8080. The VM’s Caddy terminates HTTPS over the existing external `web` Docker network. YouDo uses its own PostgreSQL 17 container and persistent `youdo_pgdata` volume. Compose leaves both services’ ports private.
 
-## Load a published image
+## Deploy from GitHub Container Registry
 
 The **Build and publish YouDo** workflow tests the frontend and backend and
 publishes the combined Linux amd64 image to `ghcr.io/brporter/youdo` on pushes to
-`main`. Each build receives the Git commit SHA and `latest` tags. The workflow
-also attaches a Docker archive for seven days. This lets the VM run the private
-image without storing GitHub credentials.
+`main`. Each build receives the Git commit SHA and `latest` tags.
 
-Choose a successful run and use its full commit SHA for `YOUDO_IMAGE` in
-`/opt/youdo/.env`. From a machine with GitHub CLI access to the repository:
+Production uses `ghcr.io/brporter/youdo:latest` with the Watchtower opt-in label.
+Once the VM can pull the package, Watchtower checks for updates about every five
+minutes and recreates the app when the image changes. PostgreSQL stays on its
+own named volume. A public GHCR package supports anonymous pulls. A private
+package requires a read-only registry credential available to Watchtower.
+
+For a pinned deployment, set `YOUDO_IMAGE` to a commit SHA tag and
+`YOUDO_WATCHTOWER=false` in `/opt/youdo/.env`. Each workflow run also provides
+a Docker archive for seven days. From a machine with access to the repository:
 
 ```sh
-gh run download -R brporter/youdo RUN_ID -n youdo-linux-amd64 -D artifacts/deploy
-ssh shell.betaporter.dev 'sudo -n docker image load' < artifacts/deploy/youdo-linux-amd64.tar.gz
+release_dir=$(mktemp -d)
+gh run download -R brporter/youdo RUN_ID -n youdo-linux-amd64 -D "$release_dir"
+ssh shell.betaporter.dev 'sudo -n docker image load' < "$release_dir/youdo-linux-amd64.tar.gz"
 ```
-
-Set `YOUDO_IMAGE=ghcr.io/brporter/youdo:COMMIT_SHA` on the VM. Deploy with
-`sudo docker compose up -d --wait` from `/opt/youdo`. Use the exact image tag that
-was loaded. Keep Watchtower disabled with this private-image setup.
 
 ## Load a locally built image
 
@@ -51,7 +53,9 @@ sudo docker compose ps
 sudo docker compose logs --tail=50 app
 ```
 
-The Rust service applies its embedded database migrations on startup. To use an image registry, set `YOUDO_IMAGE` in `.env`. To enable the shared Watchtower, set `YOUDO_WATCHTOWER=true` once the VM can pull that image.
+The Rust service applies its embedded database migrations on startup. With a
+manually loaded image, set `YOUDO_IMAGE` to the loaded tag and
+`YOUDO_WATCHTOWER=false`, then run Compose with `--pull never`.
 
 ## Add the site to Caddy
 
@@ -74,7 +78,9 @@ YouDo saves edits locally first. It syncs shortly after edits and checks the ser
 
 ## Updates and backups
 
-Load a replacement image and run `sudo docker compose up -d --force-recreate app` from `/opt/youdo`. Back up the database before production updates and on a regular schedule. For example, run this on the VM from `/opt/youdo`:
+Watchtower applies published updates. To apply the current image immediately,
+run `sudo docker compose pull app` and `sudo docker compose up -d app` from
+`/opt/youdo`. Back up the database before production updates and on a regular schedule. For example, run this on the VM from `/opt/youdo`:
 
 ```sh
 sudo docker compose exec -T db pg_dump -U youdo -d youdo -Fc > youdo.dump

@@ -1,7 +1,7 @@
 name: youdo
 services:
   app:
-    image: ${YOUDO_IMAGE:-youdo:vm}
+    image: ${YOUDO_IMAGE:-ghcr.io/brporter/youdo:latest}
     restart: unless-stopped
     environment:
       DATABASE_URL: postgres://youdo:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/youdo
@@ -10,7 +10,7 @@ services:
       db:
         condition: service_healthy
     labels:
-      com.centurylinklabs.watchtower.enable: "${YOUDO_WATCHTOWER:-false}"
+      com.centurylinklabs.watchtower.enable: "${YOUDO_WATCHTOWER:-true}"
     networks:
       default: {}
       web:
