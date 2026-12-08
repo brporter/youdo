@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Icon } from './icons';
 import { IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, DataDialog, SignInDialog } from './panels';
 import {
-  completeTask, createTask, dateKey, emptyWorkspace, INBOX, listName, moveItem, plusDays,
+  completeTask, createTask, dateKey, emptyWorkspace, INBOX, listName, matchingTasks, moveItem, plusDays,
   prettyDate, reopenTask, scheduledDate, sortTasks,
   suggestions, updateTask, views, visibleTasks, workspaceStorage,
 } from './tasks';
@@ -47,11 +47,12 @@ function TaskRow({ task, today, source, open, complete, prioritize }) {
   </li>;
 }
 
-function Composer({ view, today, add, error, inputRef }) {
+function Composer({ view, today, tasks, taskSource, edit, add, error, inputRef }) {
   const [title, setTitle] = useState('');
   const [due, setDue] = useState(view === 'upcoming' ? today : '');
   const [priority, setPriority] = useState(view === 'priority');
   const [options, setOptions] = useState(view === 'upcoming');
+  const matches = matchingTasks(tasks, title);
   return <form className="composer" onSubmit={event => {
     event.preventDefault();
     if (!title.trim() || (view === 'upcoming' && !due)) return;
@@ -70,6 +71,23 @@ function Composer({ view, today, add, error, inputRef }) {
         onClick={() => setOptions(!options)} />}
       <button className="button primary" disabled={!title.trim() || (view === 'upcoming' && !due)}>Add task</button>
     </div>
+    <span className="status-region" role="status">
+      {matches.length > 0 && (matches.length === 1 ? 'One matching task' : matches.length + ' matching tasks')}
+    </span>
+    {matches.length > 0 && <ul className="composer-matches" aria-label="Matching tasks">
+      {matches.map(task => {
+        const context = [taskSource(task), task.completedAt && 'Completed'].filter(Boolean).join(' · ');
+        return <li key={task.id}>
+          <button type="button" className="composer-match" onClick={() => edit(task.id)}>
+            <span>
+              <span className="composer-match-title">{task.title}</span>
+              {context && <small>{context}</small>}
+            </span>
+            <span className="composer-match-action">Edit</span>
+          </button>
+        </li>;
+      })}
+    </ul>}
     {options && <div className="composer-options">
       <label>Due date<input type="date" value={due} required={view === 'upcoming'} onChange={event => setDue(event.target.value)} /></label>
       {view !== 'priority' && <label className="checkbox-label"><input type="checkbox" checked={priority}
@@ -320,6 +338,7 @@ function App({ storage, session }) {
   }
 
   const todo = sortTasks(visibleTasks(data.tasks, view, today, query), activeList?.sort);
+  const taskSource = task => activeList || view === INBOX ? '' : listName(data.lists, task.listId);
   const open = todo.filter(task => !task.completedAt);
   const completed = todo.filter(task => task.completedAt);
   const suggested = pane?.kind === 'suggestions' ? suggestions(data.tasks, today) : [];
@@ -347,7 +366,7 @@ function App({ storage, session }) {
 
   function renderRows(tasks) {
     return <ul className="task-list">{tasks.map(task => <TaskRow key={task.id} task={task} today={today}
-      source={activeList || view === INBOX ? '' : listName(data.lists, task.listId)}
+      source={taskSource(task)}
       open={(id, opener) => openPane({ kind: 'task', id }, opener)} complete={toggleCompletion}
       prioritize={id => changeTask(id, { priority: !task.priority }, task.priority ? 'Priority removed' : 'Marked as priority')} />)}</ul>;
   }
@@ -414,7 +433,9 @@ function App({ storage, session }) {
           {query && <IconButton icon="close" label="Clear search" onClick={() => setQuery('')} />}
         </div>}
         {view !== 'completed' && view !== 'search' &&
-          <Composer key={view} view={view} today={today} add={addTask} error={contextError('composer')} inputRef={composerInput} />}
+          <Composer key={view} view={view} today={today} tasks={todo} taskSource={taskSource}
+            edit={id => openPane({ kind: 'task', id }, composerInput.current)}
+            add={addTask} error={contextError('composer')} inputRef={composerInput} />}
         {contextError('main') && <p className="error banner" role="alert">{contextError('main')}</p>}
         {contextError('reminder') && <p className="error banner" role="alert">{contextError('reminder')}</p>}
         {!!reminders.length && <section className="reminders" aria-label="Reminders" aria-live="polite">

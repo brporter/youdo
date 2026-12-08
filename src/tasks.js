@@ -123,6 +123,23 @@ export function visibleTasks(tasks, view, today, query) {
   }
 }
 
+export function matchingTasks(tasks, title) {
+  const normalize = value => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+  const term = normalize(title);
+  if (!term) return [];
+
+  const exact = [];
+  const prefix = [];
+  const partial = [];
+  for (const task of tasks) {
+    const name = normalize(task.title);
+    if (name === term) exact.push(task);
+    else if (name.startsWith(term)) prefix.push(task);
+    else if (name.includes(term)) partial.push(task);
+  }
+  return [...exact, ...prefix, ...partial];
+}
+
 export function suggestions(tasks, today) {
   const yesterday = plusDays(today, -1);
   const reasons = [
