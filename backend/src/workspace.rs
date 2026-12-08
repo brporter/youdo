@@ -147,27 +147,4 @@ pub fn validate(value: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn validates_workspace_and_rejects_dangling_lists() {
-        let mut value = json!({
-            "groups": [],
-            "lists": [{"id":"work","name":"Work","groupId":"","sort":"manual"}],
-            "tasks": [{
-                "id":"t-1","title":"Follow up","listId":"work","due":"2028-02-29",
-                "selectedDate":"","repeat":"monthly","reminder":null,"completedAt":null,
-                "anchorDay":29,"successorId":null,"priority":false,"reminderDelivered":false,
-                "notes":"Remember the draft","steps":[{"id":"step-1","title":"Open draft","done":false}]
-            }]
-        });
-        assert!(validate(&value));
-        value["tasks"][0]["due"] = json!("2027-02-29");
-        assert!(!validate(&value));
-        value["tasks"][0]["due"] = json!("2028-02-29");
-        value["lists"] = json!([]);
-        assert!(!validate(&value));
-    }
-}
+mod tests;

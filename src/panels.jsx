@@ -75,7 +75,7 @@ export function Modal({ title, close, children, drawer = false }) {
 export function ListDialog({ dialog, data, close, commit, navigate, setDialog, error }) {
   const list = data.lists.find(item => item.id === dialog.id);
   const group = data.groups.find(item => item.id === dialog.id);
-  const [name, setName] = useState(list?.name ?? group?.name ?? '');
+  const [name, setName] = useState((dialog.kind.endsWith('Group') ? group : list)?.name ?? '');
   const [groupId, setGroupId] = useState(list?.groupId ?? '');
   const [destination, setDestination] = useState(INBOX);
   const affected = data.tasks.filter(task => task.listId === list?.id);
@@ -106,7 +106,7 @@ export function ListDialog({ dialog, data, close, commit, navigate, setDialog, e
         event.preventDefault();
         const saved = commit(current => ({
           ...current, lists: current.lists.filter(item => item.id !== list.id),
-          tasks: destination === 'delete' ? current.tasks.filter(task => task.listId !== list.id)
+          tasks: destination === '' ? current.tasks.filter(task => task.listId !== list.id)
             : current.tasks.map(task => task.listId === list.id ? { ...task, listId: destination } : task),
         }), 'List deleted', { undoable: true });
         if (saved) { close(); navigate(INBOX); }
@@ -115,7 +115,7 @@ export function ListDialog({ dialog, data, close, commit, navigate, setDialog, e
           <select aria-labelledby="delete-destination-label" value={destination} onChange={event => setDestination(event.target.value)}>
             <option value={INBOX}>Move to Inbox</option>
             {data.lists.filter(item => item.id !== list.id).map(item => <option key={item.id} value={item.id}>Move to {item.name}</option>)}
-            <option value="delete">Delete the tasks</option>
+            <option value="">Delete the tasks</option>
           </select>
         </label> : <p>This list is empty.</p>}
         {error && <p className="error" role="alert">{error}</p>}
@@ -185,7 +185,7 @@ export function TaskEditor({ task, data, today, save, plan, remove, error, sort,
     setStep('');
   }
   const hasToday = task.selectedDate === today;
-  const ordered = sort === 'manual' ? data.tasks.filter(item => item.listId === task.listId && !item.completedAt) : [];
+  const ordered = sort === 'manual' ? data.tasks.filter(item => item.listId === task.listId && item.completedAt == null) : [];
   const position = ordered.findIndex(item => item.id === task.id);
   return <form className="task-editor form-stack" onSubmit={event => {
     event.preventDefault();
@@ -208,7 +208,7 @@ export function TaskEditor({ task, data, today, save, plan, remove, error, sort,
     if (save(task.id, changes)) { setDraft(null); setStep(''); }
   }}>
     <label>Task name<input value={values.title} required onChange={event => edit({ title: event.target.value })} /></label>
-    {!task.completedAt && <button type="button" className="plan-button" aria-pressed={hasToday} onClick={() => plan(task.id)}>
+    {task.completedAt == null && <button type="button" className="plan-button" aria-pressed={hasToday} onClick={() => plan(task.id)}>
       <Icon name="sun" size={18} />{hasToday ? 'Remove from Today' : 'Add to Today'}
     </button>}
     <fieldset className="steps">

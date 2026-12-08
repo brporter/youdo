@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
 import { Icon } from './icons';
 import { IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, DataDialog, SignInDialog } from './panels';
 import {
@@ -21,7 +20,7 @@ const emptyMessages = {
 };
 
 function TaskRow({ task, today, source, open, complete, prioritize }) {
-  const done = Boolean(task.completedAt);
+  const done = task.completedAt != null;
   const date = scheduledDate(task);
   const overdue = !done && date && date < today;
   return <li className={'task-row' + (done ? ' task-done' : '')}>
@@ -76,7 +75,7 @@ function Composer({ view, today, tasks, taskSource, edit, add, error, inputRef }
     </span>
     {matches.length > 0 && <ul className="composer-matches" aria-label="Matching tasks">
       {matches.map(task => {
-        const context = [taskSource(task), task.completedAt && 'Completed'].filter(Boolean).join(' · ');
+        const context = [taskSource(task), task.completedAt != null && 'Completed'].filter(Boolean).join(' · ');
         return <li key={task.id}>
           <button type="button" className="composer-match" onClick={() => edit(task.id)}>
             <span>
@@ -208,11 +207,11 @@ function App({ storage, session }) {
 
   // A reminder stays visible until dismissed, including after a reload.
   useEffect(() => {
-    if (!data.tasks.some(task => !task.completedAt && !task.reminderDelivered && task.reminder !== null && task.reminder <= clock)) return;
+    if (!data.tasks.some(task => task.completedAt == null && !task.reminderDelivered && task.reminder !== null && task.reminder <= clock)) return;
     try {
       const current = storage.read().workspace;
       const updated = {
-        ...current, tasks: current.tasks.map(task => !task.completedAt && !task.reminderDelivered &&
+        ...current, tasks: current.tasks.map(task => task.completedAt == null && !task.reminderDelivered &&
           task.reminder !== null && task.reminder <= clock ? { ...task, reminderDelivered: true } : task),
       };
       if (sameValue(current, updated)) return;
@@ -222,7 +221,7 @@ function App({ storage, session }) {
       setUndoEntry(entry => entry && sameValue(entry.after, current) ? {
         before: { ...entry.before, tasks: entry.before.tasks.map(task => {
           const delivered = updated.tasks.find(item => item.id === task.id);
-          return delivered?.reminder === task.reminder && delivered.reminderDelivered
+          return delivered && delivered.reminder === task.reminder && delivered.reminderDelivered
             ? { ...task, reminderDelivered: true } : task;
         }) }, after: updated,
       } : entry);
@@ -311,9 +310,9 @@ function App({ storage, session }) {
   function toggleCompletion(id) {
     const task = data.tasks.find(item => item.id === id);
     if (!task) return;
-    if (task.completedAt && task.successorId) {
+    if (task.completedAt != null && task.successorId) {
       const successor = data.tasks.find(item => item.id === task.successorId);
-      if (!successor || successor.completedAt) {
+      if (!successor || successor.completedAt != null) {
         setFeedback({ message: 'Only the latest occurrence with an open successor can be reopened.' });
         return;
       }
@@ -325,8 +324,8 @@ function App({ storage, session }) {
     const saved = commit(current => {
       const latest = current.tasks.find(item => item.id === id);
       if (!latest || latest.completedAt !== task.completedAt) return current;
-      return latest.completedAt ? reopenTask(current, latest) : completeTask(current, latest, now);
-    }, task.completedAt ? 'Task reopened' : 'Task completed', { undoable: true });
+      return latest.completedAt != null ? reopenTask(current, latest) : completeTask(current, latest, now);
+    }, task.completedAt != null ? 'Task reopened' : 'Task completed', { undoable: true });
     if (saved) requestAnimationFrame(() => {
       if (!source?.isConnected) undoButton.current?.focus();
     });
@@ -339,18 +338,18 @@ function App({ storage, session }) {
 
   const todo = sortTasks(visibleTasks(data.tasks, view, today, query), activeList?.sort);
   const taskSource = task => activeList || view === INBOX ? '' : listName(data.lists, task.listId);
-  const open = todo.filter(task => !task.completedAt);
-  const completed = todo.filter(task => task.completedAt);
+  const open = todo.filter(task => task.completedAt == null);
+  const completed = todo.filter(task => task.completedAt != null);
   const suggested = pane?.kind === 'suggestions' ? suggestions(data.tasks, today) : [];
-  const reminders = data.tasks.filter(task => task.reminderDelivered && !task.reminderDismissed && !task.completedAt);
+  const reminders = data.tasks.filter(task => task.reminderDelivered && !task.reminderDismissed && task.completedAt == null);
   const heading = activeView?.label ?? activeList?.name ?? 'Search';
   const icon = activeView?.icon ?? (activeList ? 'list' : 'search');
   const todayDate = prettyDate(today, { weekday: 'long', month: 'long', day: 'numeric' });
-  const subtitle = view === 'today' ? todayDate : view === 'search' ? null : ({
+  const subtitle = view === 'today' ? todayDate : ({
     inbox: 'Tasks without a list', upcoming: 'Due dates and reminders', priority: 'Flagged tasks', completed: 'Finished tasks across your lists',
-  })[view];
+  })[activeView?.id];
   const empty = view === 'search' ? (query.trim() ? ['No matching tasks', 'Try another title, step, note, or hashtag.'] : ['Search your tasks', 'Enter a title, step, note, or hashtag.'])
-    : emptyMessages[view] ?? ['This list is empty', 'Add a task to get started.'];
+    : emptyMessages[activeView?.id] ?? ['This list is empty', 'Add a task to get started.'];
   const sidebarProps = { data, view, navigate, openDialog, query, setQuery, syncStatus: sync.status.kind };
   const canSignIn = !session.account && session.providers.length > 0;
   const welcome = canSignIn && !session.guestChoice && !drawer && !dialog;
@@ -477,7 +476,7 @@ function App({ storage, session }) {
         save={(id, changes) => changeTask(id, changes, 'Task saved', 'pane')}
         plan={toggleToday} remove={deleteTask} error={contextError('pane')}
         sort={activeTask.listId === activeList?.id ? activeList?.sort : undefined} reorder={(id, direction) => commit(current => ({
-          ...current, tasks: moveItem(current.tasks, id, direction, item => item.listId === view && !item.completedAt),
+          ...current, tasks: moveItem(current.tasks, id, direction, item => item.listId === view && item.completedAt == null),
         }), 'Task order saved', { location: 'pane' })} />
         : <>
           <p className="pane-description">Choose tasks from your lists to work on today.</p>
@@ -496,7 +495,7 @@ function App({ storage, session }) {
           if (commit(current => {
             const task = current.tasks.find(item => item.id === dialog.id);
             const successor = current.tasks.find(item => item.id === dialog.successorId);
-            if (!task?.completedAt || !successor || task.successorId !== successor.id || successor.completedAt) return current;
+            if (task?.completedAt == null || !successor || task.successorId !== successor.id || successor.completedAt != null) return current;
             return reopenTask(current, task);
           }, 'Task reopened', { undoable: true, location: 'dialog' })) closeDialog();
           else setFeedback({ message: 'The occurrence may have changed. Refresh the task and try again.' });
@@ -535,7 +534,7 @@ function App({ storage, session }) {
 const guestChoiceKey = 'youdo.continue-as-guest';
 const pendingSignInKey = 'youdo.pending-sign-in';
 
-function Root() {
+export function Root() {
   const [guestChoice, setGuestChoice] = useState(() => {
     try { return localStorage.getItem(guestChoiceKey) === 'yes'; } catch { return false; }
   });
@@ -568,11 +567,12 @@ function Root() {
       window.history.replaceState(null, '', url);
     }
     const controller = new AbortController();
-    fetch('/api/session', { cache: 'no-store', signal: controller.signal }).then(response => {
+    fetch('/api/session', { cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) }).then(response => {
       if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
       return response.json();
     }).then(result => {
-      if (result) {
+      if (Array.isArray(result?.providers) && (result.account === null ||
+        (typeof result.account?.id === 'string' && /^[1-9]\d*$/.test(result.account.id)))) {
         if (outcome === 'complete' && result.account) {
           try {
             if (sessionStorage.getItem(pendingSignInKey) === 'yes') {
@@ -601,7 +601,6 @@ function Root() {
     setIdentity(current => ({ ...current, account: null }));
   }
 
+  if (identity.loading) return <p role="status">Loading workspace…</p>;
   return <App key={storage.key} storage={storage} session={{ ...identity, guestChoice, continueAsGuest, startSignIn, moveLegacy: moveLegacy && Boolean(identity.account), authError, signOut, onExpired }} />;
 }
-
-createRoot(document.getElementById('root')).render(<Root />);
