@@ -68,11 +68,11 @@ curl -fsS https://youdo.onebighead.com/ready
 curl -sS -o /dev/null -w '%{http_code}\n' https://youdo.onebighead.com/api/workspace
 ```
 
-The workspace API returns 401 to anonymous requests without a browser authentication prompt. In the app, **Workspace settings** shows available sign-in providers and the current sync status.
+The workspace API returns 401 to anonymous requests without a browser authentication prompt. Use **Sign in** in the upper-right corner. On the first visit, the sign-in dialog also offers browser-only use.
 
 ## Bring over existing browser data
 
-Open the updated YouDo frontend at the original browser origin and choose **Workspace settings → Export workspace**. Open the hosted URL and select the JSON file under **Workspace settings → Import workspace**. Sign in first if the imported tasks should belong to a synced account. Browser storage is scoped to each origin, including its port. The import merges records with distinct IDs and leaves the existing workspace intact when a matching ID has different data.
+Open the updated YouDo frontend at the original browser origin and choose **Data settings → Export workspace**. Open the hosted URL and select the JSON file under **Data settings → Import workspace**. Sign in first if the imported tasks should belong to a synced account. Browser storage is scoped to each origin, including its port. The import merges records with distinct IDs and leaves the existing workspace intact when a matching ID has different data.
 
 YouDo saves edits locally first. It syncs shortly after edits and checks the server about every ten seconds while open. Independent changes merge automatically. If both devices changed the same record or their edits cannot be merged safely, the app asks which workspace version to keep. Export the device version first if you want a copy.
 

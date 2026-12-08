@@ -1,4 +1,4 @@
-import { emptyWorkspace, INBOX, isWorkspace } from './tasks.js';
+import { emptyWorkspace, INBOX, isWorkspace, workspaceStorage } from './tasks.js';
 
 export const SYNC_EVENT = 'youdo-workspace-sync';
 const collections = ['groups', 'lists', 'tasks'];
@@ -71,6 +71,77 @@ export function mergeWorkspaces(base, local, remote) {
   return { tasks: result.tasks, lists: result.lists, groups: result.groups };
 }
 
+export function mergeGuestWorkspace(account, transfer) {
+  const incoming = transfer.workspace;
+  const copied = label => label + ' (from this browser)';
+  const guestId = (kind, index) => 'guest-' + transfer.id + '-' + kind + '-' + index;
+
+  function mapConflicts(kind, records, existing, project) {
+    const known = indexRecords(existing);
+    const mapping = new Map();
+    records.forEach((record, index) => {
+      if (known.has(record.id) && !sameValue(known.get(record.id), project(record))) {
+        mapping.set(record.id, guestId(kind, index));
+      }
+    });
+    return mapping;
+  }
+
+  function append(existing, records) {
+    const ids = new Set(existing.map(record => record.id));
+    return [...existing, ...records.filter(record => !ids.has(record.id))];
+  }
+
+  const groups = mapConflicts('group', incoming.groups, account.groups, record => record);
+  const listRecord = record => ({ ...record, groupId: groups.get(record.groupId) ?? record.groupId });
+  const lists = mapConflicts('list', incoming.lists, account.lists, listRecord);
+  const taskRecord = record => ({ ...record, listId: lists.get(record.listId) ?? record.listId });
+  const tasks = mapConflicts('task', incoming.tasks, account.tasks, taskRecord);
+
+  // Keep each recurring chain together when one occurrence needs a copy.
+  const taskIndices = new Map(incoming.tasks.map((task, index) => [task.id, index]));
+  const related = new Map(incoming.tasks.map(task => [task.id, []]));
+  for (const task of incoming.tasks) {
+    if (!related.has(task.successorId)) continue;
+    related.get(task.id).push(task.successorId);
+    related.get(task.successorId).push(task.id);
+  }
+  const chain = [...tasks.keys()];
+  for (const id of chain) {
+    for (const neighbor of related.get(id)) {
+      if (!tasks.has(neighbor)) {
+        tasks.set(neighbor, guestId('task', taskIndices.get(neighbor)));
+        chain.push(neighbor);
+      }
+    }
+  }
+
+  return {
+    copied: Boolean(groups.size || lists.size || tasks.size),
+    workspace: {
+      groups: append(account.groups, incoming.groups.map(group => groups.has(group.id)
+        ? { ...group, id: groups.get(group.id), name: copied(group.name) }
+        : group)),
+      lists: append(account.lists, incoming.lists.map(list => lists.has(list.id)
+        ? { ...listRecord(list), id: lists.get(list.id), name: copied(list.name) }
+        : listRecord(list))),
+      tasks: append(account.tasks, incoming.tasks.map(task => ({
+        ...taskRecord(task),
+        id: tasks.get(task.id) ?? task.id,
+        title: tasks.has(task.id) ? copied(task.title) : task.title,
+        successorId: tasks.get(task.successorId) ?? task.successorId,
+      }))),
+    },
+  };
+}
+
+function completeGuestTransfer(storage, transfer) {
+  const guest = workspaceStorage();
+  // Leave a newer guest workspace intact if it changed in another tab.
+  if (sameValue(guest.read().workspace, transfer.workspace)) guest.write(emptyWorkspace());
+  storage.forgetTransfer();
+}
+
 function validRecords(items, validRecord) {
   const ids = new Set();
   return Array.isArray(items) && items.every(item => {
@@ -136,10 +207,10 @@ async function requestWorkspace({ signal, accountId }, { headers, ...options } =
 }
 
 function statusFor(response) {
-  if (response.status === 401) return { kind: 'unauthorized', message: 'Your session ended. Sign in again to sync.' };
-  if (response.status === 413) return { kind: 'error', message: 'This workspace is too large to sync. Export a backup before removing items.' };
+  if (response.status === 401) return { kind: 'unauthorized', message: 'Your session ended. Sign in again to access your account.' };
+  if (response.status === 413) return { kind: 'error', message: 'This workspace is too large to save to your account. Export a backup before removing items.' };
   if (response.status === 422) return { kind: 'error', message: 'The server could not accept this workspace. Export a backup to keep a copy.' };
-  return { kind: 'offline', message: 'The server is unavailable. Changes stay on this device and sync will retry.' };
+  return { kind: 'offline', message: 'The server is unavailable. Changes stay in this browser while YouDo tries again.' };
 }
 
 async function snapshotFrom(response) {
@@ -155,7 +226,7 @@ async function reconcile(connection, resolution) {
   const { storage } = connection;
   const { workspace, sync } = storage.read();
   if (response.status === 404 || (response.ok && response.headers.get('content-type')?.includes('text/html'))) {
-    return { kind: 'unavailable', message: 'This installation has no sync server.' };
+    return { kind: 'unavailable', message: 'Account saving is unavailable.' };
   }
   if (!response.ok) return statusFor(response);
   const remote = await snapshotFrom(response);
@@ -169,10 +240,17 @@ async function reconcile(connection, resolution) {
     merged = resolution.choice === 'server' ? remote.workspace : workspace;
   }
 
+  const transfer = storage.pendingTransfer();
+  const imported = transfer ? mergeGuestWorkspace(merged, transfer) : null;
+  if (imported) merged = imported.workspace;
+
   // Record the revision we read before pushing. Later edits remain local when
   // the response arrives, and are compared against the newly acknowledged base.
   applySnapshot(storage, merged, remote);
-  if (sameValue(merged, remote.workspace)) return { kind: 'synced' };
+  if (sameValue(merged, remote.workspace)) {
+    if (transfer) completeGuestTransfer(storage, transfer);
+    return { kind: 'synced', imported: imported && { copied: imported.copied } };
+  }
 
   const body = JSON.stringify({ baseRevision: remote.revision, workspace: merged });
   if (new TextEncoder().encode(body).length > encodedLimit) return statusFor({ status: 413 });
@@ -183,7 +261,8 @@ async function reconcile(connection, resolution) {
   connection.signal.throwIfAborted();
   const latest = storage.read();
   applySnapshot(storage, latest.workspace, result);
-  return { kind: sameValue(latest.workspace, result.workspace) ? 'synced' : 'retry' };
+  if (transfer) completeGuestTransfer(storage, transfer);
+  return { kind: sameValue(latest.workspace, result.workspace) ? 'synced' : 'retry', imported: imported && { copied: imported.copied } };
 }
 
 export async function syncWorkspace(connection, resolution) {
@@ -193,8 +272,8 @@ export async function syncWorkspace(connection, resolution) {
     return await (locks ? locks.request(connection.storage.key, { signal: connection.signal }, () => reconcile(connection, resolution)) : reconcile(connection, resolution));
   } catch (error) {
     if (error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name)) {
-      return { kind: 'error', message: 'The browser could not save sync data. Export a backup to keep a copy.' };
+      return { kind: 'error', message: 'The browser could not save your account data. Export a backup to keep a copy.' };
     }
-    return { kind: 'offline', message: 'Sync is unavailable. Changes stay on this device and sync will retry.' };
+    return { kind: 'offline', message: 'Account saving is unavailable. Changes stay in this browser while YouDo tries again.' };
   }
 }

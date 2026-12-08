@@ -3,6 +3,7 @@ import { syncWorkspace } from './sync';
 
 export function useSync(workspace, storage, session) {
   const [status, setStatus] = useState({ kind: session.account ? 'checking' : 'local' });
+  const [importNotice, setImportNotice] = useState('');
   const active = useRef(null);
   const { onExpired } = session;
 
@@ -22,6 +23,11 @@ export function useSync(workspace, storage, session) {
       if (next.kind === 'unauthorized') {
         onExpired();
         break;
+      }
+      if (next.imported) {
+        setImportNotice(next.imported.copied
+          ? 'Your lists and tasks were added to your account. Conflicting versions were kept as copies.'
+          : 'Your lists and tasks from this browser were added to your account.');
       }
       // A concurrent writer may win the revision check. The next poll retries.
       setStatus(next.kind === 'retry' ? { kind: 'checking' } : next);
@@ -54,5 +60,5 @@ export function useSync(workspace, storage, session) {
     return () => window.clearTimeout(timer);
   }, [workspace, session.account, run]);
 
-  return { status, retry: run, resolve: choice => run({ revision: status.revision, choice }) };
+  return { status, importNotice, dismissImportNotice: () => setImportNotice(''), retry: run, resolve: choice => run({ revision: status.revision, choice }) };
 }

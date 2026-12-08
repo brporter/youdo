@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mergeWorkspaces, parseWorkspaceBackup } from '../src/sync.js';
+import { mergeGuestWorkspace, mergeWorkspaces, parseWorkspaceBackup } from '../src/sync.js';
 import { createTask, emptyWorkspace } from '../src/tasks.js';
 
 const task = (id, fields = {}) => createTask({ id, title: id, ...fields });
@@ -42,4 +42,29 @@ test('workspace backup can import the previous browser format', () => {
   const data = workspace([task('task-1')]);
   assert.deepEqual(parseWorkspaceBackup(JSON.stringify(data)), data);
   assert.throws(() => parseWorkspaceBackup(JSON.stringify(workspace([task('task-2', { listId: 'missing' })]))));
+});
+
+test('guest transfer preserves separate records and keeps copies of conflicting groups, lists, and tasks', () => {
+  const account = workspace([task('first', { listId: 'work', title: 'Account task', successorId: 'next' }),
+    task('next', { listId: 'work' })], [{ id: 'work', name: 'Work', groupId: 'group', sort: 'manual' }],
+  [{ id: 'group', name: 'Account group' }]);
+  const guest = workspace([task('first', { listId: 'work', title: 'Browser task', successorId: 'next' }),
+    task('next', { listId: 'work' }), task('unrelated')], account.lists, [{ id: 'group', name: 'Browser group' }]);
+  const transfer = { id: 'stable-id', workspace: guest };
+  const result = mergeGuestWorkspace(account, transfer);
+  const copy = result.workspace.tasks.find(item => item.title === 'Browser task (from this browser)');
+  const list = result.workspace.lists.find(item => item.id === copy.listId);
+  assert.equal(result.copied, true);
+  assert.equal(result.workspace.groups.find(item => item.id === list.groupId).name, 'Browser group (from this browser)');
+  assert.equal(result.workspace.tasks.find(item => item.id === copy.successorId).listId, list.id);
+  assert.equal(result.workspace.tasks.find(item => item.id === 'first').title, 'Account task');
+  assert.deepEqual(result.workspace.tasks.find(item => item.id === 'unrelated'), task('unrelated'));
+  assert.deepEqual(mergeGuestWorkspace(result.workspace, transfer).workspace, result.workspace);
+});
+
+test('a guest transfer skips identical tasks and appends unique ones', () => {
+  const one = task('one');
+  const two = task('two');
+  const result = mergeGuestWorkspace(workspace([one]), { id: 'same', workspace: workspace([one, two]) });
+  assert.deepEqual(result, { copied: false, workspace: workspace([one, two]) });
 });

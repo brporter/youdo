@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Icon } from './icons';
-import { IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, WorkspaceDialog } from './panels';
+import { IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, DataDialog, SignInDialog } from './panels';
 import {
   completeTask, createTask, dateKey, emptyWorkspace, INBOX, listName, moveItem, plusDays,
   prettyDate, reopenTask, scheduledDate, sortTasks,
@@ -108,7 +108,7 @@ function App({ storage, session }) {
   const [query, setQuery] = useState('');
   const [pane, setPane] = useState(null);
   const [drawer, setDrawer] = useState(false);
-  const [dialog, setDialog] = useState(null);
+  const [dialog, setDialog] = useState(() => session.moveLegacy ? { kind: 'data' } : null);
   const [clock, setClock] = useState(Date.now);
   const [completedOpen, setCompletedOpen] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -333,6 +333,15 @@ function App({ storage, session }) {
   const empty = view === 'search' ? (query.trim() ? ['No matching tasks', 'Try another title, step, note, or hashtag.'] : ['Search your tasks', 'Enter a title, step, note, or hashtag.'])
     : emptyMessages[view] ?? ['This list is empty', 'Add a task to get started.'];
   const sidebarProps = { data, view, navigate, openDialog, query, setQuery, syncStatus: sync.status.kind };
+  const canSignIn = !session.account && session.providers.length > 0;
+  const welcome = canSignIn && !session.guestChoice && !drawer && !dialog;
+  const showSignIn = welcome || (canSignIn && dialog?.kind === 'signin');
+
+  function continueAsGuest() {
+    session.continueAsGuest();
+    closeDialog();
+    if (welcome) requestAnimationFrame(() => composerInput.current?.focus());
+  }
   const siblingLists = activeList ? data.lists.filter(list => list.groupId === activeList.groupId) : [];
   const listIndex = siblingLists.findIndex(list => list.id === view);
 
@@ -344,23 +353,28 @@ function App({ storage, session }) {
   }
 
   return <div className={'workspace' + (showPane ? ' has-pane' : '')} onKeyDown={event => {
-    if (event.key === 'Escape' && !dialog && !drawer) {
+    if (event.key === 'Escape' && !dialog && !drawer && !showSignIn) {
       if (menuOpen) { setMenuOpen(false); return; }
       if (showPane) { event.preventDefault(); closePane(); }
     }
   }}>
     <aside className="sidebar"><Sidebar {...sidebarProps} /></aside>
     <main ref={main} className="main-content">
-      <div className="mobile-bar">
-        <button className="button secondary" onClick={() => setDrawer(true)}><Icon name="list" size={17} />Lists</button>
-        <div className="brand"><Icon name="logo" size={25} /><span>YouDo</span></div>
-      </div>
+      <header className={'mobile-bar' + (canSignIn ? ' has-sign-in' : '')}>
+        <button className="button secondary mobile-only" onClick={() => setDrawer(true)}><Icon name="list" size={17} />Lists</button>
+        <div className="brand mobile-only"><Icon name="logo" size={25} /><span>YouDo</span></div>
+        {canSignIn && <button className="button secondary" onClick={() => openDialog({ kind: 'signin' })}>Sign in</button>}
+      </header>
       <div className="content-inner">
         {loadError && <p className="error banner" role="alert">{loadError}</p>}
         {session.authError && <p className="error banner" role="alert">{session.authError}</p>}
+        {sync.importNotice && <div className="transfer-notice">
+          <p role="status">{sync.importNotice}</p>
+          <IconButton icon="close" label="Dismiss import message" onClick={sync.dismissImportNotice} />
+        </div>}
         {sync.status.kind === 'conflict' && <div className="sync-banner">
           <p role="status">This device and the server have conflicting changes.</p>
-          <button className="button secondary" onClick={() => openDialog({ kind: 'workspace' })}>Resolve conflict</button>
+          <button className="button secondary" onClick={() => openDialog({ kind: 'data' })}>Resolve conflict</button>
         </div>}
         <header className="view-header">
           <div className="view-heading">
@@ -468,7 +482,10 @@ function App({ storage, session }) {
         }}>Reopen task</button>
       </div>
     </Modal>}
-    {dialog?.kind === 'workspace' && <WorkspaceDialog close={closeDialog} data={data} session={session} sync={sync} error={contextError('dialog')}
+    {showSignIn && <SignInDialog close={welcome ? continueAsGuest : closeDialog}
+      continueAsGuest={continueAsGuest} providers={session.providers} startSignIn={session.startSignIn}
+      hasLocalData={Boolean(data.tasks.length || data.lists.length || data.groups.length)} />}
+    {dialog?.kind === 'data' && <DataDialog close={closeDialog} data={data} session={session} sync={sync} error={contextError('dialog')}
       importWorkspace={backup => {
         const current = storage.read().workspace;
         const merged = mergeWorkspaces(emptyWorkspace(), current, backup);
@@ -481,7 +498,7 @@ function App({ storage, session }) {
         }, 'Workspace imported', { location: 'dialog', undoable: true })) return 'Workspace imported.';
         return '';
       }} />}
-    {dialog && !['reopen', 'workspace'].includes(dialog.kind) && <ListDialog key={dialog.kind + (dialog.id ?? '')}
+    {dialog && !['reopen', 'data', 'signin'].includes(dialog.kind) && <ListDialog key={dialog.kind + (dialog.id ?? '')}
       dialog={dialog} data={data} close={closeDialog} commit={(transform, message, options) =>
         commit(transform, message, { ...options, location: 'dialog' })}
       navigate={navigate} setDialog={openDialog} error={contextError('dialog')} />}
@@ -494,20 +511,38 @@ function App({ storage, session }) {
   </div>;
 }
 
+const guestChoiceKey = 'youdo.continue-as-guest';
+const pendingSignInKey = 'youdo.pending-sign-in';
+
 function Root() {
+  const [guestChoice, setGuestChoice] = useState(() => {
+    try { return localStorage.getItem(guestChoiceKey) === 'yes'; } catch { return false; }
+  });
+  const [moveLegacy] = useState(() => window.location.hash === '#move-data');
   const [identity, setIdentity] = useState({ account: null, providers: [], loading: true });
   const [authError, setAuthError] = useState(() => new URLSearchParams(window.location.search).get('auth') === 'failed'
     ? 'Sign-in failed. Try again.' : '');
   const storage = useMemo(() => workspaceStorage(identity.account?.id), [identity.account?.id]);
   const onExpired = useCallback(() => {
     setIdentity(current => ({ ...current, account: null }));
-    setAuthError('Your session ended. Sign in again to sync.');
+    setAuthError('Your session ended. Sign in again to access your account.');
   }, []);
+
+  function continueAsGuest() {
+    setGuestChoice(true);
+    try { localStorage.setItem(guestChoiceKey, 'yes'); } catch { /* Keep the choice for this page. */ }
+  }
+
+  function startSignIn() {
+    try { sessionStorage.setItem(pendingSignInKey, 'yes'); } catch { /* The provider can still sign in. */ }
+  }
 
   useEffect(() => {
     try { sessionStorage.removeItem('youdo.sync-access-key'); } catch { /* Storage may be blocked. */ }
     const url = new URL(window.location.href);
-    if (url.searchParams.has('auth')) {
+    const outcome = url.searchParams.get('auth');
+    if (outcome === 'failed') {
+      try { sessionStorage.removeItem(pendingSignInKey); } catch { /* Storage may be blocked. */ }
       url.searchParams.delete('auth');
       window.history.replaceState(null, '', url);
     }
@@ -516,8 +551,21 @@ function Root() {
       if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
       return response.json();
     }).then(result => {
-      if (result) setIdentity({ ...result, loading: false });
-      else setIdentity(current => ({ ...current, loading: false }));
+      if (result) {
+        if (outcome === 'complete' && result.account) {
+          try {
+            if (sessionStorage.getItem(pendingSignInKey) === 'yes') {
+              workspaceStorage(result.account.id).stageTransfer(workspaceStorage().read().workspace);
+              sessionStorage.removeItem(pendingSignInKey);
+            }
+            url.searchParams.delete('auth');
+            window.history.replaceState(null, '', url);
+          } catch {
+            setAuthError('Your lists could not be added to your account. They are still stored in this browser.');
+          }
+        }
+        setIdentity({ ...result, loading: false });
+      } else setIdentity(current => ({ ...current, loading: false }));
     }).catch(() => {
       if (!controller.signal.aborted) setIdentity(current => ({ ...current, loading: false }));
     });
@@ -528,10 +576,11 @@ function Root() {
     const response = await fetch('/auth/logout', { method: 'POST', headers: { 'X-YouDo-Account': identity.account.id } });
     if (!response.ok) throw new Error('Could not sign out. Try again.');
     setAuthError('');
+    continueAsGuest();
     setIdentity(current => ({ ...current, account: null }));
   }
 
-  return <App key={storage.key} storage={storage} session={{ ...identity, authError, signOut, onExpired }} />;
+  return <App key={storage.key} storage={storage} session={{ ...identity, guestChoice, continueAsGuest, startSignIn, moveLegacy: moveLegacy && Boolean(identity.account), authError, signOut, onExpired }} />;
 }
 
 createRoot(document.getElementById('root')).render(<Root />);

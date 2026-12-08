@@ -1,7 +1,9 @@
 # YouDo sign-in and workspace security
 
 Visitors can use YouDo with browser-local storage. Signing in opens a private
-synced workspace. Each account owns its lists, tasks, and groups. Workspaces
+synced workspace. Each account owns its lists, tasks, and groups. When a visitor signs in from the app, lists and tasks from that browser are
+added to the authenticated account. Identical items are imported once, and
+different versions of the same item are kept as copies. Workspaces
 belonging to different providers stay separate, even when those accounts have
 the same email address.
 
@@ -30,8 +32,8 @@ the same email address.
    ```
 
 6. Deploy the auth build and recreate the app so it picks up the environment.
-   In **Workspace settings**, select **Sign in with Microsoft** and complete a
-   round trip from the public site. Use two separate browser profiles to confirm
+   Select **Sign in** in the upper-right corner, then **Sign in with Microsoft**.
+   Complete a round trip from the public site. Use two separate browser profiles to confirm
    that an item created under one identity is absent under the other.
 
 If you want only personal accounts, select the personal-accounts registration
@@ -46,15 +48,17 @@ sign-in.
 
 Before replacing the access-key release, export a JSON backup if a device has
 unsynced edits. The database migration retains the original workspace. Sign in
-to the account that should own it. In **Workspace settings**, choose **Move an
-existing synced workspace** and enter the existing `YOUDO_ACCESS_KEY`. This
-can succeed once, into an account that has never saved to the sync server.
+to the account that should own it, then open
+`https://youdo.onebighead.com/#move-data` directly. Enter the existing
+`YOUDO_ACCESS_KEY` in **Data settings**. This can succeed once, into an account
+that has never saved to the server. Use a fresh browser profile without guest
+lists for this migration to avoid importing guest items first.
 Import any exported local edits into that account separately. Remove the old
 key from the VM environment and recreate the container after the move.
 
 ## Optional providers
 
-Each provider appears in Workspace settings only when both its client ID and
+Each provider appears in the sign-in dialog only when both its client ID and
 secret are configured. Preserve the existing provider's issuer and registration
 after launch to keep its subject identifiers stable.
 

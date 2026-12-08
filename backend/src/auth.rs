@@ -316,7 +316,7 @@ async fn finish(auth: Auth, name: String, jar: CookieJar, data: Callback) -> Res
     match result {
         Ok(token) => (
             jar.add(cookie(SESSION, token, SameSite::Lax, 604800)),
-            Redirect::to("/"),
+            Redirect::to("/?auth=complete"),
         )
             .into_response(),
         Err(_) => (jar, Redirect::to("/?auth=failed")).into_response(),

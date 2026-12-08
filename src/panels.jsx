@@ -46,10 +46,10 @@ export function Sidebar({ data, view, navigate, openDialog, query, setQuery, syn
         <Icon name="plus" size={18} />New list
       </button>
     </nav>
-    <button type="button" className="nav-item workspace-settings" onClick={() => openDialog({ kind: 'workspace' })}>
-      <Icon name="cloud" size={18} /><span>Workspace settings</span>
+    <button type="button" className="nav-item data-settings" onClick={() => openDialog({ kind: 'data' })}>
+      <Icon name="cloud" size={18} /><span>Data settings</span>
       {['offline', 'error', 'conflict'].includes(syncStatus) && <span className="sync-attention">
-        {syncStatus === 'offline' ? 'Offline' : 'Sync issue'}
+        {syncStatus === 'offline' ? 'Offline' : 'Saving issue'}
       </span>}
     </button>
   </>;
@@ -263,14 +263,36 @@ export function SuggestionPanel({ suggestions, lists, plan, notice }) {
 
 const syncMessages = {
   checking: 'Checking for changes…',
-  local: 'This workspace is saved in this browser.',
-  synced: 'Workspace synced to the server.',
+  local: 'Your lists and tasks are saved only in this browser.',
+  synced: 'Your lists and tasks are saved to your account.',
   conflict: 'This device and the server have conflicting changes. Choose which version to keep. Export this device’s workspace first if you want a copy.',
 };
 
 const providerLabels = { microsoft: 'Microsoft', google: 'Google', apple: 'Apple' };
 
-export function WorkspaceDialog({ close, data, session, sync, error, importWorkspace }) {
+export function SignInDialog({ close, continueAsGuest, providers, startSignIn, hasLocalData }) {
+  return <Modal title="Sign in to YouDo" close={close}>
+    <p>{hasLocalData
+      ? 'Your lists and tasks from this browser will be added to your account.'
+      : 'Sign in to save your lists to your account and use them on other devices.'}</p>
+    <div className="form-stack">
+      {providers.filter(provider => Object.hasOwn(providerLabels, provider)).map((provider, index) => (
+        <a className={'button ' + (index === 0 ? 'primary' : 'secondary')} key={provider}
+          href={'/auth/' + provider + '/start'} onClick={startSignIn} data-initial-focus={index === 0 ? '' : undefined}>
+          Sign in with {providerLabels[provider]}
+        </a>
+      ))}
+      <div className="guest-choice">
+        <p id="guest-storage">If you continue without signing in, your lists and tasks will be stored only in this browser. Clearing site data will remove them.</p>
+        <button className="button secondary" type="button" onClick={continueAsGuest} aria-describedby="guest-storage">
+          Continue without signing in
+        </button>
+      </div>
+    </div>
+  </Modal>;
+}
+
+export function DataDialog({ close, data, session, sync, error, importWorkspace }) {
   const [notice, setNotice] = useState(null);
   const [accessKey, setAccessKey] = useState('');
   function download() {
@@ -295,21 +317,15 @@ export function WorkspaceDialog({ close, data, session, sync, error, importWorks
     }
   }
   const { status } = sync;
-  return <Modal title="Workspace settings" close={close}>
+  return <Modal title="Data settings" close={close}>
     <div className="form-stack">
       <p role="status">{status.message ?? syncMessages[status.kind]}</p>
-      {session.account ? (
-        <button type="button" className="button secondary" onClick={async () => {
-          try { await session.signOut(); }
-          catch { setNotice({ error: true, text: 'Could not sign out. Try again.' }); }
-        }}>Sign out</button>
-      ) : session.providers.filter(provider => Object.hasOwn(providerLabels, provider)).map(provider => (
-        <a className="button secondary" key={provider} href={'/auth/' + provider + '/start'}>
-          Sign in with {providerLabels[provider]}
-        </a>
-      ))}
-      {session.account && <details>
-        <summary>Move an existing synced workspace</summary>
+      {session.account && <button type="button" className="button secondary" onClick={async () => {
+        try { await session.signOut(); }
+        catch { setNotice({ error: true, text: 'Could not sign out. Try again.' }); }
+      }}>Sign out</button>}
+      {session.account && session.moveLegacy && <details open>
+        <summary>Move data from an earlier YouDo installation</summary>
         <form className="form-stack" onSubmit={async event => {
           event.preventDefault();
           setAccessKey('');
@@ -320,13 +336,13 @@ export function WorkspaceDialog({ close, data, session, sync, error, importWorks
             });
             if (response.status === 401) { session.onExpired(); return; }
             if (response.status === 409) throw new Error('This workspace was already moved, or your account already has synced tasks.');
-            if (response.status === 403) throw new Error('The old sync access key was rejected.');
+            if (response.status === 403) throw new Error('The previous access key was rejected.');
             if (!response.ok) throw new Error('The existing workspace could not be moved.');
             setNotice({ text: 'Workspace moved to your account.' });
             void sync.retry();
           } catch (cause) { setNotice({ error: true, text: cause.message }); }
         }}>
-          <label>Previous sync access key
+          <label>Previous access key
             <input type="password" value={accessKey} autoComplete="off" onChange={event => setAccessKey(event.target.value)} />
           </label>
           <button className="button secondary" disabled={!/^[a-f0-9]{64}$/i.test(accessKey.trim())}>Move workspace to this account</button>
@@ -337,7 +353,7 @@ export function WorkspaceDialog({ close, data, session, sync, error, importWorks
         <button type="button" className="button secondary" onClick={() => sync.resolve('device')}>Keep this device</button>
       </div>}
       {['offline', 'error'].includes(status.kind) && <button type="button" className="button secondary"
-        onClick={() => sync.retry()}>Retry sync</button>}
+        onClick={() => sync.retry()}>Try saving again</button>}
       <button type="button" className="button secondary" onClick={download}>Export workspace</button>
       <label>Import workspace<input type="file" accept=".json,application/json" onChange={importFile} /></label>
       {notice && <p className={notice.error ? 'error' : 'muted'} role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}

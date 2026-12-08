@@ -37,7 +37,23 @@ export function workspaceStorage(accountId) {
     localStorage.setItem(key, JSON.stringify(sync ? { ...workspace, sync } : workspace));
   }
 
-  return { key, read, write };
+  const transferKey = key + '.guest-transfer';
+
+  function pendingTransfer() {
+    const raw = localStorage.getItem(transferKey);
+    return raw === null ? null : JSON.parse(raw);
+  }
+
+  function stageTransfer(workspace) {
+    if (pendingTransfer() || !Object.values(workspace).some(items => items.length)) return;
+    localStorage.setItem(transferKey, JSON.stringify({ id: newId(), workspace }));
+  }
+
+  function forgetTransfer() {
+    localStorage.removeItem(transferKey);
+  }
+
+  return { key, read, write, pendingTransfer, stageTransfer, forgetTransfer };
 }
 
 export function newId() {
