@@ -121,7 +121,9 @@ h1, h2 { margin: 0; }
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: 16px; padding-block: 24px 28px; background: var(--surface);
 }
-.view-actions .account-button { min-inline-size: 6.5em; }
+.view-actions .account-button { display: inline-grid; place-items: center; }
+.account-button::before, .account-button > span { grid-area: 1 / 1; }
+.account-button::before { content: attr(data-size-label); visibility: hidden; }
 .view-heading { display: flex; flex: 1 1 auto; gap: 14px; align-items: center; min-width: 0; min-height: 4rem; }
 .view-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
 .view-icon, .empty-icon { display: grid; place-items: center; flex: none; background: var(--tint); color: var(--teal); border-radius: 12px; }

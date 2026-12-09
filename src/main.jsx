@@ -417,13 +417,13 @@ function App({ storage, session }) {
         onClick={event => pane?.kind === 'suggestions' ? closePane() : openPane({ kind: 'suggestions' }, event.currentTarget)}>
         <Icon name="bulb" size={18} />Suggestions
       </button>}
-      <button className="button secondary account-button" disabled={signingOut} onClick={async () => {
+      <button className="button secondary account-button" data-size-label="Sign Out" disabled={signingOut} onClick={async () => {
         if (canSignIn) {
           openDialog({ kind: 'signin' });
           return;
         }
         await requestSignOut('toolbar');
-      }}>{canSignIn ? 'Sign In' : 'Sign Out'}</button>
+      }}><span>{canSignIn ? 'Sign In' : 'Sign Out'}</span></button>
     </div>
   );
 
