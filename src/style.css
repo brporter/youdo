@@ -111,6 +111,20 @@ h1, h2 { margin: 0; }
 .composer-line { display: flex; gap: 9px; align-items: center; padding: 7px 8px 7px 13px; }
 .composer-line > svg { flex: none; color: var(--teal); }
 .composer-line > input:not([type=checkbox]) { flex: 1; border: 0; padding: .55rem .25rem; background: transparent; }
+.composer-matches {
+  list-style: none; margin: 0 8px 8px; padding: 3px; max-height: 220px; overflow: auto;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--surface);
+}
+.composer-matches li + li { border-top: 1px solid var(--line); }
+.composer-match {
+  display: flex; width: 100%; min-height: 44px; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 6px 10px; border: 0; border-radius: 4px; background: none; text-align: left;
+}
+.composer-match:hover { background: var(--tint); }
+.composer-match:focus-visible { outline-offset: -2px; }
+.composer-match-title { display: block; overflow-wrap: anywhere; }
+.composer-match small { display: block; color: var(--muted); }
+.composer-match-action { color: var(--teal); font-size: .875rem; font-weight: 650; }
 .composer-options { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 17px; padding: 0 13px 11px; }
 .composer-options label { display: grid; gap: 3px; color: var(--muted); font-size: .85rem; }
 .composer-options .checkbox-label { display: flex; align-items: center; min-height: 2.65rem; gap: 6px; }

@@ -311,8 +311,15 @@ async fn callback(
 }
 
 async fn finish(auth: Auth, name: String, jar: CookieJar, data: Callback) -> Response {
+    let matches_attempt = jar
+        .get(ATTEMPT)
+        .is_some_and(|cookie| Some(cookie.value()) == data.state.as_deref());
     let result = callback(&auth, &name, &jar, data).await;
-    let jar = jar.remove(remove(ATTEMPT));
+    let jar = if matches_attempt {
+        jar.remove(remove(ATTEMPT))
+    } else {
+        jar
+    };
     match result {
         Ok(token) => (
             jar.add(cookie(SESSION, token, SameSite::Lax, 604800)),
@@ -359,3 +366,6 @@ pub fn routes(auth: Auth) -> Router {
         .layer(DefaultBodyLimit::max(16_384))
         .with_state(auth)
 }
+
+#[cfg(test)]
+mod tests;

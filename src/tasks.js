@@ -1,5 +1,7 @@
+import { INBOX, validateWorkspace } from './validation.js';
+export { INBOX, isWorkspace } from './validation.js';
+
 const legacyKey = 'youdo.workspace.v1';
-export const INBOX = 'inbox';
 export const views = [
   { id: 'today', label: 'Today', icon: 'sun' },
   { id: 'inbox', label: 'Inbox', icon: 'inbox' },
@@ -10,10 +12,6 @@ export const views = [
 
 export function emptyWorkspace() {
   return { tasks: [], lists: [], groups: [] };
-}
-
-export function isWorkspace(data) {
-  return Array.isArray(data?.tasks) && Array.isArray(data.lists) && Array.isArray(data.groups);
 }
 
 export function workspaceStorage(accountId) {
@@ -28,12 +26,15 @@ export function workspaceStorage(accountId) {
     }
     if (raw === null) return { workspace: emptyWorkspace(), sync: null };
     const data = JSON.parse(raw);
-    if (!isWorkspace(data)) throw new Error('Invalid workspace');
-    const { tasks, lists, groups, sync } = data;
-    return { workspace: { tasks, lists, groups }, sync: sync ?? null };
+    const workspace = validateWorkspace(data);
+    const { sync } = data;
+    if (sync && (!Number.isSafeInteger(sync.revision) || sync.revision < 0)) throw new Error('Invalid sync revision');
+    if (sync) validateWorkspace(sync.base);
+    return { workspace, sync: sync ?? null };
   }
 
   function write(workspace, sync = read().sync) {
+    validateWorkspace(workspace);
     localStorage.setItem(key, JSON.stringify(sync ? { ...workspace, sync } : workspace));
   }
 
@@ -89,7 +90,7 @@ export function dateInputValue(timestamp) {
 }
 
 export function scheduledDate(task) {
-  return task.due || (task.reminder && !task.reminderDelivered ? dateKey(new Date(task.reminder)) : '');
+  return task.due || (task.reminder != null && !task.reminderDelivered ? dateKey(new Date(task.reminder)) : '');
 }
 
 export function listName(lists, id) {
@@ -111,9 +112,9 @@ export function updateTask(data, id, changes) {
 export function visibleTasks(tasks, view, today, query) {
   switch (view) {
     case 'today': return tasks.filter(task => task.selectedDate === today);
-    case 'upcoming': return tasks.filter(task => !task.completedAt && scheduledDate(task));
-    case 'priority': return tasks.filter(task => task.priority && !task.completedAt);
-    case 'completed': return tasks.filter(task => task.completedAt).sort((a, b) => b.completedAt - a.completedAt);
+    case 'upcoming': return tasks.filter(task => task.completedAt == null && scheduledDate(task));
+    case 'priority': return tasks.filter(task => task.priority && task.completedAt == null);
+    case 'completed': return tasks.filter(task => task.completedAt != null).sort((a, b) => b.completedAt - a.completedAt);
     case 'search': {
       const term = query.trim().toLocaleLowerCase();
       return term ? tasks.filter(task => [task.title, task.notes, ...task.steps.map(step => step.title)]
@@ -121,6 +122,23 @@ export function visibleTasks(tasks, view, today, query) {
     }
     default: return tasks.filter(task => task.listId === view);
   }
+}
+
+export function matchingTasks(tasks, title) {
+  const normalize = value => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+  const term = normalize(title);
+  if (!term) return [];
+
+  const exact = [];
+  const prefix = [];
+  const partial = [];
+  for (const task of tasks) {
+    const name = normalize(task.title);
+    if (name === term) exact.push(task);
+    else if (name.startsWith(term)) prefix.push(task);
+    else if (name.includes(term)) partial.push(task);
+  }
+  return [...exact, ...prefix, ...partial];
 }
 
 export function suggestions(tasks, today) {
@@ -131,7 +149,7 @@ export function suggestions(tasks, today) {
     ['Due today', task => task.due === today],
     ['Priority', task => task.priority],
   ];
-  const eligible = tasks.filter(task => !task.completedAt && task.selectedDate !== today);
+  const eligible = tasks.filter(task => task.completedAt == null && task.selectedDate !== today);
   return reasons.flatMap(([reason, matches], index) => eligible
     .filter(task => matches(task) && !reasons.slice(0, index).some(([, earlier]) => earlier(task)))
     .map(task => ({ task, reason })));
@@ -139,7 +157,7 @@ export function suggestions(tasks, today) {
 
 export function sortTasks(tasks, sort) {
   const copy = [...tasks];
-  if (sort === 'date') copy.sort((a, b) => (scheduledDate(a) || '9999').localeCompare(scheduledDate(b) || '9999'));
+  if (sort === 'date') copy.sort((a, b) => (scheduledDate(a) || '9999-99-99').localeCompare(scheduledDate(b) || '9999-99-99'));
   if (sort === 'priority') copy.sort((a, b) => Number(b.priority) - Number(a.priority));
   if (sort === 'title') copy.sort((a, b) => a.title.localeCompare(b.title));
   return copy;
@@ -162,12 +180,13 @@ export function nextDue(task, finishedOn) {
   if (task.repeat === 'monthly') {
     const date = localDate(task.due);
     const anchor = task.anchorDay ?? date.getDate();
-    date.setDate(1);
-    do {
-      date.setMonth(date.getMonth() + 1, 1);
-      const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-      date.setDate(Math.min(last, anchor));
-    } while (dateKey(date) <= after);
+    const boundary = localDate(after);
+    date.setFullYear(boundary.getFullYear(), boundary.getMonth() + 1, 0);
+    date.setDate(Math.min(date.getDate(), anchor));
+    if (date <= boundary || after.slice(0, 7) === task.due.slice(0, 7)) {
+      date.setMonth(date.getMonth() + 2, 0);
+      date.setDate(Math.min(date.getDate(), anchor));
+    }
     return dateKey(date);
   }
   if (task.repeat === 'daily') return plusDays(after, 1);
@@ -193,6 +212,7 @@ export function completeTask(data, task, now) {
   if (!task.repeat || !task.due) return updateTask(data, task.id, { completedAt: now });
 
   const due = nextDue(task, dateKey(new Date(now)));
+  if (due.length !== 10) return updateTask(data, task.id, { completedAt: now });
   const successor = createTask({
     title: task.title, listId: task.listId, due, priority: task.priority, notes: task.notes,
     repeat: task.repeat, anchorDay: task.anchorDay ?? localDate(task.due).getDate(),

@@ -4,3 +4,4 @@ dist/
 backend/target/
 .env
 artifacts/
+coverage/

@@ -101,6 +101,9 @@ async fn claim_legacy(
     .await
     .map_err(unavailable)?;
     let document = document.ok_or(StatusCode::CONFLICT)?;
+    if !workspace::validate(&document) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
     let updated = sqlx::query_as(
         "UPDATE account_workspaces SET document = $2, revision = revision + 1
          WHERE account_id = $1 AND revision = 0 RETURNING revision, document AS workspace",
@@ -239,49 +242,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{body::Body, http::Method};
-    use tower::ServiceExt;
-
-    #[tokio::test]
-    async fn public_site_and_private_api_have_separate_access_controls() {
-        let pool = PgPoolOptions::new()
-            .connect_lazy("postgres://unused:unused@127.0.0.1/unused")
-            .unwrap();
-        let app = app_router(
-            auth::Auth {
-                pool,
-                origin: "https://youdo.example".into(),
-                legacy_key: None,
-                providers: Arc::new(Vec::new()),
-            },
-            concat!(env!("CARGO_MANIFEST_DIR"), "/.."),
-        );
-        for path in ["/", "/index.html", "/health"] {
-            let response = app
-                .clone()
-                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::OK, "{path}");
-            assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
-        }
-        for method in [Method::GET, Method::PUT] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(method)
-                        .uri("/api/workspace")
-                        .header(header::AUTHORIZATION, "Bearer wrong-key")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-            assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
-        }
-    }
-}
+mod tests;
