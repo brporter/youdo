@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
-import { dateInputValue, INBOX, listName, newId, views } from './tasks';
+import { dateInputValue, INBOX, listName, newId, taskSection, views } from './tasks';
 import { parseWorkspaceBackup } from './sync';
 
 export function IconButton({ icon, label, ...props }) {
@@ -195,19 +195,19 @@ export function TaskEditor({ task, data, today, save, plan, remove, removeStep, 
     reminder: task.reminder === null ? '' : dateInputValue(task.reminder),
     repeat: task.repeat, listId: task.listId,
   };
-  const { changes: draft, step = '' } = editorDraft ?? {};
-  const setStep = step => updateDraft({ changes: draft, step });
+  const { changes: draft, step = '', baseSteps } = editorDraft ?? {};
+  const setStep = step => updateDraft({ changes: draft, step, baseSteps });
   const [stepToRemove, setStepToRemove] = useState(null);
   const values = { ...fields, ...draft };
   function edit(changes) {
-    updateDraft({ changes: { ...draft, ...changes }, step });
+    updateDraft({ changes: { ...draft, ...changes }, step, baseSteps: baseSteps ?? (changes.steps ? task.steps : undefined) });
   }
   function addStep() {
     if (!step.trim()) return;
-    updateDraft({ changes: { ...draft, steps: [...values.steps, { id: newId(), title: step.trim(), done: false }] }, step: '' });
+    updateDraft({ changes: { ...draft, steps: [...values.steps, { id: newId(), title: step.trim(), done: false }] }, step: '', baseSteps: baseSteps ?? task.steps });
   }
   const hasToday = task.selectedDate === today;
-  const ordered = sort === 'manual' ? data.tasks.filter(item => item.listId === task.listId && (item.completedAt == null) === (task.completedAt == null)) : [];
+  const ordered = sort === 'manual' ? data.tasks.filter(item => taskSection(item) === taskSection(task)) : [];
   const position = ordered.findIndex(item => item.id === task.id);
   const canReorder = position >= 0 && ordered.length > 1;
   return <>
@@ -239,7 +239,7 @@ export function TaskEditor({ task, data, today, save, plan, remove, removeStep, 
       changes.repeat = values.due ? values.repeat : '';
       if (values.due !== task.due || changes.repeat !== task.repeat) changes.anchorDay = null;
     }
-    if (save(task.id, changes)) updateDraft(null);
+    if (save(task.id, changes, baseSteps ?? task.steps)) updateDraft(null);
   }}>
     <label>Task name<input value={values.title} required onChange={event => edit({ title: event.target.value })} /></label>
     <fieldset className="steps">
@@ -250,7 +250,7 @@ export function TaskEditor({ task, data, today, save, plan, remove, removeStep, 
         <input required pattern={'.*\\S.*'} aria-label={'Step ' + (index + 1)} value={item.title}
           onChange={event => edit({ steps: values.steps.map(entry => entry.id === item.id ? { ...entry, title: event.target.value } : entry) })} />
         <IconButton icon="close" label={'Remove step ' + (index + 1)}
-          onClick={() => setStepToRemove(item)} />
+          onClick={() => setStepToRemove({ item, original: (baseSteps ?? task.steps).find(step => step.id === item.id) })} />
       </div>)}
       <div className="step new-step"><input aria-label="New step" placeholder="Add a step" value={step}
         onChange={event => setStep(event.target.value)} onKeyDown={event => {
@@ -282,11 +282,12 @@ export function TaskEditor({ task, data, today, save, plan, remove, removeStep, 
   </form>
     {stepToRemove && <ConfirmDialog title="Remove step?" action="Remove step" error={error} close={() => setStepToRemove(null)}
       confirm={() => {
-        if (task.steps.some(entry => entry.id === stepToRemove.id) && !removeStep(task.id, stepToRemove.id)) return;
-        if (draft?.steps) edit({ steps: draft.steps.filter(entry => entry.id !== stepToRemove.id) });
+        const { item, original } = stepToRemove;
+        if (original && !removeStep(task.id, original)) return;
+        if (draft?.steps) edit({ steps: draft.steps.filter(entry => entry.id !== item.id) });
         setStepToRemove(null);
       }}>
-      Remove <strong>{stepToRemove.title.trim() || 'this step'}</strong> from <strong>{task.title}</strong>?
+      Remove <strong>{stepToRemove.item.title.trim() || 'this step'}</strong> from <strong>{task.title}</strong>?
     </ConfirmDialog>}
   </>;
 }
@@ -389,7 +390,7 @@ export function SignInDialog({ close, continueAsGuest, providers, developmentLog
   </Modal>;
 }
 
-export function DataDialog({ close, data, session, sync, error, importWorkspace }) {
+export function DataDialog({ close, data, session, sync, error, importWorkspace, onSignOut, signingOut, signOutError }) {
   const [notice, setNotice] = useState(null);
   const [accessKey, setAccessKey] = useState('');
   function download() {
@@ -416,10 +417,8 @@ export function DataDialog({ close, data, session, sync, error, importWorkspace 
   return <Modal title="Data settings" close={close}>
     <div className="form-stack">
       <p role="status">{status.message ?? syncMessages[status.kind]}</p>
-      {session.account && <button type="button" className="button secondary" onClick={async () => {
-        try { await session.signOut(); }
-        catch { setNotice({ error: true, text: 'Could not sign out. Try again.' }); }
-      }}>Sign Out</button>}
+      {session.account && <button type="button" className="button secondary" disabled={signingOut} onClick={onSignOut}>Sign Out</button>}
+      {signOutError && <p className="error" role="alert">{signOutError}</p>}
       {session.account && session.moveLegacy && <details open>
         <summary>Move data from an earlier YouDo installation</summary>
         <form className="form-stack" onSubmit={async event => {

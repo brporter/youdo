@@ -1,0 +1,152 @@
+{
+  "base": {
+    "groups": [],
+    "lists": [
+      {
+        "id": "home",
+        "name": "Home",
+        "groupId": "",
+        "sort": "manual"
+      }
+    ],
+    "tasks": [
+      {
+        "id": "t",
+        "title": "Task",
+        "listId": "inbox",
+        "due": "2030-01-01",
+        "selectedDate": "",
+        "repeat": "",
+        "reminder": null,
+        "completedAt": null,
+        "priority": false,
+        "reminderDelivered": false,
+        "notes": "",
+        "steps": [],
+        "reminderDismissed": false
+      }
+    ]
+  },
+  "cases": [
+    {
+      "path": "/tasks/0/title",
+      "value": "\u0085",
+      "valid": false
+    },
+    {
+      "path": "/tasks/0/title",
+      "value": "\ufeff",
+      "valid": false
+    },
+    {
+      "path": "/tasks/0/title",
+      "value": " \t",
+      "valid": false
+    },
+    {
+      "path": "/tasks/0/title",
+      "value": "\u0085X",
+      "valid": true
+    },
+    {
+      "path": "/lists/0/id",
+      "value": "today",
+      "valid": false
+    },
+    {
+      "path": "/lists/0/id",
+      "value": "inbox",
+      "valid": false
+    },
+    {
+      "path": "/lists/0/id",
+      "value": "search",
+      "valid": false
+    },
+    {
+      "path": "/lists/0/id",
+      "value": "completed",
+      "valid": false
+    },
+    {
+      "path": "/lists/0/id",
+      "value": "upcoming",
+      "valid": false
+    },
+    {
+      "path": "/lists/0/id",
+      "value": "priority",
+      "valid": false
+    },
+    {
+      "path": "/lists/0/sort",
+      "value": "manual",
+      "valid": true
+    },
+    {
+      "path": "/lists/0/sort",
+      "value": "date",
+      "valid": true
+    },
+    {
+      "path": "/lists/0/sort",
+      "value": "title",
+      "valid": true
+    },
+    {
+      "path": "/lists/0/sort",
+      "value": "priority",
+      "valid": true
+    },
+    {
+      "path": "/lists/0/sort",
+      "value": "name",
+      "valid": false
+    },
+    {
+      "path": "/tasks/0/repeat",
+      "value": "",
+      "valid": true
+    },
+    {
+      "path": "/tasks/0/repeat",
+      "value": "daily",
+      "valid": true
+    },
+    {
+      "path": "/tasks/0/repeat",
+      "value": "weekly",
+      "valid": true
+    },
+    {
+      "path": "/tasks/0/repeat",
+      "value": "monthly",
+      "valid": true
+    },
+    {
+      "path": "/tasks/0/repeat",
+      "value": "weekdays",
+      "valid": true
+    },
+    {
+      "path": "/tasks/0/repeat",
+      "value": "yearly",
+      "valid": false
+    },
+    {
+      "path": "/tasks/0/reminderDismissed",
+      "value": null,
+      "valid": false
+    },
+    {
+      "path": "/tasks/0/reminderDismissed",
+      "value": false,
+      "valid": true
+    },
+    {
+      "path": "/tasks/0/due",
+      "value": "2030-02-29",
+      "valid": false
+    }
+  ]
+}

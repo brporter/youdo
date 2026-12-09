@@ -7,7 +7,7 @@ import {
   prettyDate, reopenTask, reorderListTask, scheduledDate, sortTasks,
   suggestions, updateTask, views, visibleTasks, workspaceStorage,
 } from './tasks';
-import { mergeWorkspaces, sameValue, SYNC_EVENT } from './sync';
+import { mergeSteps, StepConflict, mergeWorkspaces, sameValue, SYNC_EVENT } from './sync';
 import { useSync } from './useSync';
 import './style.css';
 
@@ -101,6 +101,7 @@ function App({ storage, session }) {
   const [query, setQuery] = useState('');
   const [drafts, setDrafts] = useState(() => new Map());
   function updateDraft(id, draft) {
+    if (!draft) setFailure(null);
     setDrafts(current => {
       const next = new Map(current);
       if (draft) next.set(id, draft);
@@ -119,7 +120,15 @@ function App({ storage, session }) {
   const [failure, setFailure] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  const [signOutError, setSignOutError] = useState('');
+  const [signOutFailure, setSignOutFailure] = useState(null);
+  const signOutError = 'Could not sign out. Try again.';
+  async function requestSignOut(location) {
+    setSigningOut(true);
+    setSignOutFailure(null);
+    try { await session.signOut(); }
+    catch { setSignOutFailure(location); }
+    finally { setSigningOut(false); }
+  }
   const focusReturn = useRef(null);
   const afterRender = useRef(null);
   const viewHeading = useRef(null);
@@ -148,8 +157,8 @@ function App({ storage, session }) {
       else setUndoEntry(null);
       setFeedback(message ? { message } : null);
       return true;
-    } catch {
-      setFailure({ location, message: saveError });
+    } catch (error) {
+      setFailure({ location, message: error instanceof StepConflict ? error.message : saveError });
       return false;
     }
   }
@@ -413,11 +422,7 @@ function App({ storage, session }) {
           openDialog({ kind: 'signin' });
           return;
         }
-        setSigningOut(true);
-        setSignOutError('');
-        try { await session.signOut(); }
-        catch { setSignOutError('Could not sign out. Try again.'); }
-        finally { setSigningOut(false); }
+        await requestSignOut('toolbar');
       }}>{canSignIn ? 'Sign In' : 'Sign Out'}</button>
     </div>
   );
@@ -436,7 +441,7 @@ function App({ storage, session }) {
     <div className="list-column">
       <header className="view-header">
         {viewHeadingBlock}{viewActions}
-        {signOutError && <p className="error account-action-error" role="alert">{signOutError}</p>}
+        {signOutFailure === 'toolbar' && <p className="error account-action-error" role="alert">{signOutError}</p>}
       </header>
       <main ref={main} className="main-content">
         <div className="content-inner">
@@ -498,16 +503,20 @@ function App({ storage, session }) {
         <h2>{activeTask ? 'Task details' : 'Suggestions'}</h2>
       </header>
       {activeTask ? <TaskEditor key={activeTask.id} task={activeTask} data={data} today={today}
-        save={(id, changes) => changeTask(id, changes, 'Task saved', 'pane')}
-        editorDraft={drafts.get(activeTask.id)} updateDraft={draft => updateDraft(activeTask.id, draft)}
-        removeStep={(id, stepId) => commit(current => {
+        save={(id, changes, baseSteps) => commit(current => {
           const task = current.tasks.find(item => item.id === id);
-          return task ? updateTask(current, id, { steps: task.steps.filter(step => step.id !== stepId) }) : current;
+          if (!task) return current;
+          const patch = changes.steps ? { ...changes, steps: mergeSteps(baseSteps, changes.steps, task.steps) } : changes;
+          return updateTask(current, id, patch);
+        }, 'Task saved', { location: 'pane' })}
+        editorDraft={drafts.get(activeTask.id)} updateDraft={draft => updateDraft(activeTask.id, draft)}
+        removeStep={(id, original) => commit(current => {
+          const task = current.tasks.find(item => item.id === id);
+          return task ? updateTask(current, id, { steps: mergeSteps([original], [], task.steps) }) : current;
         }, 'Step removed', { location: 'pane', undoable: true })}
         plan={toggleToday} remove={requestTaskDeletion} error={contextError('pane')}
-        sort={activeTask.listId === activeList?.id ? activeList?.sort : undefined} reorder={(id, direction) => commit(current => ({
-          ...current, tasks: moveItem(current.tasks, id, direction, item => item.listId === view && (item.completedAt == null) === (activeTask.completedAt == null)),
-        }), 'Task order saved', { location: 'pane' })} />
+        sort={activeTask.listId === activeList?.id ? activeList?.sort : undefined} reorder={(id, direction) => commit(current =>
+          reorderListTask(current, view, id, direction), 'Task order saved', { location: 'pane' })} />
         : <>
           <p className="pane-description">Choose tasks from your lists to work on today.</p>
           {contextError('pane') && <p className="error banner" role="alert">{contextError('pane')}</p>}
@@ -540,6 +549,7 @@ function App({ storage, session }) {
       continueAsGuest={continueAsGuest} providers={session.providers} developmentLogin={developmentLogin} startSignIn={session.startSignIn}
       hasLocalData={Boolean(data.tasks.length || data.lists.length || data.groups.length)} />}
     {dialog?.kind === 'data' && <DataDialog close={closeDialog} data={data} session={session} sync={sync} error={contextError('dialog')}
+      onSignOut={() => requestSignOut('settings')} signingOut={signingOut} signOutError={signOutFailure === 'settings' && signOutError}
       importWorkspace={backup => {
         const current = storage.read().workspace;
         const merged = mergeWorkspaces(emptyWorkspace(), current, backup);

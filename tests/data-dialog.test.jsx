@@ -70,11 +70,8 @@ test('settings export creates a JSON download and releases the object URL', () =
   click('Try saving again');
   expect(sync.retry).toHaveBeenCalledOnce();
 });
-test('settings expose explicit device conflict resolution and signout failure', async () => {
-  const { sync, session } = setup({ kind: 'conflict' });
+test('settings expose explicit device conflict resolution', () => {
+  const { sync } = setup({ kind: 'conflict' });
   click('Keep this device');
   expect(sync.resolve).toHaveBeenCalledWith('device');
-  session.signOut.mockRejectedValue(new Error());
-  click('Sign Out');
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Could not sign out. Try again.');
 });

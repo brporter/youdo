@@ -181,18 +181,23 @@ export function moveItem(items, id, direction, inScope) {
   return reordered;
 }
 
-export function reorderListTask(workspace, listId, id, targetId) {
+export function taskSection(task) {
+  return task.listId + '/' + (task.completedAt == null ? 'open' : 'done');
+}
+
+export function reorderListTask(workspace, listId, id, target) {
   if (!workspace.lists.some(list => list.id === listId && list.sort === 'manual')) return workspace;
   const task = workspace.tasks.find(item => item.id === id && item.listId === listId);
-  if (!task || id === targetId) return workspace;
+  if (!task || id === target) return workspace;
 
   // Keep other lists and the opposite completion section in their existing slots.
-  const inSection = item => item.listId === listId && (item.completedAt == null) === (task.completedAt == null);
+  const inSection = item => taskSection(item) === taskSection(task);
   const ordered = workspace.tasks.filter(inSection);
-  const target = ordered.findIndex(item => item.id === targetId);
-  if (target < 0) return workspace;
-  ordered.splice(ordered.indexOf(task), 1);
-  ordered.splice(target, 0, task);
+  const from = ordered.indexOf(task);
+  const to = typeof target === 'number' ? from + target : ordered.findIndex(item => item.id === target);
+  if (to < 0 || to >= ordered.length) return workspace;
+  ordered.splice(from, 1);
+  ordered.splice(to, 0, task);
   let index = 0;
   return { ...workspace, tasks: workspace.tasks.map(item => inSection(item) ? ordered[index++] : item) };
 }

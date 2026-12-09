@@ -57,3 +57,22 @@ fn validation_checks_ids_relations_dates_and_nested_values() {
     }
     assert!(!validate(&json!({})));
 }
+
+#[test]
+fn workspace_contract_matches_browser() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/workspace-contract.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let mut workspace = fixture["base"].clone();
+        *workspace
+            .pointer_mut(case["path"].as_str().unwrap())
+            .unwrap() = case["value"].clone();
+        assert_eq!(
+            validate(&workspace),
+            case["valid"].as_bool().unwrap(),
+            "{case}"
+        );
+    }
+}

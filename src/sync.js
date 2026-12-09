@@ -1,5 +1,5 @@
 import { validateWorkspace } from './validation.js';
-import { emptyWorkspace, INBOX, workspaceStorage } from './tasks.js';
+import { emptyWorkspace, INBOX, taskSection, workspaceStorage } from './tasks.js';
 
 export { parseWorkspaceBackup } from './validation.js';
 
@@ -39,7 +39,7 @@ function mergeCollection(base, local, remote, collection) {
     .map(items => items.filter(item => merged.has(item.id)).map(item => item.id));
   const scope = id => {
     const item = merged.get(id);
-    if (collection === 'tasks') return item.listId + '/' + (item.completedAt == null ? 'open' : 'done');
+    if (collection === 'tasks') return taskSection(item);
     if (collection === 'lists') return item.groupId;
     return '';
   };
@@ -81,6 +81,14 @@ function mergeOrder(base, local, remote, shared, checkConflict) {
     previous = id;
   }
   return order;
+}
+
+export class StepConflict extends Error {}
+
+export function mergeSteps(base, draft, current) {
+  const steps = mergeCollection(base, draft, current, 'steps');
+  if (!steps) throw new StepConflict('A step changed elsewhere. Review the latest steps before applying your edits.');
+  return steps;
 }
 
 export function mergeWorkspaces(base, local, remote) {

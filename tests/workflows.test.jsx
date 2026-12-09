@@ -661,3 +661,54 @@ test('a valid large workspace backup can be restored', async () => {
   await screen.findByText('Workspace imported.');
   expect(data().tasks[0].notes.length).toBe(notes.length);
 });
+
+test('step edits merge against current storage and report a same-step conflict', async () => {
+  const first = { id: 'a', title: 'First', done: false };
+  const second = { id: 'b', title: 'Second', done: false };
+  guest.write({ ...emptyWorkspace(), tasks: [task('entry', { steps: [first] })] });
+  await start();
+  click('Inbox');
+  click(/entry.*steps/);
+  field('Step 1', 'Local edit');
+  const writeSteps = steps => guest.write({ ...data(), tasks: [{ ...data().tasks[0], steps }] });
+  writeSteps([first, second]);
+  click('Save changes');
+  expect(data().tasks[0].steps).toEqual([{ ...first, title: 'Local edit' }, second]);
+  field('Step 1', 'Draft');
+  writeSteps([{ ...first, title: 'Other edit' }, second]);
+  click('Save changes');
+  expect(screen.getByRole('alert').textContent).toMatch(/step changed elsewhere/);
+  expect(input('Step 1').value).toBe('Draft');
+  expect(data().tasks[0].steps[0].title).toBe('Other edit');
+});
+
+test('detail ordering rechecks the latest sort mode before moving a task', async () => {
+  guest.write({ ...emptyWorkspace(), lists: [list('work')], tasks: ['one','two'].map(id => task(id, { listId: 'work' })) });
+  await start();
+  click('work');
+  click('one');
+  guest.write({ ...data(), lists: [{ ...list('work'), sort: 'title' }] });
+  click('Move down');
+  expect(data().tasks.map(task => task.id)).toEqual(['one','two']);
+});
+
+test('settings and toolbar share logout pending state and show errors at the initiating control', async () => {
+  let finish;
+  fetch.mockImplementation(url => {
+    if (url === '/api/session') return Promise.resolve(Response.json({ account: { id: '7' }, providers: [] }));
+    if (url === '/auth/logout') return new Promise(resolve => { finish = resolve; });
+    return Promise.resolve(Response.json({ revision: 0, workspace: emptyWorkspace() }));
+  });
+  await start();
+  const toolbar = button('Sign Out');
+  click('Data settings');
+  const settings = dialogButton('Data settings', 'Sign Out');
+  fireEvent.click(settings);
+  expect(settings.disabled).toBe(true);
+  expect(toolbar.disabled).toBe(true);
+  fireEvent.click(settings);
+  expect(fetch.mock.calls.filter(([url]) => url === '/auth/logout')).toHaveLength(1);
+  await act(async () => finish(new Response(null, { status: 503 })));
+  expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toMatch(/Could not sign out/);
+  expect(toolbar.disabled).toBe(false);
+});

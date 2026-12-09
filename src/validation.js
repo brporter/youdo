@@ -25,7 +25,7 @@ function validTimestamp(value) {
   return value == null || (Number.isSafeInteger(value) && Math.abs(value) <= 8_640_000_000_000_000);
 }
 
-const textPresent = value => typeof value === 'string' && Boolean(value.trim());
+const textPresent = value => typeof value === 'string' && /[^\p{White_Space}\uFEFF]/u.test(value);
 
 export function parseWorkspaceBackup(raw) {
   return validateWorkspace(JSON.parse(raw));

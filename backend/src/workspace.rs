@@ -49,8 +49,8 @@ struct Task<'a> {
     _priority: bool,
     #[serde(rename = "reminderDelivered")]
     _reminder_delivered: bool,
-    #[serde(rename = "reminderDismissed")]
-    _reminder_dismissed: Option<bool>,
+    #[serde(default, rename = "reminderDismissed")]
+    _reminder_dismissed: bool,
     #[serde(rename = "notes", borrow)]
     _notes: std::borrow::Cow<'a, str>,
     #[serde(borrow)]
@@ -72,6 +72,11 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_')
+}
+
+fn text_present(text: &str) -> bool {
+    text.chars()
+        .any(|ch| !ch.is_whitespace() && ch != '\u{feff}')
 }
 
 fn valid_date(date: &str) -> bool {
@@ -117,16 +122,16 @@ pub fn validate(value: &Value) -> bool {
     document
         .groups
         .iter()
-        .all(|group| !group.name.trim().is_empty())
+        .all(|group| text_present(&group.name))
         && document.lists.iter().all(|list| {
-            !list.named.name.trim().is_empty()
+            text_present(&list.named.name)
                 && !reserved.contains(&list.named.id)
                 && (list.group_id.is_empty() || groups.contains(list.group_id))
                 && matches!(list.sort, "manual" | "date" | "priority" | "title")
         })
         && unique(document.tasks.iter().map(|task| task.id)).is_some()
         && document.tasks.iter().all(|task| {
-            !task.title.trim().is_empty()
+            text_present(&task.title)
                 && (task.list_id == "inbox" || lists.contains(task.list_id))
                 && valid_date(task.due)
                 && valid_date(task.selected_date)
@@ -142,7 +147,7 @@ pub fn validate(value: &Value) -> bool {
                     .successor_id
                     .is_none_or(|id| valid_id(id) && id != task.id)
                 && unique(task.steps.iter().map(|step| step.id)).is_some()
-                && task.steps.iter().all(|step| !step.title.trim().is_empty())
+                && task.steps.iter().all(|step| text_present(&step.title))
         })
 }
 
