@@ -2,6 +2,8 @@
 
 From the repository root, run `npm ci` with Node 26 and then `npm run coverage`. Vitest runs the task, storage, sync and React component tests. Open `coverage/index.html` for the frontend line and branch breakdown.
 
+For browser layout tests, run `npx playwright install chromium` once and then `npm run test:ui`. Playwright builds and serves the app on port 4175 and supplies an isolated session and workspace. CI runs these checks before publishing.
+
 For the backend, `cargo test --locked --manifest-path backend/Cargo.toml` runs the tests that need no database. For the full suite, set `DATABASE_URL` to a disposable PostgreSQL 17 instance using a role with permission to create databases. SQLx creates isolated databases and applies the migrations. The sign-in tests start an identity provider on loopback and generate an ephemeral signing key.
 
 To reproduce the backend application coverage gate on macOS or Linux with the CI toolchain:

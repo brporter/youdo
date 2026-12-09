@@ -75,6 +75,6 @@ test('settings expose explicit device conflict resolution and signout failure', 
   click('Keep this device');
   expect(sync.resolve).toHaveBeenCalledWith('device');
   session.signOut.mockRejectedValue(new Error());
-  click('Sign out');
+  click('Sign Out');
   expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Could not sign out. Try again.');
 });

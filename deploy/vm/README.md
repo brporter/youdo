@@ -68,7 +68,7 @@ curl -fsS https://youdo.onebighead.com/ready
 curl -sS -o /dev/null -w '%{http_code}\n' https://youdo.onebighead.com/api/workspace
 ```
 
-The workspace API returns 401 to anonymous requests without a browser authentication prompt. Use **Sign in** in the upper-right corner. On the first visit, the sign-in dialog also offers browser-only use.
+The workspace API returns 401 to anonymous requests without a browser authentication prompt. Use **Sign In** in the list toolbar. On the first visit, the sign-in dialog also offers browser-only use.
 
 ## Bring over existing browser data
 

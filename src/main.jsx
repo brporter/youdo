@@ -374,7 +374,55 @@ function App({ storage, session }) {
         commit(current => reorderListTask(current, view, id, targetId), 'Task order saved') : undefined} />;
   }
 
-  return <div className={'workspace' + (session.account ? ' signed-in' : '') + (showPane ? ' has-pane' : '')} onKeyDown={event => {
+  const viewHeadingBlock = (
+    <div className="view-heading">
+      <span className="view-icon"><Icon name={icon} size={25}/></span>
+      <div><h1 ref={viewHeading} tabIndex={-1}>{heading}</h1>{subtitle && <p>{subtitle}</p>}</div>
+    </div>
+  );
+  const viewActions = (
+    <div className="view-actions">
+      {activeList && <div className="list-tools">
+        <label className="sort-field"><Icon name="sort" size={18} /><select aria-label="Sort tasks" value={activeList.sort}
+          onChange={event => {
+            const sort = event.target.value;
+            commit(current => ({ ...current, lists: current.lists.map(list => list.id === view ? { ...list, sort } : list) }), 'Sort order saved');
+          }}>
+          <option value="manual">Manual order</option><option value="date">Due date</option>
+          <option value="priority">Priority</option><option value="title">Title</option>
+        </select></label>
+        <div className="menu-anchor">
+          <IconButton icon="more" label="List options" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)} />
+          {menuOpen && <div className="popover">
+            <button onClick={() => openDialog({ kind: 'editList', id: view })}>Edit list</button>
+            <button disabled={listIndex <= 0} onClick={() => {
+              commit(current => ({ ...current, lists: moveItem(current.lists, view, -1, list => list.groupId === activeList.groupId) }), 'List moved');
+            }}>Move list up</button>
+            <button disabled={listIndex >= siblingLists.length - 1} onClick={() => {
+              commit(current => ({ ...current, lists: moveItem(current.lists, view, 1, list => list.groupId === activeList.groupId) }), 'List moved');
+            }}>Move list down</button>
+          </div>}
+        </div>
+      </div>}
+      {view === 'today' && <button className="button secondary" aria-expanded={pane?.kind === 'suggestions'}
+        onClick={event => pane?.kind === 'suggestions' ? closePane() : openPane({ kind: 'suggestions' }, event.currentTarget)}>
+        <Icon name="bulb" size={18} />Suggestions
+      </button>}
+      <button className="button secondary account-button" disabled={signingOut} onClick={async () => {
+        if (canSignIn) {
+          openDialog({ kind: 'signin' });
+          return;
+        }
+        setSigningOut(true);
+        setSignOutError('');
+        try { await session.signOut(); }
+        catch { setSignOutError('Could not sign out. Try again.'); }
+        finally { setSigningOut(false); }
+      }}>{canSignIn ? 'Sign In' : 'Sign Out'}</button>
+    </div>
+  );
+
+  return <div className={'workspace' + (showPane ? ' has-pane' : '')} onKeyDown={event => {
     if (event.key === 'Escape' && !dialog && !drawer && !showSignIn && !event.target.closest('dialog')) {
       if (menuOpen) { setMenuOpen(false); return; }
       if (showPane) { event.preventDefault(); closePane(); }
@@ -383,102 +431,65 @@ function App({ storage, session }) {
     <header className="workspace-header">
       <button className="button secondary lists-toggle" onClick={() => setDrawer(true)}><Icon name="list" size={17} />Lists</button>
       <div className="brand"><Icon name="logo" size={34} /><span>YouDo</span></div>
-      {session.account && <button className="button secondary" disabled={signingOut} onClick={async () => {
-        setSigningOut(true);
-        setSignOutError('');
-        try { await session.signOut(); }
-        catch { setSignOutError('Could not sign out. Try again.'); }
-        finally { setSigningOut(false); }
-      }}>Sign out</button>}
-      {signOutError && <p className="error account-action-error" role="alert">{signOutError}</p>}
     </header>
     <aside className="sidebar"><Sidebar {...sidebarProps} /></aside>
-    <main ref={main} className="main-content">
-      <div className="content-inner">
-        {loadError && <p className="error banner" role="alert">{loadError}</p>}
-        {session.authError && <p className="error banner" role="alert">{session.authError}</p>}
-        {sync.importNotice && <div className="transfer-notice">
-          <p role="status">{sync.importNotice}</p>
-          <IconButton icon="close" label="Dismiss import message" onClick={sync.dismissImportNotice} />
-        </div>}
-        {sync.status.kind === 'conflict' && <div className="sync-banner">
-          <p role="status">This device and the server have conflicting changes.</p>
-          <button className="button secondary" onClick={() => openDialog({ kind: 'data' })}>Resolve conflict</button>
-        </div>}
-        <header className="view-header">
-          <div className="view-heading">
-            <span className="view-icon"><Icon name={icon} size={25}/></span>
-            <div><h1 ref={viewHeading} tabIndex={-1}>{heading}</h1>{subtitle && <p>{subtitle}</p>}</div>
-          </div>
-          {(activeList || view === 'today' || canSignIn) && <div className="view-actions">
-            {activeList && <div className="list-tools">
-              <label className="sort-field"><Icon name="sort" size={18} /><select aria-label="Sort tasks" value={activeList.sort}
-                onChange={event => {
-                  const sort = event.target.value;
-                  commit(current => ({ ...current, lists: current.lists.map(list => list.id === view ? { ...list, sort } : list) }), 'Sort order saved');
-                }}>
-                <option value="manual">Manual order</option><option value="date">Due date</option>
-                <option value="priority">Priority</option><option value="title">Title</option>
-              </select></label>
-              <div className="menu-anchor">
-                <IconButton icon="more" label="List options" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)} />
-                {menuOpen && <div className="popover">
-                  <button onClick={() => openDialog({ kind: 'editList', id: view })}>Edit list</button>
-                  <button disabled={listIndex <= 0} onClick={() => {
-                    commit(current => ({ ...current, lists: moveItem(current.lists, view, -1, list => list.groupId === activeList.groupId) }), 'List moved');
-                  }}>Move list up</button>
-                  <button disabled={listIndex >= siblingLists.length - 1} onClick={() => {
-                    commit(current => ({ ...current, lists: moveItem(current.lists, view, 1, list => list.groupId === activeList.groupId) }), 'List moved');
-                  }}>Move list down</button>
-                </div>}
-              </div>
-            </div>}
-            {view === 'today' && <button className="button secondary" aria-expanded={pane?.kind === 'suggestions'}
-              onClick={event => pane?.kind === 'suggestions' ? closePane() : openPane({ kind: 'suggestions' }, event.currentTarget)}>
-              <Icon name="bulb" size={18} />Suggestions
-            </button>}
-            {canSignIn && <button className="button secondary" onClick={() => openDialog({ kind: 'signin' })}>Sign In</button>}
+    <div className="list-column">
+      <header className="view-header">
+        {viewHeadingBlock}{viewActions}
+        {signOutError && <p className="error account-action-error" role="alert">{signOutError}</p>}
+      </header>
+      <main ref={main} className="main-content">
+        <div className="content-inner">
+          {loadError && <p className="error banner" role="alert">{loadError}</p>}
+          {session.authError && <p className="error banner" role="alert">{session.authError}</p>}
+          {sync.importNotice && <div className="transfer-notice">
+            <p role="status">{sync.importNotice}</p>
+            <IconButton icon="close" label="Dismiss import message" onClick={sync.dismissImportNotice} />
           </div>}
-        </header>
-        {view === 'search' && <div className="content-search search"><Icon name="search" size={18} />
-          <input ref={searchInput} aria-label="Search all tasks" value={query} placeholder="Search titles, notes, steps, and hashtags"
-            onChange={event => setQuery(event.target.value)} />
-          {query && <IconButton icon="close" label="Clear search" onClick={() => setQuery('')} />}
-        </div>}
-        {view !== 'completed' && view !== 'search' &&
-          <Composer key={view} view={view} today={today} tasks={todo} taskSource={taskSource}
-            edit={id => openPane({ kind: 'task', id }, composerInput.current)}
-            remove={requestTaskDeletion} add={addTask} error={contextError('composer')} inputRef={composerInput} />}
-        {contextError('main') && <p className="error banner" role="alert">{contextError('main')}</p>}
-        {contextError('reminder') && <p className="error banner" role="alert">{contextError('reminder')}</p>}
-        {!!reminders.length && <section className="reminders" aria-label="Reminders" aria-live="polite">
-          {reminders.map(task => <div key={task.id} className="reminder">
-            <Icon name="bell" size={18} /><div><strong>Reminder</strong>
-              <button className="link-button" onClick={event => openPane({ kind: 'task', id: task.id }, event.currentTarget)}>{task.title}</button>
-            </div><IconButton icon="close" label={'Dismiss reminder for ' + task.title}
-              onClick={() => changeTask(task.id, { reminderDismissed: true }, 'Reminder dismissed')} />
-          </div>)}
-        </section>}
-        {!todo.length && <div className="empty-state">
-          <span className="empty-icon"><Icon name={icon} size={30} /></span>
-          <h2>{empty[0]}</h2><p>{empty[1]}</p>
-        </div>}
-        {view === 'upcoming' && [
-          ['Overdue', task => scheduledDate(task) < today], ['Today', task => scheduledDate(task) === today],
-          ['Tomorrow', task => scheduledDate(task) === plusDays(today, 1)], ['Later', task => scheduledDate(task) > plusDays(today, 1)],
-        ].map(([name, filter]) => {
-          const tasks = sortTasks(open.filter(filter), 'scheduled');
-          return tasks.length > 0 && <section className="task-section" key={name}><h2>{name}</h2>{renderRows(tasks)}</section>;
-        })}
-        {view !== 'upcoming' && (view === 'completed' || view === 'search' ? renderRows(todo) : renderRows(open))}
-        {view !== 'search' && view !== 'completed' && !!completed.length && <section className="completed-section">
-          <button className="completed-toggle" aria-expanded={completedOpen} onClick={() => setCompletedOpen(!completedOpen)}>
-            <Icon name={completedOpen ? 'down' : 'right'} size={16} />Completed <span>{completed.length}</span>
-          </button>
-          {completedOpen && renderRows(completed)}
-        </section>}
-      </div>
-    </main>
+          {sync.status.kind === 'conflict' && <div className="sync-banner">
+            <p role="status">This device and the server have conflicting changes.</p>
+            <button className="button secondary" onClick={() => openDialog({ kind: 'data' })}>Resolve conflict</button>
+          </div>}
+          {view === 'search' && <div className="content-search search"><Icon name="search" size={18} />
+            <input ref={searchInput} aria-label="Search all tasks" value={query} placeholder="Search titles, notes, steps, and hashtags"
+              onChange={event => setQuery(event.target.value)} />
+            {query && <IconButton icon="close" label="Clear search" onClick={() => setQuery('')} />}
+          </div>}
+          {view !== 'completed' && view !== 'search' &&
+            <Composer key={view} view={view} today={today} tasks={todo} taskSource={taskSource}
+              edit={id => openPane({ kind: 'task', id }, composerInput.current)}
+              remove={requestTaskDeletion} add={addTask} error={contextError('composer')} inputRef={composerInput} />}
+          {contextError('main') && <p className="error banner" role="alert">{contextError('main')}</p>}
+          {contextError('reminder') && <p className="error banner" role="alert">{contextError('reminder')}</p>}
+          {!!reminders.length && <section className="reminders" aria-label="Reminders" aria-live="polite">
+            {reminders.map(task => <div key={task.id} className="reminder">
+              <Icon name="bell" size={18} /><div><strong>Reminder</strong>
+                <button className="link-button" onClick={event => openPane({ kind: 'task', id: task.id }, event.currentTarget)}>{task.title}</button>
+              </div><IconButton icon="close" label={'Dismiss reminder for ' + task.title}
+                onClick={() => changeTask(task.id, { reminderDismissed: true }, 'Reminder dismissed')} />
+            </div>)}
+          </section>}
+          {!todo.length && <div className="empty-state">
+            <span className="empty-icon"><Icon name={icon} size={30} /></span>
+            <h2>{empty[0]}</h2><p>{empty[1]}</p>
+          </div>}
+          {view === 'upcoming' && [
+            ['Overdue', task => scheduledDate(task) < today], ['Today', task => scheduledDate(task) === today],
+            ['Tomorrow', task => scheduledDate(task) === plusDays(today, 1)], ['Later', task => scheduledDate(task) > plusDays(today, 1)],
+          ].map(([name, filter]) => {
+            const tasks = sortTasks(open.filter(filter), 'scheduled');
+            return tasks.length > 0 && <section className="task-section" key={name}><h2>{name}</h2>{renderRows(tasks)}</section>;
+          })}
+          {view !== 'upcoming' && (view === 'completed' || view === 'search' ? renderRows(todo) : renderRows(open))}
+          {view !== 'search' && view !== 'completed' && !!completed.length && <section className="completed-section">
+            <button className="completed-toggle" aria-expanded={completedOpen} onClick={() => setCompletedOpen(!completedOpen)}>
+              <Icon name={completedOpen ? 'down' : 'right'} size={16} />Completed <span>{completed.length}</span>
+            </button>
+            {completedOpen && renderRows(completed)}
+          </section>}
+        </div>
+      </main>
+    </div>
     {showPane && <aside className="side-pane" aria-label={activeTask ? 'Task details' : 'Suggestions'}>
       <header className="pane-header">
         <button ref={paneBack} type="button" className="icon-button pane-back" aria-label="Back to list" onClick={closePane}>

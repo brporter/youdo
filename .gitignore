@@ -5,3 +5,5 @@ backend/target/
 .env
 artifacts/
 coverage/
+
+test-results/

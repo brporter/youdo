@@ -259,14 +259,14 @@ test('guest transfer, sync notices, sign out and session expiration', async () =
   expect(data()).toEqual(emptyWorkspace());
   expect(window.location.search).toBe('');
   click('Suggestions');
-  const signOut = button('Sign out');
+  const signOut = button('Sign Out');
   fetch.mockImplementationOnce(async () => new Response(null, { status: 503 }));
   fireEvent.click(signOut);
   expect(signOut.disabled).toBe(true);
   await screen.findByText('Could not sign out. Try again.');
   expect(signOut.disabled).toBe(false);
   fireEvent.click(signOut);
-  await waitFor(() => expect(screen.queryByText('Sign out')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('Sign Out')).toBeNull());
   expect(workspaceStorage('42').read().workspace.tasks[0].title).toBe('guest');
 });
 

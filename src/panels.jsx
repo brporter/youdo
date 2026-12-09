@@ -365,7 +365,7 @@ export function SignInDialog({ close, continueAsGuest, providers, developmentLog
     {(configured.length > 0 || developmentLogin) && <p>{hasLocalData
       ? 'Your lists and tasks from this browser will be added to your account.'
       : 'Sign in to save your lists to your account and use them on other devices.'}</p>}
-    <div className="form-stack">
+    <div className="form-stack sign-in-options">
       {configured.map((provider, index) => {
         const Logo = providerLogos[provider];
         return <a className="button secondary provider-sign-in" key={provider}
@@ -419,7 +419,7 @@ export function DataDialog({ close, data, session, sync, error, importWorkspace 
       {session.account && <button type="button" className="button secondary" onClick={async () => {
         try { await session.signOut(); }
         catch { setNotice({ error: true, text: 'Could not sign out. Try again.' }); }
-      }}>Sign out</button>}
+      }}>Sign Out</button>}
       {session.account && session.moveLegacy && <details open>
         <summary>Move data from an earlier YouDo installation</summary>
         <form className="form-stack" onSubmit={async event => {
