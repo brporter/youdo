@@ -11,6 +11,7 @@ async fn public_site_and_private_api_have_separate_access_controls() {
         auth::Auth {
             pool,
             origin: "https://youdo.example".into(),
+            development_login: false,
             legacy_key: None,
             providers: Arc::new(Vec::new()),
         },

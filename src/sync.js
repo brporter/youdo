@@ -20,7 +20,7 @@ function indexRecords(items) {
   return new Map(items.map(item => [item.id, item]));
 }
 
-function mergeCollection(base, local, remote) {
+function mergeCollection(base, local, remote, collection) {
   const maps = [base, local, remote].map(indexRecords);
   const merged = new Map();
   for (const id of new Set(maps.flatMap(map => [...map.keys()]))) {
@@ -35,18 +35,44 @@ function mergeCollection(base, local, remote) {
   // Compare only retained records present on both sides. New records are
   // inserted near their original neighbors rather than treated as reorders.
   const shared = new Set(base.filter(item => merged.has(item.id) && maps[1].has(item.id) && maps[2].has(item.id)).map(item => item.id));
+  const sequences = [base, local, remote]
+    .map(items => items.filter(item => merged.has(item.id)).map(item => item.id));
+  const scope = id => {
+    const item = merged.get(id);
+    if (collection === 'tasks') return item.listId + '/' + (item.completedAt == null ? 'open' : 'done');
+    if (collection === 'lists') return item.groupId;
+    return '';
+  };
+  const sections = new Map();
+  for (const [side, ids] of sequences.entries()) {
+    for (const id of ids) {
+      const key = scope(id);
+      if (!sections.has(key)) sections.set(key, [[], [], []]);
+      sections.get(key)[side].push(id);
+    }
+  }
+  const order = mergeOrder(...sequences, shared, false);
+  const queues = new Map();
+  for (const [key, sides] of sections) {
+    const sectionOrder = mergeOrder(...sides, shared, true);
+    if (!sectionOrder) return null;
+    queues.set(key, sectionOrder.reverse());
+  }
+  return order.map(id => merged.get(queues.get(scope(id)).pop()));
+}
+
+function mergeOrder(base, local, remote, shared, checkConflict) {
   const [baseOrder, localOrder, remoteOrder] = [base, local, remote]
-    .map(items => items.filter(item => shared.has(item.id)).map(item => item.id));
+    .map(items => items.filter(id => shared.has(id)));
   const reorderedLocal = !sameValue(localOrder, baseOrder);
   const reorderedRemote = !sameValue(remoteOrder, baseOrder);
-  if (reorderedLocal && reorderedRemote && !sameValue(localOrder, remoteOrder)) return null;
+  if (checkConflict && reorderedLocal && reorderedRemote && !sameValue(localOrder, remoteOrder)) return null;
 
   const [primary, secondary] = reorderedRemote ? [remote, local] : [local, remote];
-  const order = primary.filter(item => merged.has(item.id)).map(item => item.id);
+  const order = [...primary];
   const included = new Set(order);
   let previous;
-  for (const { id } of secondary) {
-    if (!merged.has(id)) continue;
+  for (const id of secondary) {
     if (!included.has(id)) {
       // Insert a leading run before the first shared record.
       order.splice(previous === undefined ? 0 : order.indexOf(previous) + 1, 0, id);
@@ -54,7 +80,7 @@ function mergeCollection(base, local, remote) {
     }
     previous = id;
   }
-  return order.map(id => merged.get(id));
+  return order;
 }
 
 export function mergeWorkspaces(base, local, remote) {
@@ -62,7 +88,7 @@ export function mergeWorkspaces(base, local, remote) {
   if (sameValue(local, base)) return remote;
   const result = {};
   for (const collection of collections) {
-    result[collection] = mergeCollection(base[collection], local[collection], remote[collection]);
+    result[collection] = mergeCollection(base[collection], local[collection], remote[collection], collection);
     if (result[collection] === null) return null;
   }
   const lists = indexRecords(result.lists);

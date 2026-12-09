@@ -23,6 +23,7 @@ const ATTEMPT: &str = "__Host-youdo-login";
 pub struct Auth {
     pub pool: PgPool,
     pub origin: String,
+    pub development_login: bool,
     pub legacy_key: Option<[u8; 32]>,
     pub providers: Arc<Vec<Provider>>,
 }
@@ -42,6 +43,8 @@ fn as_string<S: serde::Serializer>(id: &i64, serializer: S) -> Result<S::Ok, S::
 struct SessionResponse {
     account: Option<Account>,
     providers: Vec<&'static str>,
+    #[serde(rename = "developmentLogin")]
+    development_login: bool,
 }
 
 type ResultStatus<T> = Result<T, StatusCode>;
@@ -88,9 +91,10 @@ impl Auth {
         };
         sqlx::query_as(
             "SELECT a.id, a.provider FROM sessions s JOIN accounts a ON a.id = s.account_id
-             WHERE s.token_hash = $1 AND s.expires_at > now()",
+             WHERE s.token_hash = $1 AND s.expires_at > now() AND (a.provider <> 'development' OR $2)",
         )
         .bind(digest(token).as_slice())
+        .bind(cfg!(debug_assertions) && self.development_login)
         .fetch_optional(&self.pool)
         .await
         .map_err(unavailable)
@@ -183,6 +187,7 @@ async fn session_info(
 ) -> ResultStatus<Json<SessionResponse>> {
     Ok(Json(SessionResponse {
         account: auth.account(&jar).await?,
+        development_login: cfg!(debug_assertions) && auth.development_login,
         providers: auth
             .providers
             .iter()
@@ -354,8 +359,35 @@ async fn callback_form(
     finish(auth, name, jar, data).await
 }
 
+#[cfg(debug_assertions)]
+async fn development_sign_in(
+    State(auth): State<Auth>,
+    headers: HeaderMap,
+    jar: CookieJar,
+) -> ResultStatus<impl IntoResponse> {
+    if !auth.development_login {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    check_origin(&headers, &auth.origin)?;
+    let token = auth
+        .session(
+            "development",
+            "youdo-local",
+            "developer",
+            jar.get(SESSION).map(Cookie::value),
+        )
+        .await?;
+    Ok((
+        jar.add(cookie(SESSION, token, SameSite::Lax, 604800)),
+        Redirect::to("/?auth=complete"),
+    ))
+}
+
 pub fn routes(auth: Auth) -> Router {
-    Router::new()
+    let router = Router::new();
+    #[cfg(debug_assertions)]
+    let router = router.route("/auth/development", post(development_sign_in));
+    router
         .route("/api/session", get(session_info))
         .route("/auth/logout", post(logout))
         .route("/auth/{provider}/start", get(start))

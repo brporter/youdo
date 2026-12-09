@@ -157,6 +157,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
     let auth = crate::auth::Auth {
         pool: pool.clone(),
         origin: "https://youdo.example".into(),
+        development_login: false,
         legacy_key: None,
         providers: Arc::new(vec![google, apple, microsoft, offline]),
     };

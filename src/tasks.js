@@ -109,6 +109,10 @@ export function updateTask(data, id, changes) {
   return { ...data, tasks: data.tasks.map(task => task.id === id ? { ...task, ...changes } : task) };
 }
 
+function normalizeSearch(value) {
+  return value.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+}
+
 export function visibleTasks(tasks, view, today, query) {
   switch (view) {
     case 'today': return tasks.filter(task => task.selectedDate === today);
@@ -116,24 +120,23 @@ export function visibleTasks(tasks, view, today, query) {
     case 'priority': return tasks.filter(task => task.priority && task.completedAt == null);
     case 'completed': return tasks.filter(task => task.completedAt != null).sort((a, b) => b.completedAt - a.completedAt);
     case 'search': {
-      const term = query.trim().toLocaleLowerCase();
+      const term = normalizeSearch(query);
       return term ? tasks.filter(task => [task.title, task.notes, ...task.steps.map(step => step.title)]
-        .some(value => value.toLocaleLowerCase().includes(term))) : [];
+        .some(value => normalizeSearch(value).includes(term))) : [];
     }
     default: return tasks.filter(task => task.listId === view);
   }
 }
 
 export function matchingTasks(tasks, title) {
-  const normalize = value => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
-  const term = normalize(title);
+  const term = normalizeSearch(title);
   if (!term) return [];
 
   const exact = [];
   const prefix = [];
   const partial = [];
   for (const task of tasks) {
-    const name = normalize(task.title);
+    const name = normalizeSearch(task.title);
     if (name === term) exact.push(task);
     else if (name.startsWith(term)) prefix.push(task);
     else if (name.includes(term)) partial.push(task);
@@ -157,7 +160,10 @@ export function suggestions(tasks, today) {
 
 export function sortTasks(tasks, sort) {
   const copy = [...tasks];
-  if (sort === 'date') copy.sort((a, b) => (scheduledDate(a) || '9999-99-99').localeCompare(scheduledDate(b) || '9999-99-99'));
+  if (sort === 'date' || sort === 'scheduled') {
+    const date = task => (sort === 'date' ? task.due : scheduledDate(task)) || '9999-99-99';
+    copy.sort((a, b) => date(a).localeCompare(date(b)));
+  }
   if (sort === 'priority') copy.sort((a, b) => Number(b.priority) - Number(a.priority));
   if (sort === 'title') copy.sort((a, b) => a.title.localeCompare(b.title));
   return copy;
@@ -173,6 +179,22 @@ export function moveItem(items, id, direction, inScope) {
   const reordered = [...items];
   [reordered[from], reordered[to]] = [reordered[to], reordered[from]];
   return reordered;
+}
+
+export function reorderListTask(workspace, listId, id, targetId) {
+  if (!workspace.lists.some(list => list.id === listId && list.sort === 'manual')) return workspace;
+  const task = workspace.tasks.find(item => item.id === id && item.listId === listId);
+  if (!task || id === targetId) return workspace;
+
+  // Keep other lists and the opposite completion section in their existing slots.
+  const inSection = item => item.listId === listId && (item.completedAt == null) === (task.completedAt == null);
+  const ordered = workspace.tasks.filter(inSection);
+  const target = ordered.findIndex(item => item.id === targetId);
+  if (target < 0) return workspace;
+  ordered.splice(ordered.indexOf(task), 1);
+  ordered.splice(target, 0, task);
+  let index = 0;
+  return { ...workspace, tasks: workspace.tasks.map(item => inSection(item) ? ordered[index++] : item) };
 }
 
 export function nextDue(task, finishedOn) {

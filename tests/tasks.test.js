@@ -91,3 +91,32 @@ test('date formatting, reminder-only schedules, names and fallback IDs', () => {
   expect(tasks.newId()).toMatch(/^[0-9a-f]{32}$/);
   vi.restoreAllMocks();
 });
+
+test('manual moves preserve other sections and ignore stale drop targets or sort changes', () => {
+  const workspace = {
+    lists: [{ id: 'work', name: 'Work', groupId: '', sort: 'manual' }],
+    groups: [],
+    tasks: [
+      task('first', { listId: 'work', completedAt: 0 }), task('other'),
+      task('open', { listId: 'work' }), task('middle', { listId: 'work', completedAt: 1 }),
+      task('last', { listId: 'work', completedAt: 2 }),
+    ],
+  };
+  const move = (id, target) => tasks.reorderListTask(workspace, 'work', id, target);
+  expect(move('last', 'first').tasks.map(item => item.id)).toEqual(['last', 'other', 'open', 'first', 'middle']);
+  expect(move('first', 'other')).toBe(workspace);
+  expect(move('first', 'open')).toBe(workspace);
+  expect(move('absent', 'first')).toBe(workspace);
+  expect(move('first', 'first')).toBe(workspace);
+  workspace.lists[0].sort = 'date';
+  expect(move('first', 'last')).toBe(workspace);
+});
+
+test('search and capture collapse whitespace, and due sorting ignores reminders', () => {
+  const reminder = task('Buy  milk', { reminder: new Date('2030-02-03T12:00:00').getTime() });
+  const due = task('Due', { due: '2030-02-04' });
+  expect(tasks.visibleTasks([reminder], 'search', '', 'Buy milk')).toEqual([reminder]);
+  expect(tasks.matchingTasks([reminder], 'Buy milk')).toEqual([reminder]);
+  expect(tasks.sortTasks([reminder, due], 'date')).toEqual([due, reminder]);
+  expect(tasks.sortTasks([due, reminder], 'scheduled')).toEqual([reminder, due]);
+});

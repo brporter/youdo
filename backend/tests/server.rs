@@ -34,6 +34,24 @@ async fn rejects_invalid_config_before_opening_a_database() {
     }
 }
 
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn development_sign_in_rejects_a_public_bind_or_origin() {
+    for (bind, origin) in [
+        ("0.0.0.0:8080", "http://127.0.0.1:5173"),
+        ("127.0.0.1:8080", "https://example.org"),
+    ] {
+        let output = server()
+            .env("YOUDO_DEV_LOGIN", "1")
+            .env("YOUDO_BIND", bind)
+            .env("YOUDO_BASE_URL", origin)
+            .output()
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains("requires a loopback bind"));
+    }
+}
+
 #[cfg(unix)]
 #[sqlx::test(migrations = false)]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]

@@ -27,6 +27,7 @@ async fn account_lifecycle_and_atomic_workspace_updates(pool: PgPool) {
         origin: "https://youdo.example".into(),
         pool: pool.clone(),
         providers: Arc::new(vec![]),
+        development_login: false,
         legacy_key: Some(digest("transfer-key")),
     };
     let original = auth
@@ -149,4 +150,66 @@ async fn account_lifecycle_and_atomic_workspace_updates(pool: PgPool) {
             .status(),
         StatusCode::NO_CONTENT
     );
+}
+
+#[cfg(debug_assertions)]
+#[sqlx::test]
+#[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
+async fn development_sign_in_requires_opt_in_and_same_origin(pool: PgPool) {
+    let origin = "http://127.0.0.1:5173";
+    let mut auth = Auth {
+        pool,
+        origin: origin.into(),
+        development_login: false,
+        legacy_key: None,
+        providers: Arc::new(vec![]),
+    };
+    let request = |origin| {
+        Request::post("/auth/development")
+            .header(header::ORIGIN, origin)
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        routes(auth.clone())
+            .oneshot(request(origin))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    auth.development_login = true;
+    assert_eq!(
+        routes(auth.clone())
+            .oneshot(request("https://other.example"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = routes(auth.clone()).oneshot(request(origin)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/?auth=complete");
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let request = || {
+        Request::get("/api/session")
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = routes(auth.clone()).oneshot(request()).await.unwrap();
+    let session: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(session["account"]["provider"], "development");
+    assert_eq!(session["developmentLogin"], true);
+    auth.development_login = false;
+    let response = routes(auth).oneshot(request()).await.unwrap();
+    let session: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(session["account"], Value::Null);
 }

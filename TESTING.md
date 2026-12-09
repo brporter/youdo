@@ -14,3 +14,20 @@ cargo +1.99.1 llvm-cov --locked --manifest-path backend/Cargo.toml --summary-onl
 ```
 
 The backend line total includes the database, OIDC and server-process integration tests. These exercise transaction rollback, account isolation, signed-token verification, migrations and graceful shutdown. The coverage filter excludes test sources from the denominator.
+
+## Local development sign-in
+
+Start the debug backend against a local PostgreSQL database with `DATABASE_URL` set.
+
+```sh
+YOUDO_DEV_LOGIN=1 YOUDO_BASE_URL=http://127.0.0.1:5173 cargo run --manifest-path backend/Cargo.toml
+```
+
+Run `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort` and open
+`http://127.0.0.1:5173/`. Vite forwards authentication and workspace requests to
+the backend on port 8080. **Sign in as developer** creates a server-issued session
+for a fixed local test account. Its workspace is separate from provider accounts.
+
+The development option requires the local opt-in, a loopback listener, and a
+matching browser origin. Release backends omit the endpoint and reject local
+developer sessions. Production frontend bundles omit the developer button.

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { TaskRows } from './taskRows';
 import { Icon } from './icons';
-import { IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, DataDialog, SignInDialog } from './panels';
+import { ConfirmDialog, IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, DataDialog, SignInDialog } from './panels';
 import {
   completeTask, createTask, dateKey, emptyWorkspace, INBOX, listName, matchingTasks, moveItem, plusDays,
-  prettyDate, reopenTask, scheduledDate, sortTasks,
+  prettyDate, reopenTask, reorderListTask, scheduledDate, sortTasks,
   suggestions, updateTask, views, visibleTasks, workspaceStorage,
 } from './tasks';
 import { mergeWorkspaces, sameValue, SYNC_EVENT } from './sync';
@@ -19,34 +20,7 @@ const emptyMessages = {
   completed: ['No completed tasks', 'Tasks you finish will appear here.'],
 };
 
-function TaskRow({ task, today, source, open, complete, prioritize }) {
-  const done = task.completedAt != null;
-  const date = scheduledDate(task);
-  const overdue = !done && date && date < today;
-  return <li className={'task-row' + (done ? ' task-done' : '')}>
-    <label className="task-check-target">
-      <input className="task-check" type="checkbox" checked={done}
-        aria-label={(done ? 'Reopen ' : 'Complete ') + task.title} onChange={() => complete(task.id)} />
-    </label>
-    <button className="task-title" type="button" onClick={event => open(task.id, event.currentTarget)}>
-      <span>{task.title}</span>
-      <span className="task-meta">
-        {source && <span><Icon name="list" size={13} />{source}</span>}
-        {date && <span className={overdue ? 'overdue' : undefined}>
-          <Icon name={task.due ? 'calendar' : 'bell'} size={13} />
-          {overdue ? 'Overdue · ' : ''}{date === today ? 'Today' : prettyDate(date)}
-        </span>}
-        {task.steps.length > 0 && <span><Icon name="check" size={13} />
-          {task.steps.filter(step => step.done).length} of {task.steps.length} steps</span>}
-        {task.repeat && <span><Icon name="repeat" size={13} />Repeats</span>}
-      </span>
-    </button>
-    <IconButton icon="flag" label={'Priority for ' + task.title} aria-pressed={task.priority}
-      onClick={() => prioritize(task.id)} />
-  </li>;
-}
-
-function Composer({ view, today, tasks, taskSource, edit, add, error, inputRef }) {
+function Composer({ view, today, tasks, taskSource, edit, remove, add, error, inputRef }) {
   const [title, setTitle] = useState('');
   const [due, setDue] = useState(view === 'upcoming' ? today : '');
   const [priority, setPriority] = useState(view === 'priority');
@@ -84,6 +58,8 @@ function Composer({ view, today, tasks, taskSource, edit, add, error, inputRef }
             </span>
             <span className="composer-match-action">Edit</span>
           </button>
+          <button type="button" className="button text-danger" aria-label={'Delete ' + task.title}
+            onClick={() => remove(task)}>Delete</button>
         </li>;
       })}
     </ul>}
@@ -123,6 +99,16 @@ function App({ storage, session }) {
   const sync = useSync(data, storage, session);
   const [view, setView] = useState('today');
   const [query, setQuery] = useState('');
+  const [drafts, setDrafts] = useState(() => new Map());
+  function updateDraft(id, draft) {
+    setDrafts(current => {
+      const next = new Map(current);
+      if (draft) next.set(id, draft);
+      else next.delete(id);
+      return next;
+    });
+  }
+  const searchInput = useRef(null);
   const [pane, setPane] = useState(null);
   const [drawer, setDrawer] = useState(false);
   const [dialog, setDialog] = useState(() => session.moveLegacy ? { kind: 'data' } : null);
@@ -132,6 +118,8 @@ function App({ storage, session }) {
   const [undoEntry, setUndoEntry] = useState(null);
   const [failure, setFailure] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState('');
   const focusReturn = useRef(null);
   const afterRender = useRef(null);
   const viewHeading = useRef(null);
@@ -331,9 +319,20 @@ function App({ storage, session }) {
     });
   }
 
-  function deleteTask(id) {
-    if (commit(current => ({ ...current, tasks: current.tasks.filter(task => task.id !== id) }),
-      'Task deleted', { undoable: true, location: 'pane' })) closePane();
+  function requestTaskDeletion(task) {
+    openDialog({ kind: 'deleteTask', id: task.id, title: task.title });
+  }
+
+  function confirmTaskDeletion() {
+    const saved = commit(current => {
+      const tasks = current.tasks.filter(task => task.id !== dialog.id);
+      return tasks.length === current.tasks.length ? current : { ...current, tasks };
+    }, 'Task deleted', { undoable: true, location: 'dialog' });
+    if (!saved) return;
+    updateDraft(dialog.id, null);
+    closeDialog();
+    if (activeTask?.id === dialog.id) closePane();
+    else afterRender.current = () => composerInput.current?.focus();
   }
 
   const todo = sortTasks(visibleTasks(data.tasks, view, today, query), activeList?.sort);
@@ -350,9 +349,13 @@ function App({ storage, session }) {
   })[activeView?.id];
   const empty = view === 'search' ? (query.trim() ? ['No matching tasks', 'Try another title, step, note, or hashtag.'] : ['Search your tasks', 'Enter a title, step, note, or hashtag.'])
     : emptyMessages[activeView?.id] ?? ['This list is empty', 'Add a task to get started.'];
-  const sidebarProps = { data, view, navigate, openDialog, query, setQuery, syncStatus: sync.status.kind };
-  const canSignIn = !session.account && session.providers.length > 0;
-  const welcome = canSignIn && !session.guestChoice && !drawer && !dialog;
+  const sidebarProps = { data, view, navigate, openDialog, query, setQuery, openSearch: () => {
+    navigate('search', drawer);
+    if (drawer) afterRender.current = () => searchInput.current?.focus();
+  }, syncStatus: sync.status.kind };
+  const canSignIn = !session.account;
+  const developmentLogin = import.meta.env.DEV && session.developmentLogin === true;
+  const welcome = canSignIn && (session.providers.length > 0 || developmentLogin) && !session.guestChoice && !drawer && !dialog;
   const showSignIn = welcome || (canSignIn && dialog?.kind === 'signin');
 
   function continueAsGuest() {
@@ -364,25 +367,33 @@ function App({ storage, session }) {
   const listIndex = siblingLists.findIndex(list => list.id === view);
 
   function renderRows(tasks) {
-    return <ul className="task-list">{tasks.map(task => <TaskRow key={task.id} task={task} today={today}
-      source={taskSource(task)}
+    return <TaskRows key={'tasks-' + view} tasks={tasks} today={today} taskSource={taskSource}
       open={(id, opener) => openPane({ kind: 'task', id }, opener)} complete={toggleCompletion}
-      prioritize={id => changeTask(id, { priority: !task.priority }, task.priority ? 'Priority removed' : 'Marked as priority')} />)}</ul>;
+      prioritize={task => changeTask(task.id, { priority: !task.priority }, task.priority ? 'Priority removed' : 'Marked as priority')}
+      onReorder={activeList?.sort === 'manual' ? (id, targetId) =>
+        commit(current => reorderListTask(current, view, id, targetId), 'Task order saved') : undefined} />;
   }
 
-  return <div className={'workspace' + (showPane ? ' has-pane' : '')} onKeyDown={event => {
-    if (event.key === 'Escape' && !dialog && !drawer && !showSignIn) {
+  return <div className={'workspace' + (session.account ? ' signed-in' : '') + (showPane ? ' has-pane' : '')} onKeyDown={event => {
+    if (event.key === 'Escape' && !dialog && !drawer && !showSignIn && !event.target.closest('dialog')) {
       if (menuOpen) { setMenuOpen(false); return; }
       if (showPane) { event.preventDefault(); closePane(); }
     }
   }}>
+    <header className="workspace-header">
+      <button className="button secondary lists-toggle" onClick={() => setDrawer(true)}><Icon name="list" size={17} />Lists</button>
+      <div className="brand"><Icon name="logo" size={34} /><span>YouDo</span></div>
+      {session.account && <button className="button secondary" disabled={signingOut} onClick={async () => {
+        setSigningOut(true);
+        setSignOutError('');
+        try { await session.signOut(); }
+        catch { setSignOutError('Could not sign out. Try again.'); }
+        finally { setSigningOut(false); }
+      }}>Sign out</button>}
+      {signOutError && <p className="error account-action-error" role="alert">{signOutError}</p>}
+    </header>
     <aside className="sidebar"><Sidebar {...sidebarProps} /></aside>
     <main ref={main} className="main-content">
-      <header className={'mobile-bar' + (canSignIn ? ' has-sign-in' : '')}>
-        <button className="button secondary mobile-only" onClick={() => setDrawer(true)}><Icon name="list" size={17} />Lists</button>
-        <div className="brand mobile-only"><Icon name="logo" size={25} /><span>YouDo</span></div>
-        {canSignIn && <button className="button secondary" onClick={() => openDialog({ kind: 'signin' })}>Sign in</button>}
-      </header>
       <div className="content-inner">
         {loadError && <p className="error banner" role="alert">{loadError}</p>}
         {session.authError && <p className="error banner" role="alert">{session.authError}</p>}
@@ -399,42 +410,45 @@ function App({ storage, session }) {
             <span className="view-icon"><Icon name={icon} size={25}/></span>
             <div><h1 ref={viewHeading} tabIndex={-1}>{heading}</h1>{subtitle && <p>{subtitle}</p>}</div>
           </div>
-          {view === 'today' && <button className="button secondary" aria-expanded={pane?.kind === 'suggestions'}
-            onClick={event => pane?.kind === 'suggestions' ? closePane() : openPane({ kind: 'suggestions' }, event.currentTarget)}>
-            <Icon name="bulb" size={18} />Suggestions
-          </button>}
-          {activeList && <div className="list-tools">
-            <label className="sort-field"><Icon name="sort" size={18} /><select aria-label="Sort tasks" value={activeList.sort}
-              onChange={event => {
-                const sort = event.target.value;
-                commit(current => ({ ...current, lists: current.lists.map(list => list.id === view ? { ...list, sort } : list) }), 'Sort order saved');
-              }}>
-              <option value="manual">Manual order</option><option value="date">Due date</option>
-              <option value="priority">Priority</option><option value="title">Title</option>
-            </select></label>
-            <div className="menu-anchor">
-              <IconButton icon="more" label="List options" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)} />
-              {menuOpen && <div className="popover">
-                <button onClick={() => openDialog({ kind: 'editList', id: view })}>Edit list</button>
-                <button disabled={listIndex <= 0} onClick={() => {
-                  commit(current => ({ ...current, lists: moveItem(current.lists, view, -1, list => list.groupId === activeList.groupId) }), 'List moved');
-                }}>Move list up</button>
-                <button disabled={listIndex >= siblingLists.length - 1} onClick={() => {
-                  commit(current => ({ ...current, lists: moveItem(current.lists, view, 1, list => list.groupId === activeList.groupId) }), 'List moved');
-                }}>Move list down</button>
-              </div>}
-            </div>
+          {(activeList || view === 'today' || canSignIn) && <div className="view-actions">
+            {activeList && <div className="list-tools">
+              <label className="sort-field"><Icon name="sort" size={18} /><select aria-label="Sort tasks" value={activeList.sort}
+                onChange={event => {
+                  const sort = event.target.value;
+                  commit(current => ({ ...current, lists: current.lists.map(list => list.id === view ? { ...list, sort } : list) }), 'Sort order saved');
+                }}>
+                <option value="manual">Manual order</option><option value="date">Due date</option>
+                <option value="priority">Priority</option><option value="title">Title</option>
+              </select></label>
+              <div className="menu-anchor">
+                <IconButton icon="more" label="List options" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)} />
+                {menuOpen && <div className="popover">
+                  <button onClick={() => openDialog({ kind: 'editList', id: view })}>Edit list</button>
+                  <button disabled={listIndex <= 0} onClick={() => {
+                    commit(current => ({ ...current, lists: moveItem(current.lists, view, -1, list => list.groupId === activeList.groupId) }), 'List moved');
+                  }}>Move list up</button>
+                  <button disabled={listIndex >= siblingLists.length - 1} onClick={() => {
+                    commit(current => ({ ...current, lists: moveItem(current.lists, view, 1, list => list.groupId === activeList.groupId) }), 'List moved');
+                  }}>Move list down</button>
+                </div>}
+              </div>
+            </div>}
+            {view === 'today' && <button className="button secondary" aria-expanded={pane?.kind === 'suggestions'}
+              onClick={event => pane?.kind === 'suggestions' ? closePane() : openPane({ kind: 'suggestions' }, event.currentTarget)}>
+              <Icon name="bulb" size={18} />Suggestions
+            </button>}
+            {canSignIn && <button className="button secondary" onClick={() => openDialog({ kind: 'signin' })}>Sign In</button>}
           </div>}
         </header>
         {view === 'search' && <div className="content-search search"><Icon name="search" size={18} />
-          <input aria-label="Search all tasks" value={query} placeholder="Search titles, notes, steps, and hashtags"
+          <input ref={searchInput} aria-label="Search all tasks" value={query} placeholder="Search titles, notes, steps, and hashtags"
             onChange={event => setQuery(event.target.value)} />
           {query && <IconButton icon="close" label="Clear search" onClick={() => setQuery('')} />}
         </div>}
         {view !== 'completed' && view !== 'search' &&
           <Composer key={view} view={view} today={today} tasks={todo} taskSource={taskSource}
             edit={id => openPane({ kind: 'task', id }, composerInput.current)}
-            add={addTask} error={contextError('composer')} inputRef={composerInput} />}
+            remove={requestTaskDeletion} add={addTask} error={contextError('composer')} inputRef={composerInput} />}
         {contextError('main') && <p className="error banner" role="alert">{contextError('main')}</p>}
         {contextError('reminder') && <p className="error banner" role="alert">{contextError('reminder')}</p>}
         {!!reminders.length && <section className="reminders" aria-label="Reminders" aria-live="polite">
@@ -453,7 +467,7 @@ function App({ storage, session }) {
           ['Overdue', task => scheduledDate(task) < today], ['Today', task => scheduledDate(task) === today],
           ['Tomorrow', task => scheduledDate(task) === plusDays(today, 1)], ['Later', task => scheduledDate(task) > plusDays(today, 1)],
         ].map(([name, filter]) => {
-          const tasks = sortTasks(open.filter(filter), 'date');
+          const tasks = sortTasks(open.filter(filter), 'scheduled');
           return tasks.length > 0 && <section className="task-section" key={name}><h2>{name}</h2>{renderRows(tasks)}</section>;
         })}
         {view !== 'upcoming' && (view === 'completed' || view === 'search' ? renderRows(todo) : renderRows(open))}
@@ -474,9 +488,14 @@ function App({ storage, session }) {
       </header>
       {activeTask ? <TaskEditor key={activeTask.id} task={activeTask} data={data} today={today}
         save={(id, changes) => changeTask(id, changes, 'Task saved', 'pane')}
-        plan={toggleToday} remove={deleteTask} error={contextError('pane')}
+        editorDraft={drafts.get(activeTask.id)} updateDraft={draft => updateDraft(activeTask.id, draft)}
+        removeStep={(id, stepId) => commit(current => {
+          const task = current.tasks.find(item => item.id === id);
+          return task ? updateTask(current, id, { steps: task.steps.filter(step => step.id !== stepId) }) : current;
+        }, 'Step removed', { location: 'pane', undoable: true })}
+        plan={toggleToday} remove={requestTaskDeletion} error={contextError('pane')}
         sort={activeTask.listId === activeList?.id ? activeList?.sort : undefined} reorder={(id, direction) => commit(current => ({
-          ...current, tasks: moveItem(current.tasks, id, direction, item => item.listId === view && item.completedAt == null),
+          ...current, tasks: moveItem(current.tasks, id, direction, item => item.listId === view && (item.completedAt == null) === (activeTask.completedAt == null)),
         }), 'Task order saved', { location: 'pane' })} />
         : <>
           <p className="pane-description">Choose tasks from your lists to work on today.</p>
@@ -485,6 +504,10 @@ function App({ storage, session }) {
         </>}
     </aside>}
     {drawer && <Modal title="Lists" close={() => setDrawer(false)} drawer><Sidebar {...sidebarProps} /></Modal>}
+    {dialog?.kind === 'deleteTask' && <ConfirmDialog title="Delete task?" action="Delete task"
+      close={closeDialog} confirm={confirmTaskDeletion} error={contextError('dialog')}>
+      Delete <strong>{dialog.title}</strong> from your workspace?
+    </ConfirmDialog>}
     {dialog?.kind === 'reopen' && <Modal title="Reopen repeating task?" close={closeDialog}>
       <p>This will remove its next occurrence, <strong>{dialog.successorTitle}</strong>
         {dialog.successorDue ? ' · ' + prettyDate(dialog.successorDue) : ''}.</p>
@@ -503,7 +526,7 @@ function App({ storage, session }) {
       </div>
     </Modal>}
     {showSignIn && <SignInDialog close={welcome ? continueAsGuest : closeDialog}
-      continueAsGuest={continueAsGuest} providers={session.providers} startSignIn={session.startSignIn}
+      continueAsGuest={continueAsGuest} providers={session.providers} developmentLogin={developmentLogin} startSignIn={session.startSignIn}
       hasLocalData={Boolean(data.tasks.length || data.lists.length || data.groups.length)} />}
     {dialog?.kind === 'data' && <DataDialog close={closeDialog} data={data} session={session} sync={sync} error={contextError('dialog')}
       importWorkspace={backup => {
@@ -518,7 +541,7 @@ function App({ storage, session }) {
         }, 'Workspace imported', { location: 'dialog', undoable: true })) return 'Workspace imported.';
         return '';
       }} />}
-    {dialog && !['reopen', 'data', 'signin'].includes(dialog.kind) && <ListDialog key={dialog.kind + (dialog.id ?? '')}
+    {dialog && !['deleteTask', 'reopen', 'data', 'signin'].includes(dialog.kind) && <ListDialog key={dialog.kind + (dialog.id ?? '')}
       dialog={dialog} data={data} close={closeDialog} commit={(transform, message, options) =>
         commit(transform, message, { ...options, location: 'dialog' })}
       navigate={navigate} setDialog={openDialog} error={contextError('dialog')} />}
@@ -539,6 +562,7 @@ export function Root() {
     try { return localStorage.getItem(guestChoiceKey) === 'yes'; } catch { return false; }
   });
   const [moveLegacy] = useState(() => window.location.hash === '#move-data');
+  const [sessionAttempt, setSessionAttempt] = useState(0);
   const [identity, setIdentity] = useState({ account: null, providers: [], loading: true });
   const [authError, setAuthError] = useState(() => new URLSearchParams(window.location.search).get('auth') === 'failed'
     ? 'Sign-in failed. Try again.' : '');
@@ -586,12 +610,12 @@ export function Root() {
           }
         }
         setIdentity({ ...result, loading: false });
-      } else setIdentity(current => ({ ...current, loading: false }));
+      } else setIdentity(current => ({ ...current, loading: false, unavailable: true }));
     }).catch(() => {
-      if (!controller.signal.aborted) setIdentity(current => ({ ...current, loading: false }));
+      if (!controller.signal.aborted) setIdentity(current => ({ ...current, loading: false, unavailable: true }));
     });
     return () => controller.abort();
-  }, []);
+  }, [sessionAttempt]);
 
   async function signOut() {
     const response = await fetch('/auth/logout', { method: 'POST', headers: { 'X-YouDo-Account': identity.account.id } });
@@ -602,5 +626,19 @@ export function Root() {
   }
 
   if (identity.loading) return <p role="status">Loading workspace…</p>;
+  if (identity.unavailable) return <main className="session-recovery">
+    <h1>Couldn’t check your sign-in</h1>
+    <p role="alert">{authError || 'Try again to open your account, or continue with tasks stored in this browser.'}</p>
+    <div className="dialog-actions">
+      <button className="button secondary" onClick={() => {
+        continueAsGuest();
+        setIdentity(current => ({ ...current, unavailable: false }));
+      }}>Continue without signing in</button>
+      <button className="button primary" onClick={() => {
+        setIdentity(current => ({ ...current, loading: true }));
+        setSessionAttempt(current => current + 1);
+      }}>Try again</button>
+    </div>
+  </main>;
   return <App key={storage.key} storage={storage} session={{ ...identity, guestChoice, continueAsGuest, startSignIn, moveLegacy: moveLegacy && Boolean(identity.account), authError, signOut, onExpired }} />;
 }

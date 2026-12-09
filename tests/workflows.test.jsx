@@ -11,6 +11,7 @@ const user = () => userEvent.setup();
 const button = (name) => screen.getByRole('button', { name, exact: true });
 const input = (name) => screen.getByLabelText(name, { exact: true });
 const click = (name) => fireEvent.click(button(name));
+const dialogButton = (title, name) => within(screen.getByRole('dialog', { name: title })).getByRole('button', { name });
 const field = (name, value) => fireEvent.change(input(name), { target: { value } });
 const data = () => guest.read().workspace;
 const task = (id, fields = {}) => createTask({ id, title: id, ...fields });
@@ -59,6 +60,10 @@ test('capture, edit, plan, reorder, complete a series, reopen, delete and undo',
   field('New step', 'Book');
   fireEvent.keyDown(input('New step'), { key: 'Enter' });
   click('Remove step 2');
+  fireEvent.click(dialogButton('Remove step?', 'Cancel'));
+  expect(input('Step 2').value).toBe('Book');
+  click('Remove step 2');
+  fireEvent.click(dialogButton('Remove step?', 'Remove step'));
   field('New step', 'Reserve');
   click('Save changes');
   expect(data().tasks[0].steps.map((s) => [s.title, s.done])).toEqual([
@@ -86,6 +91,11 @@ test('capture, edit, plan, reorder, complete a series, reopen, delete and undo',
   click(/First.*Work/);
   click('Remove from Today');
   click('Delete task');
+  expect(data().tasks).toHaveLength(2);
+  fireEvent.click(dialogButton('Delete task?', 'Cancel'));
+  expect(input('Task name').value).toBe('First');
+  click('Delete task');
+  fireEvent.click(dialogButton('Delete task?', 'Delete task'));
   expect(data().tasks).toHaveLength(1);
   click('Undo');
   expect(data().tasks).toHaveLength(2);
@@ -122,6 +132,10 @@ test('group and list management preserves destination tasks with imported list i
   click('Manage lists and groups');
   click('Edit group');
   click('Ungroup lists');
+  fireEvent.click(dialogButton('Ungroup lists?', 'Cancel'));
+  expect(data().groups[0].name).toBe('Shared');
+  click('Ungroup lists');
+  fireEvent.click(dialogButton('Ungroup lists?', 'Ungroup lists'));
   expect(data().lists.every((l) => !l.groupId)).toBe(true);
   click('Manage lists and groups');
   click('New group');
@@ -160,11 +174,13 @@ test('suggestions, reminders, drawer, search, priority and completed sections', 
   click('Lists');
   const drawer = within(screen.getByRole('dialog'));
   fireEvent.change(drawer.getByLabelText('Search tasks'), { target: { value: '#TAG' } });
-  fireEvent.keyDown(drawer.getByLabelText('Search tasks'), { key: 'Enter' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.activeElement).toBe(input('Search all tasks'));
   expect(screen.getByRole('heading', { name: 'Search' })).toBeTruthy();
   field('Search all tasks', 'absent');
   expect(screen.getByText('No matching tasks')).toBeTruthy();
   click('Clear search');
+  fireEvent.keyDown(input('Search tasks'), { key: 'Enter' });
   click('Priority');
   field('Task title', 'New flag');
   click('Capture options');
@@ -183,7 +199,7 @@ test('loading protects workspace selection, then sign-in and guest choice are av
   );
   render(<Root />);
   expect(screen.queryByLabelText('Task title')).toBeNull();
-  await act(async () => finish(Response.json({ account: null, providers: ['google', 'unknown', 'apple'] })));
+  await act(async () => finish(Response.json({ account: null, providers: ['google', 'unknown', 'apple', 'microsoft'] })));
   const link = screen.getByRole('link', { name: 'Sign in with Google' });
   expect(link.getAttribute('href')).toBe('/auth/google/start');
   link.addEventListener('click', (event) => event.preventDefault(), { once: true });
@@ -192,7 +208,7 @@ test('loading protects workspace selection, then sign-in and guest choice are av
   click('Continue without signing in');
   await waitFor(() => expect(document.activeElement).toBe(input('Task title')));
   expect(localStorage.getItem('youdo.continue-as-guest')).toBe('yes');
-  click('Sign in');
+  click('Sign In');
   click('Close dialog');
 });
 
@@ -242,8 +258,14 @@ test('guest transfer, sync notices, sign out and session expiration', async () =
   click('Dismiss import message');
   expect(data()).toEqual(emptyWorkspace());
   expect(window.location.search).toBe('');
-  click('Data settings');
-  click('Sign out');
+  click('Suggestions');
+  const signOut = button('Sign out');
+  fetch.mockImplementationOnce(async () => new Response(null, { status: 503 }));
+  fireEvent.click(signOut);
+  expect(signOut.disabled).toBe(true);
+  await screen.findByText('Could not sign out. Try again.');
+  expect(signOut.disabled).toBe(false);
+  fireEvent.click(signOut);
   await waitFor(() => expect(screen.queryByText('Sign out')).toBeNull());
   expect(workspaceStorage('42').read().workspace.tasks[0].title).toBe('guest');
 });
@@ -273,12 +295,15 @@ test('failed sign-in clears pending transfer and static or offline hosting still
   window.history.replaceState(null, '', '/?auth=failed');
   sessionStorage.setItem('youdo.pending-sign-in', 'yes');
   fetch.mockResolvedValueOnce(new Response('<html>'));
-  await start();
+  render(<Root />);
+  await screen.findByText('Couldn’t check your sign-in');
   expect(screen.getByRole('alert').textContent).toContain('Sign-in failed');
   expect(sessionStorage.getItem('youdo.pending-sign-in')).toBeNull();
   cleanup();
   fetch.mockRejectedValueOnce(new Error('offline'));
-  await start();
+  render(<Root />);
+  await screen.findByText('Couldn’t check your sign-in');
+  click('Continue without signing in');
   field('Task title', 'Offline');
   click('Capture options');
   fireEvent.click(input('Mark as priority'));
@@ -379,6 +404,12 @@ test('list deletion can explicitly discard tasks; dialog cancel leaves them inta
   click('Edit list');
   click('Manage lists');
   click('Edit list');
+  field('List name', 'Tentative name');
+  click('Delete list');
+  field('What should happen to the task?', '');
+  fireEvent.click(dialogButton('Delete a', 'Cancel'));
+  expect(data().tasks.map((t) => t.id)).toEqual(['old', 'keep']);
+  expect(input('List name').value).toBe('Tentative name');
   click('Delete list');
   field('What should happen to the task?', '');
   click('Delete list');
@@ -434,8 +465,11 @@ test('delivery while undo is available preserves the reminder on the restored wo
 
 test('malformed session metadata cannot select the guest cache for account sync', async () => {
   fetch.mockResolvedValueOnce(Response.json({ account: { provider: 'google' }, providers: [] }));
-  await start();
+  render(<Root />);
+  await screen.findByText('Couldn’t check your sign-in');
   expect(fetch).toHaveBeenCalledTimes(1);
+  click('Try again');
+  await screen.findByRole('heading', { name: 'Today' });
   field('Task title', 'Guest');
   click('Add task');
   expect(data().tasks[0].title).toBe('Guest');
@@ -457,4 +491,173 @@ test('account edits are debounced and transient save feedback expires', async ()
   expect(remote.workspace.tasks[0].title).toBe('Local edit');
   await act(async () => vi.advanceTimersByTimeAsync(4500));
   expect(screen.queryByText('Task added')).toBeNull();
+});
+
+test('dropping a task saves its manual order to the account and restores it after a fresh load', async () => {
+  const workTask = id => task(id, { listId: 'work' });
+  let remote = {
+    revision: 1,
+    workspace: {
+      tasks: [workTask('A'), task('inbox-task'), workTask('B'), workTask('C')],
+      lists: [list('work', 'Work')],
+      groups: [],
+    },
+  };
+  fetch.mockImplementation(async (url, options) => {
+    if (url === '/api/session') return Response.json({ account: { id: '7' }, providers: [] });
+    if (options.method === 'PUT') {
+      const body = JSON.parse(options.body);
+      expect(body.baseRevision).toBe(remote.revision);
+      remote = { revision: remote.revision + 1, workspace: body.workspace };
+    }
+    return Response.json(remote);
+  });
+  const rowTitles = () => [...document.querySelectorAll('.task-title > span:first-child')].map(el => el.textContent);
+  await start();
+  fireEvent.click(await screen.findByRole('button', { name: 'Work' }));
+
+  // jsdom has no layout. Supply three row rectangles for the real drag sensor to hit-test.
+  const measure = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+    if (!this.matches('.task-row')) return measure.call(this);
+    const index = Array.from(this.parentElement.children).indexOf(this);
+    return new DOMRect(0, 60 * index, 320, 60);
+  });
+  const pointer = { pointerId: 1, isPrimary: true, button: 0, clientX: 16 };
+  fireEvent.pointerDown(button('Reorder A'), { ...pointer, clientY: 30 });
+  fireEvent.pointerMove(document, { ...pointer, clientY: 42 });
+  fireEvent.pointerCancel(document, pointer);
+  expect(rowTitles()).toEqual(['A', 'B', 'C']);
+  fireEvent.pointerDown(button('Reorder A'), { ...pointer, clientY: 30 });
+  fireEvent.pointerMove(document, { ...pointer, clientY: 42 });
+  fireEvent.pointerMove(document, { ...pointer, clientY: 150 });
+  expect(screen.getByText('A, position 3 of 3.')).toBeTruthy();
+  fireEvent.pointerUp(document, { ...pointer, clientY: 150 });
+
+  expect(rowTitles()).toEqual(['B', 'C', 'A']);
+  await waitFor(() => expect(remote.workspace.tasks.map(item => item.id)).toEqual(['B', 'inbox-task', 'C', 'A']));
+  field('Sort tasks', 'title');
+  expect(rowTitles()).toEqual(['A', 'B', 'C']);
+  expect(screen.queryByRole('button', { name: 'Reorder A' })).toBeNull();
+  field('Sort tasks', 'manual');
+  expect(rowTitles()).toEqual(['B', 'C', 'A']);
+
+  cleanup();
+  localStorage.clear();
+  await start();
+  fireEvent.click(await screen.findByRole('button', { name: 'Work' }));
+  expect(rowTitles()).toEqual(['B', 'C', 'A']);
+});
+
+test('matching tasks offer Edit and Delete, and only the confirmed match is removed', async () => {
+  const first = task('a', { title: 'Review', notes: 'First copy' });
+  const second = task('b', { title: 'Review', notes: 'Second copy' });
+  guest.write({ ...emptyWorkspace(), tasks: [first, second] });
+  await start();
+  click('Inbox');
+  field('Task title', 'Rev');
+  const matches = within(screen.getByRole('list', { name: 'Matching tasks' }));
+  const [firstRow, secondRow] = matches.getAllByRole('listitem').map(row => within(row));
+  fireEvent.click(firstRow.getByRole('button', { name: /Edit/ }));
+  field('Notes', 'Unsaved first copy');
+  const removeSecond = secondRow.getByRole('button', { name: 'Delete Review' });
+  fireEvent.click(removeSecond);
+  const dialog = screen.getByRole('dialog', { name: 'Delete task?' });
+  expect(dialog.tagName).toBe('DIALOG');
+  expect(dialog.open).toBe(true);
+  expect(dialog.textContent).toContain('Review');
+  expect(document.activeElement).toBe(within(dialog).getByText('Cancel'));
+  fireEvent(dialog, new Event('cancel', { cancelable: true }));
+  expect(data().tasks).toEqual([first, second]);
+  expect(input('Task title').value).toBe('Rev');
+
+  fireEvent.click(removeSecond);
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('Quota'); });
+  fireEvent.click(dialogButton('Delete task?', 'Delete task'));
+  expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toContain('could not be saved');
+  expect(data().tasks).toEqual([first, second]);
+  fireEvent.click(dialogButton('Delete task?', 'Delete task'));
+  expect(data().tasks).toEqual([first]);
+  expect(matches.getAllByRole('listitem')).toHaveLength(1);
+  expect(input('Task title').value).toBe('Rev');
+  expect(input('Notes').value).toBe('Unsaved first copy');
+  click('Undo');
+  expect(data().tasks).toEqual([first, second]);
+});
+
+test('developer sign-in stages guest tasks and merges them into the account workspace', async () => {
+  const browserTask = task('merge-test', { title: 'Browser task' });
+  const accountTask = task('merge-test', { title: 'Account task' });
+  guest.write({ ...emptyWorkspace(), tasks: [browserTask] });
+  localStorage.setItem('youdo.continue-as-guest', 'yes');
+  fetch.mockResolvedValueOnce(Response.json({ account: null, providers: [], developmentLogin: true }));
+  await start();
+  click('Sign In');
+  const dialog = within(screen.getByRole('dialog', { name: 'Sign in to YouDo' }));
+  const developer = dialog.getByRole('button', { name: 'Sign in as developer' });
+  expect(developer.form.getAttribute('action')).toBe('/auth/development');
+  expect(developer.form.method).toBe('post');
+  expect(dialog.getByText('Your lists and tasks from this browser will be added to your account.')).toBeTruthy();
+  fireEvent.submit(developer.form);
+  expect(sessionStorage.getItem('youdo.pending-sign-in')).toBe('yes');
+
+  cleanup();
+  window.history.replaceState(null, '', '/?auth=complete');
+  let workspace = { ...emptyWorkspace(), tasks: [accountTask] };
+  fetch.mockImplementation(async (url, options) => {
+    if (url === '/api/session') {
+      return Response.json({ account: { id: '42', provider: 'development' }, providers: [], developmentLogin: true });
+    }
+    if (options.method === 'PUT') {
+      workspace = JSON.parse(options.body).workspace;
+      return Response.json({ revision: 2, workspace });
+    }
+    return Response.json({ revision: 1, workspace });
+  });
+  await start();
+  await screen.findByText(/Conflicting versions were kept as copies/);
+  expect(workspace.tasks.map((item) => item.title)).toEqual(['Account task', 'Browser task (from this browser)']);
+  expect(data()).toEqual(emptyWorkspace());
+  expect(sessionStorage.getItem('youdo.pending-sign-in')).toBeNull();
+});
+
+test('task drafts survive navigation and confirmed step removal is saved immediately', async () => {
+  guest.write({ ...emptyWorkspace(), tasks: [task('entry', { steps: [{id:'first', title:'Pack', done:false}] })] });
+  await start();
+  click('Inbox');
+  click(/entry.*steps/);
+  field('Task name', 'Edited');
+  click('Add to Today');
+  click('Remove step 1');
+  fireEvent.click(dialogButton('Remove step?', 'Remove step'));
+  expect(data().tasks[0].steps).toEqual([]);
+  click('Back to list');
+  click('Today');
+  click(/entry.*Inbox/);
+  expect(input('Task name').value).toBe('Edited');
+  click('Save changes');
+  expect(data().tasks[0].title).toBe('Edited');
+  field('Task name', 'Discard this');
+  click('Discard edits');
+  expect(input('Task name').value).toBe('Edited');
+});
+
+test('details can reorder completed tasks in a manual list', async () => {
+  guest.write({ ...emptyWorkspace(), lists:[list('work')], tasks:['one','two'].map(id => task(id, { listId:'work', completedAt:1 })) });
+  await start();
+  click('work');
+  click(/Completed 2/);
+  click('two');
+  click('Move up');
+  expect(data().tasks.map(task => task.id)).toEqual(['two','one']);
+});
+
+test('a valid large workspace backup can be restored', async () => {
+  const notes = 'a'.repeat(4_000_000);
+  const backup = { ...emptyWorkspace(), tasks: [task('large', { notes })] };
+  await start();
+  click('Data settings');
+  await user().upload(input('Import workspace'), new File([JSON.stringify(backup, null, 2)], 'youdo-workspace.json', { type: 'application/json' }));
+  await screen.findByText('Workspace imported.');
+  expect(data().tasks[0].notes.length).toBe(notes.length);
 });

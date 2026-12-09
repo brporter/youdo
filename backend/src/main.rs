@@ -203,9 +203,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let origin =
         env::var("YOUDO_BASE_URL").unwrap_or_else(|_| "https://youdo.onebighead.com".into());
+    let addr: SocketAddr = env::var("YOUDO_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:8080".into())
+        .parse()?;
     let parsed = reqwest::Url::parse(&origin)?;
-    if parsed.scheme() != "https" || parsed.origin().ascii_serialization() != origin {
-        return Err("YOUDO_BASE_URL must be an HTTPS origin without a trailing slash".into());
+    let development_login =
+        cfg!(debug_assertions) && env::var("YOUDO_DEV_LOGIN").as_deref() == Ok("1");
+    if development_login && (!addr.ip().is_loopback() || parsed.host_str() != Some("127.0.0.1")) {
+        return Err("YOUDO_DEV_LOGIN requires a loopback bind and a 127.0.0.1 origin".into());
+    }
+    if (parsed.scheme() != "https" && !(development_login && parsed.scheme() == "http"))
+        || parsed.origin().ascii_serialization() != origin
+    {
+        return Err("YOUDO_BASE_URL must be an HTTPS origin without a trailing slash (HTTP is allowed for local development sign-in)".into());
     }
     let mut providers = Vec::new();
     for name in ["microsoft", "google", "apple"] {
@@ -213,9 +223,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             providers.push(provider);
         }
     }
-    let addr: SocketAddr = env::var("YOUDO_BIND")
-        .unwrap_or_else(|_| "127.0.0.1:8080".into())
-        .parse()?;
     let web = env::var("YOUDO_WEB_ROOT").unwrap_or_else(|_| "dist".into());
     let pool = PgPoolOptions::new()
         .max_connections(5)
@@ -228,6 +235,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             pool,
             origin,
             legacy_key: legacy_key.map(auth::digest),
+            development_login,
             providers: Arc::new(providers),
         },
         &web,

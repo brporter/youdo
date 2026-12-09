@@ -152,3 +152,19 @@ test('a concurrent group removal and new list assignment require conflict resolu
   const server = workspace([], [{ id: 'l', name: 'List', groupId: 'g', sort: 'manual' }], groups);
   assert.equal(mergeWorkspaces(base, emptyWorkspace(), server), null);
 });
+
+test('simultaneous manual ordering in separate lists and completion sections merges', () => {
+  const lists = ['home', 'work'].map(id => ({ id, name: id, groupId: '', sort: 'manual' }));
+  const [a,b,c,d,e,f] = ['home','work','home','work','home','home'].map((listId, i) =>
+    task('t' + i, { listId, completedAt: i >= 4 ? 1 : null }));
+  const make = tasks => workspace(tasks, lists);
+  const base = make([a,b,c,d,e,f]);
+  const device = make([c,b,a,d,e,f]);
+  const server = make([a,d,c,b,f,e]);
+  assert.deepEqual(mergeWorkspaces(base, device, server), make([c,d,a,b,f,e]));
+});
+
+test('concurrent additions of independent groups retain both', () => {
+  const a = {id: 'a', name: 'One'}, b = {id: 'b', name: 'Two'};
+  assert.deepEqual(mergeWorkspaces(emptyWorkspace(), workspace([], [], [a]), workspace([], [], [b])).groups, [b, a]);
+});
