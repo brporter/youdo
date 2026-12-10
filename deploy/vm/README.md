@@ -87,3 +87,9 @@ sudo docker compose exec -T db pg_dump -U youdo -d youdo -Fc > youdo.dump
 ```
 
 Protect both the dump and browser exports as private task data. Preserve the named PostgreSQL volume across updates.
+
+## List sharing
+
+Set `YOUDO_SHARE_FROM` to a verified sending address and `YOUDO_RESEND_API_KEY` to a sending key for that domain in the VM’s protected environment file. Recreate the app container to apply the settings. Without mail configuration, existing collaborators retain access and new invitation attempts report that email delivery is unavailable.
+
+Signed-in owners can open a synced custom list, choose **List options → Share list**, and enter an email address. Invitations expire after seven days. The personal link can be redeemed once by a signed-in account. Anyone who receives a forwarded, unredeemed link can claim it. Accepted lists appear under **Shared with me** with a people icon. Changes go to the owner’s list. The owner can cancel an invitation or remove access in the same dialog. Deleting a list also removes its invitations and grants.

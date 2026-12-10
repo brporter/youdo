@@ -41,6 +41,7 @@ fn as_string<S: serde::Serializer>(id: &i64, serializer: S) -> Result<S::Ok, S::
 
 #[derive(Serialize)]
 struct SessionResponse {
+    sharing: bool,
     account: Option<Account>,
     providers: Vec<&'static str>,
     #[serde(rename = "developmentLogin")]
@@ -53,7 +54,7 @@ pub fn digest(value: impl AsRef<[u8]>) -> [u8; 32] {
     Sha256::digest(value).into()
 }
 
-fn new_session() -> ResultStatus<String> {
+pub(crate) fn new_session() -> ResultStatus<String> {
     let mut token = [0_u8; 32];
     getrandom::fill(&mut token).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(URL_SAFE_NO_PAD.encode(token))
@@ -186,6 +187,7 @@ async fn session_info(
     jar: CookieJar,
 ) -> ResultStatus<Json<SessionResponse>> {
     Ok(Json(SessionResponse {
+        sharing: true,
         account: auth.account(&jar).await?,
         development_login: cfg!(debug_assertions) && auth.development_login,
         providers: auth

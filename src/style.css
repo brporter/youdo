@@ -98,6 +98,7 @@ h1, h2 { margin: 0; }
   width: 100%; display: flex; align-items: center; gap: 10px; min-height: 42px; border: 0; border-radius: 7px;
   padding: 7px 10px; text-align: left; background: transparent; color: #384d53; font-size: .9rem;
 }
+.list-nav-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .nav-item span { overflow-wrap: anywhere; min-width: 0; }
 .nav-item:hover { background: #e6eeee; }
 .nav-item[aria-current=page] { background: #dcece8; color: var(--teal); font-weight: 700; }
@@ -138,10 +139,11 @@ h1, h2 { margin: 0; }
   list-style: none; margin: 0 8px 8px; padding: 3px; max-height: 220px; overflow: auto;
   border: 1px solid var(--line); border-radius: 7px; background: var(--surface);
 }
-.composer-matches li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.composer-matches li { display: flex; flex-wrap: wrap; align-items: center; }
+.composer-match-actions { display: flex; align-items: center; margin-inline-start: auto; }
 .composer-matches li + li { border-top: 1px solid var(--line); }
 .composer-match {
-  display: flex; width: 100%; min-height: 44px; align-items: center; justify-content: space-between;
+  display: flex; flex: 1 1 9rem; min-width: 0; min-height: 44px; align-items: center; justify-content: space-between;
   gap: 12px; padding: 6px 10px; border: 0; border-radius: 4px; background: none; text-align: left;
 }
 .composer-match:hover { background: var(--tint); }
@@ -334,3 +336,5 @@ a.button { text-decoration: none; }
 
 .session-recovery { max-width: 34rem; margin: 12vh auto; padding: 1rem; }
 .session-recovery p { margin-block: 1rem; }
+
+.shared-tasks { border: 0; min-width: 0; margin: 0; padding: 0; }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { InvitationDialog, pendingInvitation, SharedTasks, SharingDialog, useShares } from './sharing';
 import { TaskRows } from './taskRows';
 import { Icon } from './icons';
 import { ConfirmDialog, IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, DataDialog, SignInDialog } from './panels';
@@ -20,7 +21,7 @@ const emptyMessages = {
   completed: ['No completed tasks', 'Tasks you finish will appear here.'],
 };
 
-function Composer({ view, today, tasks, taskSource, edit, remove, add, error, inputRef }) {
+function Composer({ view, today, tasks, taskSource, edit, reopen, remove, add, error, inputRef }) {
   const [title, setTitle] = useState('');
   const [due, setDue] = useState(view === 'upcoming' ? today : '');
   const [priority, setPriority] = useState(view === 'priority');
@@ -58,8 +59,12 @@ function Composer({ view, today, tasks, taskSource, edit, remove, add, error, in
             </span>
             <span className="composer-match-action">Edit</span>
           </button>
-          <button type="button" className="button text-danger" aria-label={'Delete ' + task.title}
-            onClick={() => remove(task)}>Delete</button>
+          <div className="composer-match-actions">
+            {task.completedAt != null && <button type="button" className="button secondary" aria-label={'Reopen ' + task.title}
+              onClick={() => reopen(task.id)}>Reopen</button>}
+            <button type="button" className="button text-danger" aria-label={'Delete ' + task.title}
+              onClick={() => remove(task)}>Delete</button>
+          </div>
         </li>;
       })}
     </ul>}
@@ -98,6 +103,11 @@ function App({ storage, session }) {
   const [{ data, loadError }, setWorkspace] = useWorkspace(storage);
   const sync = useSync(data, storage, session);
   const [view, setView] = useState('today');
+  const [invitation, setInvitation] = useState(pendingInvitation);
+  const sharing = useShares(session.sharing && session.account?.id);
+  const sharedView = view.startsWith('shared:');
+  const received = sharing.shares.find(share => !share.owned && 'shared:' + share.id === view);
+  const ownedShares = sharing.shares.filter(share => share.owned && share.listId === view);
   const [query, setQuery] = useState('');
   const [drafts, setDrafts] = useState(() => new Map());
   function updateDraft(id, draft) {
@@ -227,9 +237,9 @@ function App({ storage, session }) {
   }, [clock, data]);
 
   useEffect(() => {
-    if (activeList || activeView || view === 'search') return;
+    if (activeList || activeView || view === 'search' || sharedView) return;
     setView(INBOX);
-  }, [activeList, activeView, view]);
+  }, [activeList, activeView, view, sharedView]);
 
   useLayoutEffect(() => {
     const action = afterRender.current;
@@ -350,21 +360,22 @@ function App({ storage, session }) {
   const completed = todo.filter(task => task.completedAt != null);
   const suggested = pane?.kind === 'suggestions' ? suggestions(data.tasks, today) : [];
   const reminders = data.tasks.filter(task => task.reminderDelivered && !task.reminderDismissed && task.completedAt == null);
-  const heading = activeView?.label ?? activeList?.name ?? 'Search';
-  const icon = activeView?.icon ?? (activeList ? 'list' : 'search');
+  const heading = activeView?.label ?? activeList?.name ?? received?.name ?? (sharedView ? 'Shared list' : 'Search');
+  const icon = sharedView || ownedShares.length ? 'sharedList' : activeView?.icon ?? (activeList ? 'list' : 'search');
   const todayDate = prettyDate(today, { weekday: 'long', month: 'long', day: 'numeric' });
   const subtitle = view === 'today' ? todayDate : ({
     inbox: 'Tasks without a list', upcoming: 'Due dates and reminders', priority: 'Flagged tasks', completed: 'Finished tasks across your lists',
   })[activeView?.id];
   const empty = view === 'search' ? (query.trim() ? ['No matching tasks', 'Try another title, step, note, or hashtag.'] : ['Search your tasks', 'Enter a title, step, note, or hashtag.'])
     : emptyMessages[activeView?.id] ?? ['This list is empty', 'Add a task to get started.'];
-  const sidebarProps = { data, view, navigate, openDialog, query, setQuery, openSearch: () => {
+  const shareTarget = dialog?.kind === 'share' && data.lists.find(list => list.id === dialog.id);
+  const sidebarProps = { data, canShare: session.sharing && session.account, shares: sharing.shares, view, navigate, openDialog, query, setQuery, openSearch: () => {
     navigate('search', drawer);
     if (drawer) afterRender.current = () => searchInput.current?.focus();
   }, syncStatus: sync.status.kind };
   const canSignIn = !session.account;
   const developmentLogin = import.meta.env.DEV && session.developmentLogin === true;
-  const welcome = canSignIn && (session.providers.length > 0 || developmentLogin) && !session.guestChoice && !drawer && !dialog;
+  const welcome = canSignIn && (session.providers.length > 0 || developmentLogin) && !session.guestChoice && !drawer && !dialog && !invitation;
   const showSignIn = welcome || (canSignIn && dialog?.kind === 'signin');
 
   function continueAsGuest() {
@@ -403,6 +414,7 @@ function App({ storage, session }) {
         <div className="menu-anchor">
           <IconButton icon="more" label="List options" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)} />
           {menuOpen && <div className="popover">
+            {session.sharing && session.account && <button onClick={() => openDialog({ kind: 'share', id: view })}>Share list</button>}
             <button onClick={() => openDialog({ kind: 'editList', id: view })}>Edit list</button>
             <button disabled={listIndex <= 0} onClick={() => {
               commit(current => ({ ...current, lists: moveItem(current.lists, view, -1, list => list.groupId === activeList.groupId) }), 'List moved');
@@ -445,6 +457,10 @@ function App({ storage, session }) {
       </header>
       <main ref={main} className="main-content">
         <div className="content-inner">
+          {sharing.error && <p className="error banner" role="alert">{sharing.error}</p>}
+          {sharedView && (received ? <SharedTasks key={view} account={session.account.id} share={received} /> :
+            <p role="status">This shared list is unavailable.</p>)}
+          {!sharedView && <>
           {loadError && <p className="error banner" role="alert">{loadError}</p>}
           {session.authError && <p className="error banner" role="alert">{session.authError}</p>}
           {sync.importNotice && <div className="transfer-notice">
@@ -463,7 +479,7 @@ function App({ storage, session }) {
           {view !== 'completed' && view !== 'search' &&
             <Composer key={view} view={view} today={today} tasks={todo} taskSource={taskSource}
               edit={id => openPane({ kind: 'task', id }, composerInput.current)}
-              remove={requestTaskDeletion} add={addTask} error={contextError('composer')} inputRef={composerInput} />}
+              reopen={toggleCompletion} remove={requestTaskDeletion} add={addTask} error={contextError('composer')} inputRef={composerInput} />}
           {contextError('main') && <p className="error banner" role="alert">{contextError('main')}</p>}
           {contextError('reminder') && <p className="error banner" role="alert">{contextError('reminder')}</p>}
           {!!reminders.length && <section className="reminders" aria-label="Reminders" aria-live="polite">
@@ -492,6 +508,7 @@ function App({ storage, session }) {
             </button>
             {completedOpen && renderRows(completed)}
           </section>}
+          </>}
         </div>
       </main>
     </div>
@@ -545,6 +562,13 @@ function App({ storage, session }) {
         }}>Reopen task</button>
       </div>
     </Modal>}
+    {invitation && !showSignIn && <InvitationDialog token={invitation} account={session.account?.id}
+      signIn={() => openDialog({ kind: 'signin' })} finish={async id => {
+        setInvitation(null);
+        if (id) { await sharing.refresh(); navigate('shared:' + id); }
+      }} />}
+    {shareTarget && <SharingDialog list={shareTarget} account={session.account.id}
+      shares={sharing.shares.filter(share => share.owned && share.listId === shareTarget.id)} refresh={sharing.refresh} close={closeDialog} />}
     {showSignIn && <SignInDialog close={welcome ? continueAsGuest : closeDialog}
       continueAsGuest={continueAsGuest} providers={session.providers} developmentLogin={developmentLogin} startSignIn={session.startSignIn}
       hasLocalData={Boolean(data.tasks.length || data.lists.length || data.groups.length)} />}
@@ -562,8 +586,8 @@ function App({ storage, session }) {
         }, 'Workspace imported', { location: 'dialog', undoable: true })) return 'Workspace imported.';
         return '';
       }} />}
-    {dialog && !['deleteTask', 'reopen', 'data', 'signin'].includes(dialog.kind) && <ListDialog key={dialog.kind + (dialog.id ?? '')}
-      dialog={dialog} data={data} close={closeDialog} commit={(transform, message, options) =>
+    {dialog && !['deleteTask', 'reopen', 'data', 'signin', 'share'].includes(dialog.kind) && <ListDialog key={dialog.kind + (dialog.id ?? '')}
+      dialog={dialog} data={data} view={view} close={closeDialog} commit={(transform, message, options) =>
         commit(transform, message, { ...options, location: 'dialog' })}
       navigate={navigate} setDialog={openDialog} error={contextError('dialog')} />}
     <div className="status-region" role="status" aria-live="polite">{feedback?.message}</div>

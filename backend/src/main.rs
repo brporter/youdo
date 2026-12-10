@@ -1,5 +1,6 @@
 mod auth;
 mod oidc;
+mod sharing;
 mod workspace;
 
 use std::{env, net::SocketAddr, sync::Arc};
@@ -178,6 +179,7 @@ fn app_router(auth: auth::Auth, web: &str) -> Router {
         .route("/ready", get(ready))
         .with_state(pool)
         .merge(private)
+        .merge(sharing::routes(auth.clone()))
         .merge(migration)
         .merge(auth::routes(auth))
         .nest(

@@ -712,3 +712,64 @@ test('settings and toolbar share logout pending state and show errors at the ini
   expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toMatch(/Could not sign out/);
   expect(toolbar.disabled).toBe(false);
 });
+
+test('reopening a completed match keeps the input, targets its ID and supports undo', async () => {
+  const open = task('open', { title: 'Review', listId: 'work' });
+  const done = task('done', { title: 'Review', listId: 'work', completedAt: 0 });
+  guest.write({ ...emptyWorkspace(), lists: [list('work')], tasks: [open, done] });
+  await start();
+  click('work');
+  field('Task title', 'Rev');
+  const matches = within(screen.getByRole('list', { name: 'Matching tasks' }));
+  expect(matches.getAllByRole('button', { name: 'Reopen Review' })).toHaveLength(1);
+  fireEvent.click(matches.getByRole('button', { name: 'Reopen Review' }));
+  expect(data().tasks).toEqual([open, { ...done, completedAt: null }]);
+  expect(matches.queryByText('Completed')).toBeNull();
+  expect(matches.queryByRole('button', { name: 'Reopen Review' })).toBeNull();
+  expect(input('Task title').value).toBe('Rev');
+  click('Undo');
+  expect(data().tasks).toEqual([open, done]);
+  expect(matches.getByRole('button', { name: 'Reopen Review' })).toBeTruthy();
+});
+
+test('reopening a recurring match requires confirmation before removing its successor', async () => {
+  const original = task('original', { title: 'Water plants', completedAt: 1, successorId: 'next', repeat: 'daily', due: '2030-01-01' });
+  const next = task('next', { title: 'Water plants', repeat: 'daily', due: '2030-01-02' });
+  guest.write({ ...emptyWorkspace(), tasks: [original, next] });
+  await start();
+  click('Inbox');
+  field('Task title', 'plants');
+  click('Reopen Water plants');
+  fireEvent.click(dialogButton('Reopen repeating task?', 'Cancel'));
+  expect(data().tasks).toEqual([original, next]);
+  click('Reopen Water plants');
+  fireEvent.click(dialogButton('Reopen repeating task?', 'Reopen task'));
+  expect(data().tasks).toEqual([{ ...original, completedAt: null, successorId: null }]);
+  expect(input('Task title').value).toBe('plants');
+});
+
+test('sidebar actions edit and delete a grouped list while another list stays open', async () => {
+  guest.write({ groups: [{ id: 'g', name: 'Group' }], lists: [
+    list('a', 'First'), { ...list('b', 'Second'), groupId: 'g' },
+  ], tasks: [task('keep', { listId: 'a' }), task('move', { listId: 'b' })] });
+  await start();
+  click('First');
+  click('Options for Second');
+  fireEvent.keyDown(button('Edit list'), { key: 'Escape' });
+  expect(document.activeElement).toBe(button('Options for Second'));
+  click('Options for Second');
+  fireEvent.pointerDown(button('First'));
+  expect(screen.queryByRole('button', { name: 'Edit list' })).toBeNull();
+  click('Options for Second');
+  click('Edit list');
+  expect(input('List name').value).toBe('Second');
+  field('List name', 'Renamed'); click('Save changes');
+  click('Options for Renamed'); click('Delete list');
+  fireEvent.click(dialogButton('Delete Renamed', 'Cancel'));
+  expect(data().lists).toHaveLength(2);
+  click('Options for Renamed'); click('Delete list');
+  fireEvent.click(dialogButton('Delete Renamed', 'Delete list'));
+  expect(data().lists.map(l => l.id)).toEqual(['a']);
+  expect(data().tasks.map(t => t.listId)).toEqual(['a', 'inbox']);
+  expect(screen.getByRole('heading', { name: 'First' })).toBeTruthy();
+});

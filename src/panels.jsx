@@ -9,12 +9,53 @@ export function IconButton({ icon, label, ...props }) {
   </button>;
 }
 
-export function Sidebar({ data, view, navigate, openDialog, query, setQuery, openSearch, syncStatus }) {
+export function Sidebar({ data, view, navigate, openDialog, query, setQuery, openSearch, syncStatus, canShare, shares = [] }) {
   const [collapsed, setCollapsed] = useState([]);
+  const [menuId, setMenuId] = useState(null);
+  const openRow = useRef(null);
+  useEffect(() => {
+    if (menuId === null) return;
+    const dismiss = event => {
+      if (!openRow.current?.contains(event.target)) setMenuId(null);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+    };
+  }, [menuId]);
   function navItem(id, label, icon) {
-    return <button type="button" className="nav-item" aria-current={view === id ? 'page' : undefined}
-      onClick={() => navigate(id)} key={id}><Icon name={icon} size={18} /><span>{label}</span></button>;
+    return <button type="button" className="nav-item" aria-label={icon === 'sharedList' ? label + ' (shared list)' : undefined} aria-current={view === id ? 'page' : undefined}
+      onClick={() => { setMenuId(null); navigate(id); }} key={id}><Icon name={icon} size={18} /><span>{label}</span></button>;
   }
+  function listNav(list) {
+    const shared = shares.some(share => share.owned && share.listId === list.id);
+    const expanded = menuId === list.id;
+    function action(kind) {
+      setMenuId(null);
+      openDialog({ kind, id: list.id });
+    }
+    return <div className="list-nav-row menu-anchor" key={list.id}
+      ref={expanded ? openRow : undefined}
+      onKeyDown={event => {
+        if (expanded && event.key === 'Escape') {
+          event.preventDefault(); event.stopPropagation();
+          setMenuId(null);
+          event.currentTarget.querySelector('[aria-expanded]').focus();
+        }
+      }}>
+      {navItem(list.id, list.name, shared ? 'sharedList' : 'list')}
+      <IconButton icon="more" label={'Options for ' + list.name} aria-expanded={expanded}
+        onClick={() => setMenuId(expanded ? null : list.id)} />
+      {expanded && <div className="popover">
+        <button onClick={() => action('editList')}>Edit list</button>
+        <button disabled={!canShare} onClick={() => action('share')}>Share list</button>
+        <button onClick={() => action('deleteList')}>Delete list</button>
+      </div>}
+    </div>;
+  }
+  const received = shares.filter(share => !share.owned);
   return <>
     <div className="search">
       <Icon name="search" size={17} />
@@ -28,7 +69,7 @@ export function Sidebar({ data, view, navigate, openDialog, query, setQuery, ope
         <h2>My lists</h2>
         <IconButton icon="more" label="Manage lists and groups" onClick={() => openDialog({ kind: 'organize' })} />
       </div>
-      {data.lists.filter(list => !list.groupId).map(list => navItem(list.id, list.name, 'list'))}
+      {data.lists.filter(list => !list.groupId).map(listNav)}
       {data.groups.map(group => {
         const expanded = !collapsed.includes(group.id);
         return <div className="nav-group" key={group.id}>
@@ -37,13 +78,15 @@ export function Sidebar({ data, view, navigate, openDialog, query, setQuery, ope
             <Icon name="folder" size={17} /><span>{group.name}</span><Icon name={expanded ? 'down' : 'right'} size={14} />
           </button>
           {expanded && <div className="group-children">
-            {data.lists.filter(list => list.groupId === group.id).map(list => navItem(list.id, list.name, 'list'))}
+            {data.lists.filter(list => list.groupId === group.id).map(listNav)}
           </div>}
         </div>;
       })}
       <button type="button" className="nav-item new-list" onClick={() => openDialog({ kind: 'newList' })}>
         <Icon name="plus" size={18} />New list
       </button>
+      {received.length > 0 && <><div className="lists-heading"><h2>Shared with me</h2></div>
+        {received.map(share => navItem('shared:' + share.id, share.name, 'sharedList'))}</>}
     </nav>
     <button type="button" className="nav-item data-settings" onClick={() => openDialog({ kind: 'data' })}>
       <Icon name="cloud" size={18} /><span>Data settings</span>
@@ -71,25 +114,26 @@ export function Modal({ title, close, children, drawer = false }) {
   </dialog>;
 }
 
-export function ConfirmDialog({ title, action, close, confirm, error, children }) {
+export function ConfirmDialog({ title, action, close, confirm, error, busy = false, children }) {
   return <Modal title={title} close={close}>
     <p>{children}</p>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="dialog-actions">
       <button type="button" className="button secondary" onClick={close} data-initial-focus>Cancel</button>
-      <button type="button" className="button destructive" onClick={confirm}>{action}</button>
+      <button type="button" className="button destructive" disabled={busy} onClick={confirm}>{action}</button>
     </div>
   </Modal>;
 }
 
-export function ListDialog({ dialog, data, close, commit, navigate, setDialog, error }) {
+export function ListDialog({ dialog, data, view, close, commit, navigate, setDialog, error }) {
   const list = data.lists.find(item => item.id === dialog.id);
   const group = data.groups.find(item => item.id === dialog.id);
   const [name, setName] = useState((dialog.kind.endsWith('Group') ? group : list)?.name ?? '');
   const [groupId, setGroupId] = useState(list?.groupId ?? '');
   const [destination, setDestination] = useState(INBOX);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const cancelDelete = () => setConfirmDelete(false);
+  const directDelete = dialog.kind === 'deleteList';
+  const cancelDelete = directDelete ? close : () => setConfirmDelete(false);
   const [confirmUngroup, setConfirmUngroup] = useState(false);
   const affected = data.tasks.filter(task => task.listId === list?.id);
 
@@ -113,7 +157,7 @@ export function ListDialog({ dialog, data, close, commit, navigate, setDialog, e
     </Modal>;
   }
 
-  if (confirmDelete && list) {
+  if ((directDelete || confirmDelete) && list) {
     return <Modal key="delete-list" title={'Delete ' + list.name} close={cancelDelete}>
       <form className="form-stack" onSubmit={event => {
         event.preventDefault();
@@ -122,7 +166,7 @@ export function ListDialog({ dialog, data, close, commit, navigate, setDialog, e
           tasks: destination === '' ? current.tasks.filter(task => task.listId !== list.id)
             : current.tasks.map(task => task.listId === list.id ? { ...task, listId: destination } : task),
         }), 'List deleted', { undoable: true });
-        if (saved) { close(); navigate(INBOX); }
+        if (saved) { close(); if (view === list.id) navigate(INBOX); }
       }}>
         {affected.length > 0 ? <label><span id="delete-destination-label">What should happen to the {affected.length === 1 ? 'task' : affected.length + ' tasks'}?</span>
           <select aria-labelledby="delete-destination-label" value={destination} onChange={event => setDestination(event.target.value)}>

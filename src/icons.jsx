@@ -8,6 +8,7 @@ const icons = {
   flag: <path d="M5 21V4c5-4 9 4 15 0v11c-6 4-10-4-15 0"/>,
   checkCircle: <><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></>,
   check: <path d="m5 12 4 4L19 6"/>,
+  sharedList: <><circle cx="8" cy="7" r="3"/><path d="M2 20v-2a6 6 0 0 1 12 0v2M15 4a3 3 0 0 1 0 6m2 4a5 5 0 0 1 4 5v1"/></>,
   list: <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>,
   folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>,
   plus: <path d="M12 5v14M5 12h14"/>,
