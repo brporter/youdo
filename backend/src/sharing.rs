@@ -1,3 +1,4 @@
+mod mail;
 use crate::{
     WORKSPACE_LIMIT,
     auth::{self, Account, Auth},
@@ -10,13 +11,13 @@ use axum::{
     middleware::from_fn_with_state,
     routing::{get, post},
 };
+use mail::{InvitationEmail, Mailer};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{
     collections::{HashMap, HashSet},
     env,
-    time::Duration,
 };
 
 type Result<T> = std::result::Result<T, StatusCode>;
@@ -25,18 +26,19 @@ type Result<T> = std::result::Result<T, StatusCode>;
 struct Sharing {
     pool: PgPool,
     origin: String,
-    mail_url: String,
-    sender: Option<String>,
-    key: Option<String>,
+    mailer: Option<Mailer>,
 }
 
 pub fn routes(auth: Auth) -> Router {
     let state = Sharing {
         pool: auth.pool.clone(),
         origin: auth.origin.clone(),
-        mail_url: "https://api.resend.com/emails".into(),
-        sender: env::var("YOUDO_SHARE_FROM").ok(),
-        key: env::var("YOUDO_RESEND_API_KEY").ok(),
+        mailer: Mailer::configured(
+            &env::var("YOUDO_EMAIL_PROVIDER").unwrap_or_else(|_| "resend".into()),
+            env::var("YOUDO_SHARE_FROM").ok(),
+            env::var("YOUDO_SMTP2GO_API_KEY").ok(),
+            env::var("YOUDO_RESEND_API_KEY").ok(),
+        ),
     };
     Router::new()
         .route("/api/shares", get(catalog).post(invite))
@@ -80,12 +82,7 @@ async fn invite(
     {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    let (Some(sender), Some(key)) = (&s.sender, &s.key) else {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    };
-    if sender.is_empty() || key.is_empty() {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
+    let mailer = s.mailer.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let token = auth::new_session()?;
     let mut tx = s.pool.begin().await.map_err(unavailable)?;
     let name: String = sqlx::query_scalar("SELECT l->>'name' FROM account_workspaces w, jsonb_array_elements(w.document->'lists') l WHERE account_id=$1 AND l->>'id'=$2 FOR UPDATE OF w")
@@ -97,13 +94,11 @@ async fn invite(
         ON CONFLICT(owner_id) DO UPDATE SET hour=excluded.hour,sent=CASE WHEN invitation_limits.hour=excluded.hour THEN invitation_limits.sent+1 ELSE 1 END
         WHERE invitation_limits.hour<>excluded.hour OR invitation_limits.sent<20 RETURNING sent")
         .bind(account.id).fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or(StatusCode::TOO_MANY_REQUESTS)?;
-    let response = reqwest::Client::new().post(&s.mail_url).timeout(Duration::from_secs(8)).bearer_auth(key)
-        .json(&json!({"from":sender,"to":[email],"subject":"An invitation to a YouDo list",
-            "text":format!("You've been invited to collaborate on {name}. Sign in to YouDo and accept the invitation within seven days. This personal link grants access; keep it private.\n\n{}/#invite={token}",s.origin)}))
-        .send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
-    if !response.status().is_success() {
-        return Err(StatusCode::BAD_GATEWAY);
-    }
+    let message = InvitationEmail::new(&name, &format!("{}/#invite={token}", s.origin));
+    mailer
+        .send(&email, &message)
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
     tx.commit().await.map_err(unavailable)?;
     Ok(StatusCode::CREATED)
 }

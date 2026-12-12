@@ -90,6 +90,8 @@ Protect both the dump and browser exports as private task data. Preserve the nam
 
 ## List sharing
 
-Set `YOUDO_SHARE_FROM` to a verified sending address and `YOUDO_RESEND_API_KEY` to a sending key for that domain in the VM’s protected environment file. Recreate the app container to apply the settings. Without mail configuration, existing collaborators retain access and new invitation attempts report that email delivery is unavailable.
+Production sends invitations from `info@getyoudo.com` through SMTP2GO. Verify the sender address or domain in SMTP2GO. Give the sending key access to `/email/send` and leave click tracking off to preserve the personal invitation URL. Store `YOUDO_SMTP2GO_API_KEY` in the root-only `/opt/youdo/.env` file. From `/opt/youdo`, run `sudo docker compose up -d --no-deps --wait app` after changing credentials. [SMTP2GO setup](https://developers.smtp2go.com/docs/getting-started)
+
+To switch to Resend, set `YOUDO_EMAIL_PROVIDER=resend`, `YOUDO_RESEND_API_KEY`, and a verified `YOUDO_SHARE_FROM` in the same file and recreate the app. Both providers send the same HTML and plain-text invitation.
 
 Signed-in owners can open a synced custom list, choose **List options → Share list**, and enter an email address. Invitations expire after seven days. The personal link can be redeemed once by a signed-in account. Anyone who receives a forwarded, unredeemed link can claim it. Accepted lists appear under **Shared with me** with a people icon. Changes go to the owner’s list. The owner can cancel an invitation or remove access in the same dialog. Deleting a list also removes its invitations and grants.

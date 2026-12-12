@@ -41,7 +41,7 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
                 let send = send.clone();
                 async move {
                     send.send(body).await.unwrap();
-                    StatusCode::OK
+                    Json(json!({"data":{"succeeded":1,"failed":0}}))
                 }
             }),
         )
@@ -52,9 +52,17 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
     let s = Sharing {
         pool: pool.clone(),
         origin: "https://youdo.example".into(),
-        mail_url: format!("{host}/emails"),
-        key: Some("test".into()),
-        sender: Some("test@example.com".into()),
+        mailer: Some({
+            let mut mailer = Mailer::configured(
+                "smtp2go",
+                Some("info@getyoudo.com".into()),
+                Some("test".into()),
+                None,
+            )
+            .unwrap();
+            mailer.endpoint = format!("{host}/emails");
+            mailer
+        }),
     };
     let send = async |state: &Sharing, who: &Account, email: &str| {
         invite(
@@ -74,19 +82,7 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
     assert_eq!(
         send(
             &Sharing {
-                sender: None,
-                ..s.clone()
-            },
-            &owner,
-            "a@example.com"
-        )
-        .await,
-        Err(StatusCode::SERVICE_UNAVAILABLE)
-    );
-    assert_eq!(
-        send(
-            &Sharing {
-                key: Some("".into()),
+                mailer: None,
                 ..s.clone()
             },
             &owner,
@@ -102,7 +98,11 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
     assert_eq!(
         send(
             &Sharing {
-                mail_url: format!("{host}/fail"),
+                mailer: Some({
+                    let mut mailer = s.mailer.clone().unwrap();
+                    mailer.endpoint = format!("{host}/fail");
+                    mailer
+                }),
                 ..s.clone()
             },
             &owner,
@@ -121,7 +121,7 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
     );
     let email = mailbox.recv().await.unwrap();
     assert_eq!(email["to"], json!(["a@example.com"]));
-    let token = email["text"]
+    let token = email["text_body"]
         .as_str()
         .unwrap()
         .split("#invite=")
