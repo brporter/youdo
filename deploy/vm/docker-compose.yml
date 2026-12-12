@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: postgres://youdo:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/youdo
-      YOUDO_BASE_URL: ${YOUDO_BASE_URL:-https://youdo.onebighead.com}
+      YOUDO_BASE_URL: ${YOUDO_BASE_URL:-https://getyoudo.com}
       YOUDO_SHARE_FROM: ${YOUDO_SHARE_FROM:-}
       YOUDO_RESEND_API_KEY: ${YOUDO_RESEND_API_KEY:-}
       YOUDO_ACCESS_KEY: ${YOUDO_ACCESS_KEY:-}

@@ -59,13 +59,13 @@ manually loaded image, set `YOUDO_IMAGE` to the loaded tag and
 
 ## Add the site to Caddy
 
-The supplied Caddy stanza assumes `youdo.onebighead.com`. The Azure DNS record for `youdo` in `onebighead.com` is a CNAME to `shell.betaporter.dev`. The shared Caddyfile tracks the [YouDo stanza](Caddyfile). Use HTTPS for the browser and API. The public health routes return status codes only.
+The supplied Caddy stanza assumes `getyoudo.com`. The Azure DNS apex A record is an alias to the VM’s `shell-ip` public IP resource. The shared Caddyfile tracks the [YouDo stanza](Caddyfile). Use HTTPS for the browser and API. The public health routes return status codes only.
 
 ```sh
 sudo docker exec shared-caddy-1 caddy validate --config /etc/caddy/Caddyfile
 sudo docker exec shared-caddy-1 caddy reload --config /etc/caddy/Caddyfile
-curl -fsS https://youdo.onebighead.com/ready
-curl -sS -o /dev/null -w '%{http_code}\n' https://youdo.onebighead.com/api/workspace
+curl -fsS https://getyoudo.com/ready
+curl -sS -o /dev/null -w '%{http_code}\n' https://getyoudo.com/api/workspace
 ```
 
 The workspace API returns 401 to anonymous requests without a browser authentication prompt. Use **Sign In** in the list toolbar. On the first visit, the sign-in dialog also offers browser-only use.

@@ -1,3 +1,3 @@
-youdo.onebighead.com {
+getyoudo.com {
 	reverse_proxy youdo:8080
 }

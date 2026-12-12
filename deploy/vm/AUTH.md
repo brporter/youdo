@@ -14,7 +14,7 @@ the same email address.
 2. For public sign-in with personal Microsoft accounts and work or school
    accounts, select **Accounts in any organizational directory and personal
    Microsoft accounts**. Use **Web** as the platform and enter the exact
-   redirect URI `https://youdo.onebighead.com/auth/microsoft/callback`.
+   redirect URI `https://getyoudo.com/auth/microsoft/callback`.
 3. Copy the **Application (client) ID** from the registration overview. Under
    **Certificates & secrets**, create a client secret. Copy the secret
    **Value** when it is displayed and record its expiration.
@@ -25,7 +25,7 @@ the same email address.
    updated production Compose file before recreating the application container.
 
    ```dotenv
-   YOUDO_BASE_URL=https://youdo.onebighead.com
+   YOUDO_BASE_URL=https://getyoudo.com
    YOUDO_MICROSOFT_TENANT=common
    YOUDO_MICROSOFT_CLIENT_ID=<application-client-id>
    YOUDO_MICROSOFT_CLIENT_SECRET=<client-secret-value>
@@ -49,7 +49,7 @@ sign-in.
 Before replacing the access-key release, export a JSON backup if a device has
 unsynced edits. The database migration retains the original workspace. Sign in
 to the account that should own it, then open
-`https://youdo.onebighead.com/#move-data` directly. Enter the existing
+`https://getyoudo.com/#move-data` directly. Enter the existing
 `YOUDO_ACCESS_KEY` in **Data settings**. This can succeed once, into an account
 that has never saved to the server. Use a fresh browser profile without guest
 lists for this migration to avoid importing guest items first.
@@ -64,8 +64,8 @@ after launch to keep its subject identifiers stable.
 
 | Provider | Web callback | VM settings |
 | --- | --- | --- |
-| Google | `https://youdo.onebighead.com/auth/google/callback` | `YOUDO_GOOGLE_CLIENT_ID` and `YOUDO_GOOGLE_CLIENT_SECRET` from a Google Web OAuth client |
-| Apple | `https://youdo.onebighead.com/auth/apple/callback` | `YOUDO_APPLE_CLIENT_ID` is the Services ID associated with a Sign in with Apple App ID. `YOUDO_APPLE_CLIENT_SECRET` is the client-secret JWT signed with the team's Sign in with Apple key. |
+| Google | `https://getyoudo.com/auth/google/callback` | `YOUDO_GOOGLE_CLIENT_ID` and `YOUDO_GOOGLE_CLIENT_SECRET` from a Google Web OAuth client |
+| Apple | `https://getyoudo.com/auth/apple/callback` | `YOUDO_APPLE_CLIENT_ID` is the Services ID associated with a Sign in with Apple App ID. `YOUDO_APPLE_CLIENT_SECRET` is the client-secret JWT signed with the team's Sign in with Apple key. |
 
 For Apple, register the site domain and return URL in the Services ID settings
 and rotate the client-secret JWT before its expiration. The server accepts the

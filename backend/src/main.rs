@@ -204,7 +204,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("YOUDO_ACCESS_KEY must be a 64-character hexadecimal key".into());
     }
     let origin =
-        env::var("YOUDO_BASE_URL").unwrap_or_else(|_| "https://youdo.onebighead.com".into());
+        env::var("YOUDO_BASE_URL").unwrap_or_else(|_| "https://getyoudo.com".into());
     let addr: SocketAddr = env::var("YOUDO_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
         .parse()?;
