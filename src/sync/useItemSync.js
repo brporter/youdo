@@ -1,0 +1,46 @@
+import { useEffect, useRef, useState } from 'react';
+import { createRunner } from './runner.js';
+
+export function useItemSync(account, shareId, legacy, onExpired, onRevoked) {
+  const ref = useRef(null);
+  const [state, setState] = useState(null);
+  useEffect(() => {
+    if (!account) return;
+    const controller = new AbortController();
+    const wake = () => { void ref.current?.wake(); };
+    let settled = false;
+    createRunner({
+      account, shareId, legacy, signal: controller.signal, onChange: setState, onExpired, onRevoked,
+    }).then(runner => {
+      if (!controller.signal.aborted) {
+        ref.current = runner;
+        settled = true;
+        wake();
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setState({
+        status: { kind: 'error', message: 'Couldn’t open your saved workspace. Export a copy before clearing browser data.' },
+      });
+    });
+    const timer = setInterval(wake, 10_000);
+    window.addEventListener('online', wake);
+    window.addEventListener('focus', wake);
+    const olderTab = event => {
+      if (event.key === legacy?.key && settled) {
+        setState(previous => ({ ...previous, status: {
+          kind: 'error', message: 'An older tab saved edits. Export a copy from that tab, then reload it.',
+        } }));
+      }
+    };
+    window.addEventListener('storage', olderTab);
+    return () => {
+      ref.current = null;
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener('online', wake);
+      window.removeEventListener('focus', wake);
+      window.removeEventListener('storage', olderTab);
+    };
+  }, [account, shareId, legacy, onExpired, onRevoked]);
+  return [state, ref];
+}

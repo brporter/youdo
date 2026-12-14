@@ -1,0 +1,182 @@
+import CryptoKit
+import Foundation
+
+actor SyncCoordinator {
+    let transport: SyncTransport
+    let store: AccountSyncStore
+    private var legacy: AccountCache?
+    private var running = false
+
+    init(transport: SyncTransport, store: AccountSyncStore, legacy: AccountCache?) {
+        self.transport = transport
+        self.store = store
+        self.legacy = legacy
+    }
+
+    func syncProjection() async throws -> (SyncReplica, Workspace?) {
+        let current = try await sync()
+        return (current, current.baseline == nil ? nil : try current.workspace())
+    }
+
+    func sync() async throws -> SyncReplica {
+        guard !running else { return try store.load() }
+        running = true
+        defer { running = false }
+        try await pull()
+        for _ in 0..<16 {
+            try Task.checkCancellation()
+            let replica = try store.load()
+            var blocked = Set<String>()
+            let ready = replica.actions.first { action in
+                let keys = Set(action.changes.map(\.key))
+                let available = action.problem == nil && action.receipt == nil && blocked.isDisjoint(with: keys)
+                    && action.retryDate.map { $0 <= Date() } != false
+                if !available { blocked.formUnion(keys) }
+                return available
+            }
+            guard var action = ready else { return replica }
+            guard let baseline = replica.baseline else { throw WorkspaceError.changed }
+            if action.frozen == nil {
+                action.frozen = try SyncActions.freeze(&action, replica: replica)
+                action.generation = baseline.generation
+                if action.frozen == nil {
+                    if action.problem == nil { try store.remove(action.sequence) }
+                    else { try store.update(action) }
+                    continue
+                }
+                try store.update(action)
+            }
+            do {
+                let receipt = try await send(&action)
+                try Task.checkCancellation()
+                guard receipt.mutationId == action.id else { throw AccountError.invalidResponse }
+                action.receipt = receipt
+                try store.update(action)
+                try await pull()
+            } catch let error as SyncHTTPError where error.status == 412 && ["patch", "completeRecurring", "reopenRecurring"].contains(action.operation) && action.retries < 2 {
+                try await pull()
+                try Task.checkCancellation()
+                let latest = try store.load()
+                if latest.actions.first(where: { $0.sequence == action.sequence })?.problem == nil {
+                    action.id = UUID()
+                    action.frozen = nil
+                    action.retries += 1
+                    try store.update(action)
+                }
+            } catch let error as SyncHTTPError where error.code == "generation_changed" {
+                try await pull(snapshot: true)
+            } catch let error as SyncHTTPError where [400, 404, 409, 410, 412, 413, 422, 428].contains(error.status)
+                && error.code != "page_expired" {
+                try await pull()
+                try Task.checkCancellation()
+                action.problem = error.code ?? "edit_rejected"
+                try store.update(action)
+            } catch {
+                try Task.checkCancellation()
+                if (error as? SyncHTTPError)?.status == 401 { throw error }
+                action.retries += 1
+                let delay = min(60, pow(2, Double(min(action.retries - 1, 6)))) * Double.random(in: 0.8...1.2)
+                action.retryDate = Date().addingTimeInterval(max(delay, (error as? SyncHTTPError)?.retryAfter ?? 0))
+                try store.update(action)
+                throw error
+            }
+        }
+        return try store.load()
+    }
+
+    private func pull(snapshot forced: Bool = false) async throws {
+        let replica = try store.load()
+        let baseline = replica.baseline
+        let snapshot = forced || baseline == nil
+        var previous: SyncPage?
+        do {
+            while true {
+                let data: Data
+                if let token = previous?.nextPage { data = try await transport.request(["pages", token]) }
+                else if let baseline, !snapshot {
+                    data = try await transport.request(["changes"], query: [URLQueryItem(name: "cursor", value: baseline.cursor)])
+                } else { data = try await transport.request(["snapshot"]) }
+                try Task.checkCancellation()
+                let page = try JSONDecoder().decode(SyncPage.self, from: data)
+                try page.checked(after: previous, share: transport.share, snapshot: snapshot)
+                if !snapshot && page.generation != baseline?.generation {
+                    try await pull(snapshot: true)
+                    return
+                }
+                if previous == nil {
+                    if page.cursor == baseline?.cursor, page.nextPage == nil, page.changes.isEmpty, page.metadata.isEmpty,
+                       replica.actions.allSatisfy({ $0.receipt == nil }) { return }
+                    try store.startTraversal()
+                }
+                try store.stage(page.pageIndex, data: data)
+                previous = page
+                if page.cursor != nil {
+                    let legacy = baseline == nil ? self.legacy : nil
+                    try store.install(page) { replica in
+                        if let legacy { return try SyncActions.migrate(legacy, replica: replica) }
+                        return []
+                    }
+                    self.legacy = nil
+                    return
+                }
+            }
+        } catch let error as SyncHTTPError where !snapshot && ["cursor_expired", "generation_changed"].contains(error.code) {
+            try await pull(snapshot: true)
+        }
+    }
+
+    private func send(_ action: inout SyncAction) async throws -> SyncReceipt {
+        guard let request = action.frozen, let generation = action.generation else { throw WorkspaceError.changed }
+        let data: Data
+        if var upload = request.upload, let source = request.body {
+            struct UploadResponse: Decodable { let uploadId: UUID }
+            struct Part: Encodable { let index: Int; let bytes: Int; let sha256: String }
+            struct Manifest: Encodable {
+                let operation: String
+                let transferId: UUID
+                let expectedHead: SyncVersion
+                let bytes: Int
+                let parts: [Part]
+                let counts: [String: Int]
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            if let id = upload.uploadId {
+                let response = try await transport.request(["uploads", id.uuidString.lowercased(), "commit"],
+                    method: "POST", body: Data("{}".utf8), key: action.id, generation: generation)
+                return try JSONDecoder().decode(SyncReceipt.self, from: response)
+            }
+            let partSize = 1_048_576
+            let chunks = upload.parts.indices.map { index in
+                source.subdata(in: index * partSize..<min((index + 1) * partSize, source.count))
+            }
+            let parts = chunks.enumerated().map { index, chunk in
+                Part(index: index, bytes: chunk.count,
+                     sha256: SHA256.hash(data: chunk).map { String(format: "%02x", $0) }.joined())
+            }
+            var counts = ["groups": 0, "lists": 0, "tasks": 0]
+            for changed in action.changes { counts[changed.kind.collection, default: 0] += 1 }
+            let manifest = Manifest(operation: upload.operation, transferId: action.id, expectedHead: upload.expectedHead,
+                                    bytes: source.count, parts: parts, counts: counts)
+            let started = try await transport.request(["uploads"], method: "POST", body: encoder.encode(manifest),
+                                                      key: upload.start, generation: generation)
+            let id = try JSONDecoder().decode(UploadResponse.self, from: started).uploadId
+            let name = id.uuidString.lowercased()
+            for (index, bytes) in chunks.enumerated() {
+                try Task.checkCancellation()
+                _ = try await transport.request(["uploads", name, "parts", String(index)], method: "PUT", body: bytes,
+                                                type: "application/octet-stream", key: upload.parts[index], generation: generation)
+            }
+            try Task.checkCancellation()
+            upload.uploadId = id
+            action.frozen?.upload = upload
+            try store.update(action)
+            data = try await transport.request(["uploads", name, "commit"], method: "POST", body: Data("{}".utf8),
+                                               key: action.id, generation: generation)
+        } else {
+            data = try await transport.request(request.segments, method: request.method, body: request.body,
+                                               key: action.id, generation: generation, version: request.version, create: request.create)
+        }
+        return try JSONDecoder().decode(SyncReceipt.self, from: data)
+    }
+}

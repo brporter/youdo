@@ -66,7 +66,7 @@ struct Step<'a> {
     _done: bool,
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 80
         && id
@@ -100,6 +100,58 @@ fn unique<'a>(ids: impl Iterator<Item = &'a str>) -> Option<HashSet<&'a str>> {
     Some(collected)
 }
 
+fn valid_named(record: &Named<'_>) -> bool {
+    valid_id(record.id) && text_present(&record.name)
+}
+
+fn valid_list(list: &List<'_>) -> bool {
+    let reserved = [
+        "today",
+        "inbox",
+        "upcoming",
+        "priority",
+        "completed",
+        "search",
+    ];
+    valid_named(&list.named)
+        && !reserved.contains(&list.named.id)
+        && (list.group_id.is_empty() || valid_id(list.group_id))
+        && matches!(list.sort, "manual" | "date" | "priority" | "title")
+}
+
+fn valid_task(task: &Task<'_>) -> bool {
+    valid_id(task.id)
+        && text_present(&task.title)
+        && valid_id(task.list_id)
+        && valid_date(task.due)
+        && valid_date(task.selected_date)
+        && matches!(
+            task.repeat,
+            "" | "daily" | "weekdays" | "weekly" | "monthly"
+        )
+        && (task.repeat.is_empty() || !task.due.is_empty())
+        && valid_timestamp(task.reminder)
+        && valid_timestamp(task.completed_at)
+        && task.anchor_day.is_none_or(|day| (1..=31).contains(&day))
+        && task
+            .successor_id
+            .is_none_or(|id| valid_id(id) && id != task.id)
+        && unique(task.steps.iter().map(|step| step.id)).is_some()
+        && task.steps.iter().all(|step| text_present(&step.title))
+}
+
+pub(crate) fn validate_group(value: &Value) -> bool {
+    Named::deserialize(value).is_ok_and(|group| valid_named(&group))
+}
+
+pub(crate) fn validate_list(value: &Value) -> bool {
+    List::deserialize(value).is_ok_and(|list| valid_list(&list))
+}
+
+pub(crate) fn validate_task(value: &Value) -> bool {
+    Task::deserialize(value).is_ok_and(|task| valid_task(&task))
+}
+
 // Store the original JSON after validation so older clients retain fields added by newer ones.
 pub fn validate(value: &Value) -> bool {
     let Ok(document) = Document::deserialize(value) else {
@@ -111,43 +163,13 @@ pub fn validate(value: &Value) -> bool {
     let Some(lists) = unique(document.lists.iter().map(|list| list.named.id)) else {
         return false;
     };
-    let reserved = [
-        "today",
-        "inbox",
-        "upcoming",
-        "priority",
-        "completed",
-        "search",
-    ];
-    document
-        .groups
-        .iter()
-        .all(|group| text_present(&group.name))
+    document.groups.iter().all(valid_named)
         && document.lists.iter().all(|list| {
-            text_present(&list.named.name)
-                && !reserved.contains(&list.named.id)
-                && (list.group_id.is_empty() || groups.contains(list.group_id))
-                && matches!(list.sort, "manual" | "date" | "priority" | "title")
+            valid_list(list) && (list.group_id.is_empty() || groups.contains(list.group_id))
         })
         && unique(document.tasks.iter().map(|task| task.id)).is_some()
         && document.tasks.iter().all(|task| {
-            text_present(&task.title)
-                && (task.list_id == "inbox" || lists.contains(task.list_id))
-                && valid_date(task.due)
-                && valid_date(task.selected_date)
-                && matches!(
-                    task.repeat,
-                    "" | "daily" | "weekdays" | "weekly" | "monthly"
-                )
-                && (task.repeat.is_empty() || !task.due.is_empty())
-                && valid_timestamp(task.reminder)
-                && valid_timestamp(task.completed_at)
-                && task.anchor_day.is_none_or(|day| (1..=31).contains(&day))
-                && task
-                    .successor_id
-                    .is_none_or(|id| valid_id(id) && id != task.id)
-                && unique(task.steps.iter().map(|step| step.id)).is_some()
-                && task.steps.iter().all(|step| text_present(&step.title))
+            valid_task(task) && (task.list_id == "inbox" || lists.contains(task.list_id))
         })
 }
 

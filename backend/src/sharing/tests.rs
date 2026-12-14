@@ -51,7 +51,7 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
     let server = tokio::spawn(async move { axum::serve(listener, mail).await.unwrap() });
     let s = Sharing {
         pool: pool.clone(),
-        origin: "https://youdo.example".into(),
+        public_base: "https://youdo.example/brporter".into(),
         mailer: Some({
             let mut mailer = Mailer::configured(
                 "smtp2go",
@@ -195,7 +195,13 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
         .0;
     assert_eq!(updated["tasks"][1]["id"], "added");
     assert_eq!(put(0, vec![]).await.unwrap_err(), StatusCode::CONFLICT);
-    let saved = crate::load(&pool, owner.id).await.unwrap().workspace;
+    let saved = sqlx::query_scalar::<_, Value>(
+        "SELECT document FROM account_workspaces WHERE account_id=$1",
+    )
+    .bind(owner.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(saved["tasks"][0], series);
     assert_eq!(saved["tasks"][1], private);
     assert!(put(1, vec![]).await.is_ok());
@@ -218,5 +224,25 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(count, 0);
+    sqlx::query("UPDATE account_workspaces SET document=$2 WHERE account_id=$1")
+        .bind(owner.id)
+        .bind(&doc)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO account_workspaces(account_id) VALUES($1),($2)")
+        .bind(member.id)
+        .bind(outsider.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for command in ["maintenance", "convert", "rows"] {
+        crate::sync::operate(&pool, command).await.unwrap();
+    }
+    assert_eq!(
+        send(&s, &owner, "row@example.com").await,
+        Ok(StatusCode::CREATED)
+    );
+    assert_eq!(list(&owner).await[0]["name"], "Work");
     server.abort();
 }

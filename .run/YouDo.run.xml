@@ -1,0 +1,12 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="YouDo" type="CompoundRunConfigurationType">
+    <toRun name="YouDo backend" type="CargoCommandRunConfiguration" />
+    <toRun name="YouDo frontend" type="js.build_tools.npm" />
+    <method v="2" />
+  </configuration>
+  <configuration default="false" name="YouDo" type="CompoundRunConfigurationType">
+    <toRun name="YouDo backend" type="CargoCommandRunConfiguration" />
+    <toRun name="YouDo frontend" type="js.build_tools.npm" />
+    <method v="2" />
+  </configuration>
+</component>

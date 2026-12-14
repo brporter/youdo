@@ -1,7 +1,8 @@
+import { appStorageKey } from './app-path.js';
 import { INBOX, validateWorkspace } from './validation.js';
 export { INBOX, isWorkspace } from './validation.js';
 
-const legacyKey = 'youdo.workspace.v1';
+const legacyKey = appStorageKey('youdo.workspace.v1');
 export const views = [
   { id: 'today', label: 'Today', icon: 'sun' },
   { id: 'inbox', label: 'Inbox', icon: 'inbox' },
@@ -15,7 +16,7 @@ export function emptyWorkspace() {
 }
 
 export function workspaceStorage(accountId) {
-  const key = accountId ? 'youdo.workspace.account.' + accountId : 'youdo.workspace.guest.v1';
+  const key = appStorageKey(accountId ? 'youdo.workspace.account.' + accountId : 'youdo.workspace.guest.v1');
 
   function read() {
     let raw = localStorage.getItem(key);

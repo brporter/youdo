@@ -1,3 +1,6 @@
+mod deletion;
+pub(crate) mod native;
+
 use std::sync::Arc;
 
 use axum::{
@@ -23,6 +26,7 @@ const ATTEMPT: &str = "__Host-youdo-login";
 pub struct Auth {
     pub pool: PgPool,
     pub origin: String,
+    pub base_path: String,
     pub development_login: bool,
     pub legacy_key: Option<[u8; 32]>,
     pub providers: Arc<Vec<Provider>>,
@@ -42,6 +46,8 @@ fn as_string<S: serde::Serializer>(id: &i64, serializer: S) -> Result<S::Ok, S::
 #[derive(Serialize)]
 struct SessionResponse {
     sharing: bool,
+    #[serde(rename = "itemSync")]
+    item_sync: bool,
     account: Option<Account>,
     providers: Vec<&'static str>,
     #[serde(rename = "developmentLogin")]
@@ -75,6 +81,14 @@ fn remove(name: &'static str) -> Cookie<'static> {
 }
 
 impl Auth {
+    pub(super) fn public_base(&self) -> String {
+        format!("{}{}", self.origin, self.base_path)
+    }
+
+    fn browser_return(&self, outcome: &str) -> String {
+        format!("{}/?auth={outcome}", self.base_path)
+    }
+
     fn provider(&self, name: &str) -> ResultStatus<&Provider> {
         self.providers
             .iter()
@@ -101,6 +115,35 @@ impl Auth {
         .map_err(unavailable)
     }
 
+    async fn ensure_account(
+        connection: &mut sqlx::PgConnection,
+        provider: &str,
+        issuer: &str,
+        subject: &str,
+    ) -> ResultStatus<i64> {
+        let rows = crate::sync::legacy_mode(connection, true).await?;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts(provider, issuer, subject) VALUES ($1, $2, $3)
+             ON CONFLICT (provider, issuer, subject) DO UPDATE SET subject = EXCLUDED.subject
+             RETURNING id",
+        )
+        .bind(provider)
+        .bind(issuer)
+        .bind(subject)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(unavailable)?;
+        sqlx::query(
+            "INSERT INTO account_workspaces (account_id, storage_version) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(if rows { 2_i16 } else { 1_i16 })
+        .execute(connection)
+        .await
+        .map_err(unavailable)?;
+        Ok(id)
+    }
+
     async fn session(
         &self,
         provider: &str,
@@ -110,24 +153,7 @@ impl Auth {
     ) -> ResultStatus<String> {
         let token = new_session()?;
         let mut transaction = self.pool.begin().await.map_err(unavailable)?;
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO accounts(provider, issuer, subject) VALUES ($1, $2, $3)
-             ON CONFLICT (provider, issuer, subject) DO UPDATE SET subject = EXCLUDED.subject
-             RETURNING id",
-        )
-        .bind(provider)
-        .bind(issuer)
-        .bind(subject)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(unavailable)?;
-        sqlx::query(
-            "INSERT INTO account_workspaces (account_id) VALUES ($1) ON CONFLICT DO NOTHING",
-        )
-        .bind(id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(unavailable)?;
+        let id = Self::ensure_account(&mut transaction, provider, issuer, subject).await?;
         sqlx::query("DELETE FROM sessions WHERE expires_at <= now() OR token_hash = $1")
             .bind(previous.map(digest).as_ref().map(<[u8; 32]>::as_slice))
             .execute(&mut *transaction)
@@ -188,6 +214,7 @@ async fn session_info(
 ) -> ResultStatus<Json<SessionResponse>> {
     Ok(Json(SessionResponse {
         sharing: true,
+        item_sync: std::env::var("YOUDO_SYNC_V2_WEB").as_deref() == Ok("1"),
         account: auth.account(&jar).await?,
         development_login: cfg!(debug_assertions) && auth.development_login,
         providers: auth
@@ -218,15 +245,42 @@ async fn logout(
 }
 
 async fn start(
+    auth: State<Auth>,
+    path: Path<String>,
+    jar: CookieJar,
+) -> ResultStatus<impl IntoResponse> {
+    start_login(auth, path, jar, LoginPurpose::Browser).await
+}
+
+enum LoginPurpose {
+    Browser,
+    Native(native::Initiate),
+    Delete(String),
+}
+
+async fn start_login(
     State(auth): State<Auth>,
     Path(name): Path<String>,
     jar: CookieJar,
+    purpose: LoginPurpose,
 ) -> ResultStatus<impl IntoResponse> {
+    let (challenge, app_state, deletion_id) = match &purpose {
+        LoginPurpose::Native(parameters) => (
+            Some(parameters.challenge.as_str()),
+            Some(parameters.state.as_str()),
+            None,
+        ),
+        LoginPurpose::Delete(id) => (None, None, Some(id.as_str())),
+        LoginPurpose::Browser => (None, None, None),
+    };
     let provider = auth.provider(&name)?;
-    let attempt = provider.authorize().await.map_err(|error| {
-        eprintln!("{} authorization unavailable: {error}", provider.name);
-        StatusCode::SERVICE_UNAVAILABLE
-    })?;
+    let attempt = provider
+        .authorize(deletion_id.is_some())
+        .await
+        .map_err(|error| {
+            eprintln!("{} authorization unavailable: {error}", provider.name);
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
     let mut transaction = auth.pool.begin().await.map_err(unavailable)?;
     // Serialize the cap check and insertion across application instances.
     sqlx::query("SELECT pg_advisory_xact_lock(4655151207290294)")
@@ -245,13 +299,16 @@ async fn start(
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     sqlx::query(
-        "INSERT INTO login_attempts (state_hash, provider, nonce, verifier, expires_at)
-         VALUES ($1, $2, $3, $4, now() + interval '10 minutes')",
+        "INSERT INTO login_attempts (state_hash, provider, nonce, verifier, expires_at, native_challenge, native_state, deletion_id)
+         VALUES ($1, $2, $3, $4, now() + interval '10 minutes', $5, $6, $7)",
     )
     .bind(digest(&attempt.state).as_slice())
     .bind(provider.name)
     .bind(attempt.nonce)
     .bind(attempt.verifier)
+    .bind(challenge)
+    .bind(app_state)
+    .bind(deletion_id)
     .execute(&mut *transaction)
     .await
     .map_err(unavailable)?;
@@ -269,45 +326,95 @@ async fn start(
 
 #[derive(Deserialize)]
 struct Callback {
+    error: Option<String>,
     state: Option<String>,
     code: Option<String>,
 }
 
-async fn callback(
-    auth: &Auth,
+enum LoginDestination {
+    Browser(String),
+    Native(String),
+    Deleted,
+}
+
+#[derive(sqlx::FromRow)]
+struct LoginAttempt {
+    nonce: String,
+    verifier: Option<String>,
+    native_challenge: Option<String>,
+    native_state: Option<String>,
+    deletion_id: Option<String>,
+}
+async fn consume_attempt<'a>(
+    auth: &'a Auth,
     name: &str,
     jar: &CookieJar,
-    data: Callback,
-) -> ResultStatus<String> {
+    data: &Callback,
+) -> ResultStatus<(&'a Provider, LoginAttempt)> {
     let provider = auth.provider(name)?;
     let state = data
         .state
+        .as_deref()
         .filter(|value| value.len() <= 128)
         .ok_or(StatusCode::BAD_REQUEST)?;
-    if jar.get(ATTEMPT).map(Cookie::value) != Some(&state) {
+    if jar.get(ATTEMPT).map(Cookie::value) != Some(state) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let attempt: Option<(String, Option<String>)> = sqlx::query_as(
+    let attempt: Option<LoginAttempt> = sqlx::query_as(
         "DELETE FROM login_attempts WHERE state_hash = $1 AND provider = $2 AND expires_at > now()
-         RETURNING nonce, verifier",
+         RETURNING nonce, verifier, native_challenge, native_state, deletion_id",
     )
     .bind(digest(state).as_slice())
     .bind(provider.name)
     .fetch_optional(&auth.pool)
     .await
     .map_err(unavailable)?;
-    let (nonce, verifier) = attempt.ok_or(StatusCode::BAD_REQUEST)?;
+    let attempt = attempt.ok_or(StatusCode::BAD_REQUEST)?;
+    Ok((provider, attempt))
+}
+
+async fn callback(
+    auth: &Auth,
+    provider: &Provider,
+    attempt: LoginAttempt,
+    jar: &CookieJar,
+    data: Callback,
+) -> ResultStatus<LoginDestination> {
+    if data.error.is_some() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let code = data
         .code
         .filter(|value| !value.is_empty() && value.len() <= 4096)
         .ok_or(StatusCode::BAD_REQUEST)?;
     let identity = provider
-        .verify(code, nonce, verifier)
+        .verify(
+            code,
+            attempt.nonce,
+            attempt.verifier,
+            attempt.deletion_id.is_some(),
+        )
         .await
         .map_err(|error| {
             eprintln!("{} sign-in failed: {error}", provider.name);
             StatusCode::UNAUTHORIZED
         })?;
+    if let Some(id) = attempt.deletion_id {
+        deletion::apply(auth, &id, provider, identity).await?;
+        return Ok(LoginDestination::Deleted);
+    }
+    if let (Some(challenge), Some(state)) = (attempt.native_challenge, attempt.native_state) {
+        let callback = native::handoff(
+            auth,
+            provider.name,
+            &identity.issuer,
+            &identity.subject,
+            challenge,
+            state,
+        )
+        .await?;
+        return Ok(LoginDestination::Native(callback));
+    }
     auth.session(
         provider.name,
         &identity.issuer,
@@ -315,25 +422,49 @@ async fn callback(
         jar.get(SESSION).map(Cookie::value),
     )
     .await
+    .map(LoginDestination::Browser)
 }
 
 async fn finish(auth: Auth, name: String, jar: CookieJar, data: Callback) -> Response {
     let matches_attempt = jar
         .get(ATTEMPT)
         .is_some_and(|cookie| Some(cookie.value()) == data.state.as_deref());
-    let result = callback(&auth, &name, &jar, data).await;
+    let attempt = consume_attempt(&auth, &name, &jar, &data).await;
     let jar = if matches_attempt {
         jar.remove(remove(ATTEMPT))
     } else {
         jar
     };
-    match result {
-        Ok(token) => (
-            jar.add(cookie(SESSION, token, SameSite::Lax, 604800)),
-            Redirect::to("/?auth=complete"),
+    let Ok((provider, attempt)) = attempt else {
+        return (jar, Redirect::to(&auth.browser_return("failed"))).into_response();
+    };
+    // Only the consumed attempt can select the return path and app state.
+    let failure = if attempt.deletion_id.is_some() {
+        format!(
+            "{}/auth/delete/complete?error=auth_failed",
+            auth.public_base()
+        )
+    } else if let Some(state) = &attempt.native_state {
+        format!(
+            "{}/auth/native/complete?error=auth_failed&state={state}",
+            auth.public_base()
+        )
+    } else {
+        auth.browser_return("failed")
+    };
+    match callback(&auth, provider, attempt, &jar, data).await {
+        Ok(LoginDestination::Deleted) => (
+            jar.remove(remove(SESSION)),
+            Redirect::to(&format!("{}/auth/delete/complete", auth.public_base())),
         )
             .into_response(),
-        Err(_) => (jar, Redirect::to("/?auth=failed")).into_response(),
+        Ok(LoginDestination::Native(callback)) => (jar, Redirect::to(&callback)).into_response(),
+        Ok(LoginDestination::Browser(token)) => (
+            jar.add(cookie(SESSION, token, SameSite::Lax, 604800)),
+            Redirect::to(&auth.browser_return("complete")),
+        )
+            .into_response(),
+        Err(_) => (jar, Redirect::to(&failure)).into_response(),
     }
 }
 
@@ -381,7 +512,7 @@ async fn development_sign_in(
         .await?;
     Ok((
         jar.add(cookie(SESSION, token, SameSite::Lax, 604800)),
-        Redirect::to("/?auth=complete"),
+        Redirect::to(&auth.browser_return("complete")),
     ))
 }
 
@@ -389,9 +520,27 @@ pub fn routes(auth: Auth) -> Router {
     let router = Router::new();
     #[cfg(debug_assertions)]
     let router = router.route("/auth/development", post(development_sign_in));
+    let authenticated = Router::new()
+        .route("/api/v1/account-deletions", post(deletion::prepare))
+        .route_layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            native::authenticate,
+        ));
     router
+        .merge(authenticated)
+        .route("/api/v1/account-deletions/{id}", get(deletion::status))
+        .route("/auth/delete/{id}", get(deletion::begin))
+        .route(
+            "/auth/delete/complete",
+            get(|| async { "Return to YouDo to check your account deletion request." }),
+        )
         .route("/api/session", get(session_info))
         .route("/auth/logout", post(logout))
+        .route("/auth/native/{provider}", get(native::begin))
+        .route(
+            "/api/v1/native-session",
+            post(native::exchange).delete(native::revoke),
+        )
         .route("/auth/{provider}/start", get(start))
         .route(
             "/auth/{provider}/callback",

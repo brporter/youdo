@@ -1,3 +1,5 @@
+import { afterEdit } from './edit-result.js';
+import { appPath } from './app-path.js';
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
 import { dateInputValue, INBOX, listName, newId, taskSection, views } from './tasks';
@@ -165,8 +167,8 @@ export function ListDialog({ dialog, data, view, close, commit, navigate, setDia
           ...current, lists: current.lists.filter(item => item.id !== list.id),
           tasks: destination === '' ? current.tasks.filter(task => task.listId !== list.id)
             : current.tasks.map(task => task.listId === list.id ? { ...task, listId: destination } : task),
-        }), 'List deleted', { undoable: true });
-        if (saved) { close(); if (view === list.id) navigate(INBOX); }
+        }), 'List deleted', { undoable: true, intent: { type: 'removeList', kind: 'list', id: list.id, destination } });
+        afterEdit(saved, success => { if (success) { close(); if (view === list.id) navigate(INBOX); } });
       }}>
         {affected.length > 0 ? <label><span id="delete-destination-label">What should happen to the {affected.length === 1 ? 'task' : affected.length + ' tasks'}?</span>
           <select aria-labelledby="delete-destination-label" value={destination} onChange={event => setDestination(event.target.value)}>
@@ -185,10 +187,10 @@ export function ListDialog({ dialog, data, view, close, commit, navigate, setDia
   if (confirmUngroup && group) {
     return <ConfirmDialog title="Ungroup lists?" action="Ungroup lists" close={() => setConfirmUngroup(false)}
       error={error} confirm={() => {
-        if (commit(current => ({
+        afterEdit(commit(current => ({
           ...current, groups: current.groups.filter(item => item.id !== group.id),
           lists: current.lists.map(item => item.groupId === group.id ? { ...item, groupId: '' } : item),
-        }), 'Lists ungrouped', { undoable: true })) close();
+        }), 'Lists ungrouped', { undoable: true, intent: { type: 'removeGroup', kind: 'group', id: group.id } }), saved => { if (saved) close(); });
       }}>
       Remove the group <strong>{group.name}</strong>? Its lists and tasks will stay in your workspace.
     </ConfirmDialog>;
@@ -208,8 +210,8 @@ export function ListDialog({ dialog, data, view, close, commit, navigate, setDia
       const saved = commit(current => ({
         ...current, [collection]: existing ? current[collection].map(item => item.id === id ? { ...item, ...fields } : item)
           : [...current[collection], { id, ...fields, ...(isGroup ? {} : { sort: 'manual' }) }],
-      }), existing ? 'Changes saved' : (isGroup ? 'Group created' : 'List created'));
-      if (saved) { close(); if (!existing && !isGroup) navigate(id); }
+      }), existing ? 'Changes saved' : (isGroup ? 'Group created' : 'List created'), { intent: { type: 'edit', kind: label, id } });
+      afterEdit(saved, success => { if (success) { close(); if (!existing && !isGroup) navigate(id); } });
     }}>
       <label>{isGroup ? 'Group name' : 'List name'}<input required maxLength={80} value={name}
         onChange={event => setName(event.target.value)} data-initial-focus /></label>
@@ -239,16 +241,19 @@ export function TaskEditor({ task, data, today, save, plan, remove, removeStep, 
     reminder: task.reminder === null ? '' : dateInputValue(task.reminder),
     repeat: task.repeat, listId: task.listId,
   };
-  const { changes: draft, step = '', baseSteps } = editorDraft ?? {};
-  const setStep = step => updateDraft({ changes: draft, step, baseSteps });
+  const { changes: draft, step = '', baseSteps, original } = editorDraft ?? {};
+  const setStep = step => updateDraft({ changes: draft, step, baseSteps, original });
   const [stepToRemove, setStepToRemove] = useState(null);
   const values = { ...fields, ...draft };
   function edit(changes) {
-    updateDraft({ changes: { ...draft, ...changes }, step, baseSteps: baseSteps ?? (changes.steps ? task.steps : undefined) });
+    const snapshot = { ...original };
+    for (const key of Object.keys(changes)) if (!Object.hasOwn(snapshot, key)) snapshot[key] = task[key];
+    updateDraft({ changes: { ...draft, ...changes }, step, original: snapshot,
+      baseSteps: baseSteps ?? (changes.steps ? task.steps : undefined) });
   }
   function addStep() {
     if (!step.trim()) return;
-    updateDraft({ changes: { ...draft, steps: [...values.steps, { id: newId(), title: step.trim(), done: false }] }, step: '', baseSteps: baseSteps ?? task.steps });
+    updateDraft({ changes: { ...draft, steps: [...values.steps, { id: newId(), title: step.trim(), done: false }] }, step: '', original, baseSteps: baseSteps ?? task.steps });
   }
   const hasToday = task.selectedDate === today;
   const ordered = sort === 'manual' ? data.tasks.filter(item => taskSection(item) === taskSection(task)) : [];
@@ -283,7 +288,7 @@ export function TaskEditor({ task, data, today, save, plan, remove, removeStep, 
       changes.repeat = values.due ? values.repeat : '';
       if (values.due !== task.due || changes.repeat !== task.repeat) changes.anchorDay = null;
     }
-    if (save(task.id, changes, baseSteps ?? task.steps)) updateDraft(null);
+    afterEdit(save(task.id, changes, baseSteps ?? task.steps, original), saved => { if (saved) updateDraft(null); });
   }}>
     <label>Task name<input value={values.title} required onChange={event => edit({ title: event.target.value })} /></label>
     <fieldset className="steps">
@@ -327,9 +332,11 @@ export function TaskEditor({ task, data, today, save, plan, remove, removeStep, 
     {stepToRemove && <ConfirmDialog title="Remove step?" action="Remove step" error={error} close={() => setStepToRemove(null)}
       confirm={() => {
         const { item, original } = stepToRemove;
-        if (original && !removeStep(task.id, original)) return;
-        if (draft?.steps) edit({ steps: draft.steps.filter(entry => entry.id !== item.id) });
-        setStepToRemove(null);
+        afterEdit(original ? removeStep(task.id, original) : true, saved => {
+          if (!saved) return;
+          if (draft?.steps) edit({ steps: draft.steps.filter(entry => entry.id !== item.id) });
+          setStepToRemove(null);
+        });
       }}>
       Remove <strong>{stepToRemove.item.title.trim() || 'this step'}</strong> from <strong>{task.title}</strong>?
     </ConfirmDialog>}
@@ -414,11 +421,11 @@ export function SignInDialog({ close, continueAsGuest, providers, developmentLog
       {configured.map((provider, index) => {
         const Logo = providerLogos[provider];
         return <a className="button secondary provider-sign-in" key={provider}
-          href={'/auth/' + provider + '/start'} onClick={startSignIn} data-initial-focus={index === 0 ? '' : undefined}>
+          href={appPath('/auth/' + provider + '/start')} onClick={startSignIn} data-initial-focus={index === 0 ? '' : undefined}>
           <Logo />Sign in with {providerLabels[provider]}
         </a>;
       })}
-      {import.meta.env.DEV && developmentLogin && <form method="post" action="/auth/development" onSubmit={startSignIn}>
+      {import.meta.env.DEV && developmentLogin && <form method="post" action={appPath('/auth/development')} onSubmit={startSignIn}>
         <button className="button secondary" data-initial-focus={configured.length === 0 ? '' : undefined}>
           Sign in as developer
         </button>
@@ -451,7 +458,7 @@ export function DataDialog({ close, data, session, sync, error, importWorkspace,
     event.target.value = '';
     if (!file) return;
     try {
-      const result = importWorkspace(parseWorkspaceBackup(await file.text()));
+      const result = await importWorkspace(parseWorkspaceBackup(await file.text()));
       setNotice(result ? { text: result } : null);
     } catch (cause) {
       setNotice({ text: cause instanceof SyntaxError ? 'Choose a valid YouDo JSON backup.' : cause.message, error: true });
@@ -469,7 +476,12 @@ export function DataDialog({ close, data, session, sync, error, importWorkspace,
           event.preventDefault();
           setAccessKey('');
           try {
-            const response = await fetch('/api/workspace/claim', {
+            if (sync.claim) {
+              await sync.claim(accessKey.trim());
+              setNotice({ text: 'Workspace moved to your account.' });
+              return;
+            }
+            const response = await fetch(appPath('/api/workspace/claim'), {
               method: 'POST', headers: { 'Content-Type': 'application/json', 'X-YouDo-Account': session.account.id },
               body: JSON.stringify({ key: accessKey.trim() }),
             });
@@ -487,10 +499,18 @@ export function DataDialog({ close, data, session, sync, error, importWorkspace,
           <button className="button secondary" disabled={!/^[a-f0-9]{64}$/i.test(accessKey.trim())}>Move workspace to this account</button>
         </form>
       </details>}
-      {status.kind === 'conflict' && <div className="dialog-inline">
+      {status.kind === 'conflict' && (sync.conflict ? <div className="form-stack">
+        {sync.conflict.changes[0]?.desired?.title && <p>Your edit · {sync.conflict.changes[0].desired.title}</p>}
+        {sync.conflict.remote?.title && <p>Current task · {sync.conflict.remote.title}</p>}
+        <div className="dialog-inline">
+          <button type="button" className="button secondary" onClick={() => sync.resolve('server')}>Use current version</button>
+          {sync.conflict.operation.type === 'patch' && sync.conflict.remote && <button type="button" className="button secondary"
+            onClick={() => sync.resolve('device')}>Keep my edit</button>}
+        </div>
+      </div> : <div className="dialog-inline">
         <button type="button" className="button secondary" onClick={() => sync.resolve('server')}>Use server version</button>
         <button type="button" className="button secondary" onClick={() => sync.resolve('device')}>Keep this device</button>
-      </div>}
+      </div>)}
       {['offline', 'error'].includes(status.kind) && <button type="button" className="button secondary"
         onClick={() => sync.retry()}>Try saving again</button>}
       <button type="button" className="button secondary" onClick={download}>Export workspace</button>

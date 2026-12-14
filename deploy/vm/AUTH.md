@@ -74,6 +74,12 @@ confidential web client settings for each provider.
 
 [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect) · [Sign in with Apple for the web](https://developer.apple.com/help/account/capabilities/configure-sign-in-with-apple-for-the-web)
 
+## Native iOS sign-in
+
+Native sign-in uses the configured Apple and Microsoft providers and their existing web callback URLs. The server returns the app to `/auth/native/complete` for sign-in and `/auth/delete/complete` for account deletion.
+
+Set `YOUDO_IOS_APP_ID` to the signed app’s full application identifier, such as `ABCDE12345.com.getyoudo.ios`. The server uses it to serve the association at `https://getyoudo.com/.well-known/apple-app-site-association`. Include `webcredentials:getyoudo.com` in the signed app’s Associated Domains entitlement. [Apple’s HTTPS callback API](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession/callback/https%28host%3Apath%3A%29) · [Apple’s associated domains setup](https://developer.apple.com/documentation/xcode/supporting-associated-domains) · [HTTPS callback association requirements](https://support.auth0.com/center/s/article/auth0-https-scheme-does-not-work-for-ios-universal-link)
+
 ## Security review
 
 | Risk | Control |

@@ -1,0 +1,231 @@
+import AuthenticationServices
+import CryptoKit
+import Foundation
+import Security
+import UIKit
+
+struct NativeCredential: Codable, Sendable {
+    struct Account: Codable, Sendable { let id: String; let provider: String }
+    let token: String
+    let account: Account
+}
+
+struct WorkspaceSnapshot: Decodable {
+    let revision: Int64
+    let workspace: Workspace
+}
+
+struct AccountCache: Codable, Sendable {
+    var revision: Int64
+    var base: Workspace
+    var workspace: Workspace
+    var pendingWorkspace: Workspace?
+}
+
+enum AccountError: Error { case authenticationFailed, invalidResponse, status(Int) }
+
+@MainActor
+final class AccountService: NSObject, ASWebAuthenticationPresentationContextProviding {
+    let origin: URL
+    private var authorization: ASWebAuthenticationSession?
+
+    init(origin: URL) { self.origin = origin }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+    }
+
+    func signIn(provider: String) async throws -> NativeCredential {
+        guard let host = origin.host(), origin.scheme == "https" else { throw AccountError.invalidResponse }
+        let verifier = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64URL }
+        let state = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64URL }
+        let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64URL
+        var start = URLComponents(url: origin.appending(path: "auth/native").appending(path: provider),
+                                  resolvingAgainstBaseURL: false)
+        start?.queryItems = [URLQueryItem(name: "challenge", value: challenge), URLQueryItem(name: "state", value: state)]
+        guard let url = start?.url else { throw AccountError.invalidResponse }
+        let completionPath = origin.appending(path: "auth/native/complete").path()
+        let callback = try await authenticateInBrowser(url, host: host, path: completionPath)
+        let parameters = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        guard callback.scheme == "https", callback.host() == host, callback.port == origin.port,
+              callback.user == nil, callback.password == nil, callback.fragment == nil, callback.path() == completionPath,
+              parameters.filter({ $0.name == "state" }).map(\.value) == [state]
+        else { throw AccountError.invalidResponse }
+        if parameters.contains(where: { $0.name == "error" }) { throw AccountError.authenticationFailed }
+        guard parameters.filter({ $0.name == "code" }).count == 1,
+              let code = parameters.first(where: { $0.name == "code" })?.value
+        else { throw AccountError.invalidResponse }
+        let body = try JSONEncoder().encode(["code": code, "verifier": verifier])
+        let credential = try JSONDecoder().decode(NativeCredential.self, from: await request("api/v1/native-session", method: "POST", body: body))
+        guard credential.account.id.range(of: #"\A[1-9][0-9]*\z"#, options: .regularExpression) != nil
+        else { throw AccountError.invalidResponse }
+        return credential
+    }
+
+    private func authenticateInBrowser(_ url: URL, host: String, path: String) async throws -> URL {
+        defer { authorization = nil }
+        return try await withCheckedThrowingContinuation { (result: CheckedContinuation<URL, Error>) in
+            let session = ASWebAuthenticationSession(url: url, callback: .https(host: host, path: path)) {
+                callback, error in
+                if let callback { result.resume(returning: callback) }
+                else { result.resume(throwing: error ?? AccountError.invalidResponse) }
+            }
+            session.presentationContextProvider = self
+            session.prefersEphemeralWebBrowserSession = true
+            self.authorization = session
+            if !session.start() { result.resume(throwing: AccountError.invalidResponse) }
+        }
+    }
+
+    func prepareDeletion(_ credential: NativeCredential) async throws -> DeletionReceipt {
+        let data = try await request("api/v1/account-deletions", method: "POST", credential: credential)
+        let receipt = try JSONDecoder().decode(DeletionReceipt.self, from: data)
+        guard try Data(base64URL: receipt.id).count == 32, try Data(base64URL: receipt.claim).count == 32
+        else { throw AccountError.invalidResponse }
+        return receipt
+    }
+
+    func confirmDeletion(_ receipt: DeletionReceipt) async throws {
+        guard let host = origin.host() else { throw AccountError.invalidResponse }
+        let start = origin.appending(path: "auth/delete/" + receipt.id)
+        let completion = origin.appending(path: "auth/delete/complete")
+        let callback = try await authenticateInBrowser(start, host: host, path: completion.path())
+        if callback == completion.appending(queryItems: [URLQueryItem(name: "error", value: "auth_failed")]) {
+            throw AccountError.authenticationFailed
+        }
+        guard callback == completion else { throw AccountError.invalidResponse }
+    }
+
+    func deletionStatus(_ receipt: DeletionReceipt) async throws -> DeletionOutcome {
+        let data = try await request("api/v1/account-deletions/" + receipt.id, deletionClaim: receipt.claim)
+        return try JSONDecoder().decode(DeletionOutcome.self, from: data)
+    }
+
+    func snapshot(_ credential: NativeCredential) async throws -> WorkspaceSnapshot {
+        try decodeSnapshot(await request("api/workspace", credential: credential))
+    }
+
+    func save(_ workspace: Workspace, at revision: Int64, credential: NativeCredential) async throws -> WorkspaceSnapshot {
+        struct SaveRequest: Encodable {
+            let baseRevision: Int64
+            let workspace: Workspace
+        }
+        let body = try JSONEncoder().encode(SaveRequest(baseRevision: revision, workspace: workspace))
+        guard body.count <= 1_500_000 else { throw AccountError.status(413) }
+        let saved = try decodeSnapshot(await request("api/workspace", method: "PUT", credential: credential, body: body))
+        guard saved.revision == revision + 1, saved.workspace == workspace else { throw AccountError.invalidResponse }
+        return saved
+    }
+
+    private func decodeSnapshot(_ data: Data) throws -> WorkspaceSnapshot {
+        let snapshot = try JSONDecoder().decode(WorkspaceSnapshot.self, from: data)
+        guard (0...9_007_199_254_740_991).contains(snapshot.revision) else { throw AccountError.invalidResponse }
+        _ = try snapshot.workspace.validated()
+        return snapshot
+    }
+
+    func signOut(_ credential: NativeCredential) async throws {
+        _ = try await request("api/v1/native-session", method: "DELETE", credential: credential)
+    }
+
+    private func request(_ path: String, method: String = "GET", credential: NativeCredential? = nil,
+                         body: Data? = nil, deletionClaim: String? = nil) async throws -> Data {
+        let session = SyncTransport.session()
+        defer { session.finishTasksAndInvalidate() }
+        var request = URLRequest(url: origin.appending(path: path), timeoutInterval: 15)
+        request.httpMethod = method
+        request.httpBody = body
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        if let deletionClaim { request.setValue(deletionClaim, forHTTPHeaderField: "X-YouDo-Deletion-Claim") }
+        if let credential {
+            request.setValue("Bearer " + credential.token, forHTTPHeaderField: "Authorization")
+            request.setValue(credential.account.id, forHTTPHeaderField: "X-YouDo-Account")
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw AccountError.invalidResponse }
+        guard (200...299).contains(status) else { throw AccountError.status(status) }
+        return data
+    }
+}
+
+final class RejectRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? { nil }
+}
+
+enum CredentialStore {
+    static func load(origin: URL) throws -> NativeCredential? {
+        guard let data = try KeychainEntry(service: "com.getyoudo.account", account: origin.absoluteString).read() else { return nil }
+        return try JSONDecoder().decode(NativeCredential.self, from: data)
+    }
+
+    static func save(_ credential: NativeCredential, origin: URL) throws {
+        try KeychainEntry(service: "com.getyoudo.account", account: origin.absoluteString).save(JSONEncoder().encode(credential))
+    }
+
+    static func clear(origin: URL) throws {
+        try KeychainEntry(service: "com.getyoudo.account", account: origin.absoluteString).clear()
+    }
+}
+
+struct KeychainEntry {
+    var service: String
+    var account: String
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    func read() throws -> Data? {
+        let lookup = query.merging([kSecReturnData as String: true]) { _, new in new }
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else { throw WorkspaceError.storage }
+        return data
+    }
+
+    func save(_ data: Data) throws {
+        let attributes = [kSecValueData as String: data]
+        let update = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if update == errSecSuccess { return }
+        guard update == errSecItemNotFound else { throw WorkspaceError.storage }
+        let item = query.merging(attributes) { _, new in new }.merging([
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]) { _, new in new }
+        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw WorkspaceError.storage }
+    }
+
+    func clear() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw WorkspaceError.storage }
+    }
+}
+
+struct DeletionReceipt: Codable {
+    let id: String
+    let claim: String
+}
+
+struct DeletionOutcome: Decodable {
+    let completed: Bool
+    let appleRevoked: Bool?
+}
+
+extension Data {
+    var base64URL: String {
+        base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    init(base64URL: String) throws {
+        let value = base64URL.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let padding = String(repeating: "=", count: (4 - value.utf8.count % 4) % 4)
+        guard let bytes = Data(base64Encoded: value + padding), bytes.base64URL == base64URL
+        else { throw AccountError.invalidResponse }
+        self = bytes
+    }
+}

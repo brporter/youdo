@@ -1,0 +1,22 @@
+{
+  "name": "YouDo",
+  "dockerComposeFile": "compose.yaml",
+  "service": "workspace",
+  "workspaceFolder": "/workspaces/YouDo",
+  "remoteUser": "developer",
+  "shutdownAction": "stopCompose",
+  "forwardPorts": [5173],
+  "portsAttributes": {
+    "5173": {
+      "label": "YouDo",
+      "requireLocalPort": true,
+      "onAutoForward": "silent"
+    }
+  },
+  "postCreateCommand": "npm ci && cargo fetch --locked --manifest-path backend/Cargo.toml",
+  "customizations": {
+    "jetbrains": {
+      "backend": "RustRover"
+    }
+  }
+}

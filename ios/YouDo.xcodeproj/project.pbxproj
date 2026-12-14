@@ -1,0 +1,42 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 77;
+ objects = {
+  A10000000000000000000001 = {isa = PBXProject; buildConfigurationList = A1000000000000000000000A; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = A10000000000000000000002; productRefGroup = A10000000000000000000004; targets = (A10000000000000000000005, A10000000000000000000010, A10000000000000000000020); };
+  A10000000000000000000002 = {isa = PBXGroup; children = (A10000000000000000000003, A10000000000000000000011, A10000000000000000000021, A10000000000000000000004); sourceTree = "<group>"; };
+  A10000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = YouDo; sourceTree = "<group>"; };
+  A10000000000000000000004 = {isa = PBXGroup; children = (A10000000000000000000006, A10000000000000000000012, A10000000000000000000022); name = Products; sourceTree = "<group>"; };
+  A10000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = A1000000000000000000000B; buildPhases = (A10000000000000000000007); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (A10000000000000000000003); name = YouDo; productName = YouDo; productReference = A10000000000000000000006; productType = "com.apple.product-type.application"; };
+  A10000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YouDo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+  A10000000000000000000007 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+  A1000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000C, A1000000000000000000000D); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  A1000000000000000000000B = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000E, A1000000000000000000000F); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  A1000000000000000000000C = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SDKROOT = iphoneos; ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 18.0; SWIFT_VERSION = 6.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; }; };
+  A1000000000000000000000D = {isa = XCBuildConfiguration; name = Release; buildSettings = {SDKROOT = iphoneos; ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 18.0; SWIFT_VERSION = 6.0; }; };
+  A1000000000000000000000E = {isa = XCBuildConfiguration; name = Debug; buildSettings = {CODE_SIGN_ENTITLEMENTS = YouDo/Debug.entitlements; ENABLE_TESTABILITY = YES; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_UILaunchScreen_Generation = YES; PRODUCT_BUNDLE_IDENTIFIER = com.getyoudo.ios; PRODUCT_NAME = YouDo; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 0.1.0; TARGETED_DEVICE_FAMILY = "1,2"; }; };
+  A1000000000000000000000F = {isa = XCBuildConfiguration; name = Release; buildSettings = {CODE_SIGN_ENTITLEMENTS = YouDo/Release.entitlements; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_UILaunchScreen_Generation = YES; PRODUCT_BUNDLE_IDENTIFIER = com.getyoudo.ios; PRODUCT_NAME = YouDo; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 0.1.0; TARGETED_DEVICE_FAMILY = "1,2"; }; };
+  A10000000000000000000010 = {isa = PBXNativeTarget; buildConfigurationList = A10000000000000000000014; buildPhases = (A10000000000000000000013); buildRules = (); dependencies = (A10000000000000000000018); fileSystemSynchronizedGroups = (A10000000000000000000011); name = YouDoUITests; productName = YouDoUITests; productReference = A10000000000000000000012; productType = "com.apple.product-type.bundle.ui-testing"; };
+  A10000000000000000000011 = {isa = PBXFileSystemSynchronizedRootGroup; path = YouDoUITests; sourceTree = "<group>"; };
+  A10000000000000000000012 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = YouDoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+  A10000000000000000000013 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+  A10000000000000000000014 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000015, A10000000000000000000016); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  A10000000000000000000015 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.getyoudo.ios.uitests; PRODUCT_NAME = YouDoUITests; TEST_TARGET_NAME = YouDo; TARGETED_DEVICE_FAMILY = "1,2"; }; };
+  A10000000000000000000016 = {isa = XCBuildConfiguration; name = Release; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.getyoudo.ios.uitests; PRODUCT_NAME = YouDoUITests; TEST_TARGET_NAME = YouDo; TARGETED_DEVICE_FAMILY = "1,2"; }; };
+  A10000000000000000000017 = {isa = PBXContainerItemProxy; containerPortal = A10000000000000000000001; proxyType = 1; remoteGlobalIDString = A10000000000000000000005; remoteInfo = YouDo; };
+  A10000000000000000000018 = {isa = PBXTargetDependency; target = A10000000000000000000005; targetProxy = A10000000000000000000017; };
+
+  A10000000000000000000020 = {isa = PBXNativeTarget; buildConfigurationList = A10000000000000000000024; buildPhases = (A10000000000000000000023); buildRules = (); dependencies = (A10000000000000000000028); fileSystemSynchronizedGroups = (A10000000000000000000021); name = YouDoTests; productName = YouDoTests; productReference = A10000000000000000000022; productType = "com.apple.product-type.bundle.unit-test"; };
+  A10000000000000000000021 = {isa = PBXFileSystemSynchronizedRootGroup; path = YouDoTests; sourceTree = "<group>"; };
+  A10000000000000000000022 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = YouDoTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+  A10000000000000000000023 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+  A10000000000000000000024 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000025, A10000000000000000000026); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+  A10000000000000000000025 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.getyoudo.ios.tests; PRODUCT_NAME = YouDoTests; TARGETED_DEVICE_FAMILY = "1,2"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/YouDo.app/YouDo"; }; };
+  A10000000000000000000026 = {isa = XCBuildConfiguration; name = Release; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.getyoudo.ios.tests; PRODUCT_NAME = YouDoTests; TARGETED_DEVICE_FAMILY = "1,2"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/YouDo.app/YouDo"; }; };
+  A10000000000000000000027 = {isa = PBXContainerItemProxy; containerPortal = A10000000000000000000001; proxyType = 1; remoteGlobalIDString = A10000000000000000000005; remoteInfo = YouDo; };
+  A10000000000000000000028 = {isa = PBXTargetDependency; target = A10000000000000000000005; targetProxy = A10000000000000000000027; };
+
+ };
+ rootObject = A10000000000000000000001;
+}

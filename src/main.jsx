@@ -1,3 +1,5 @@
+import { afterEdit } from './edit-result.js';
+import { appStorageKey, appPath } from './app-path.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { InvitationDialog, pendingInvitation, SharedTasks, SharingDialog, useShares } from './sharing';
 import { TaskRows } from './taskRows';
@@ -10,6 +12,7 @@ import {
 } from './tasks';
 import { mergeSteps, StepConflict, mergeWorkspaces, sameValue, SYNC_EVENT } from './sync';
 import { useSync } from './useSync';
+import { useItemSync } from './sync/useItemSync.js';
 import './style.css';
 
 const saveError = 'Changes could not be saved to this browser. Try again.';
@@ -30,12 +33,14 @@ function Composer({ view, today, tasks, taskSource, edit, reopen, remove, add, e
   return <form className="composer" onSubmit={event => {
     event.preventDefault();
     if (!title.trim() || (view === 'upcoming' && !due)) return;
-    if (add({ title: title.trim(), due, priority })) {
-      setTitle('');
-      setDue(view === 'upcoming' ? today : '');
-      setPriority(view === 'priority');
-      inputRef.current?.focus();
-    }
+    afterEdit(add({ title: title.trim(), due, priority }), saved => {
+      if (saved) {
+        setTitle('');
+        setDue(view === 'upcoming' ? today : '');
+        setPriority(view === 'priority');
+        inputRef.current?.focus();
+      }
+    });
   }}>
     <div className="composer-line">
       <Icon name="plus" size={20} />
@@ -100,11 +105,18 @@ function useWorkspace(storage) {
 }
 
 function App({ storage, session }) {
-  const [{ data, loadError }, setWorkspace] = useWorkspace(storage);
-  const sync = useSync(data, storage, session);
+  const [{ data: legacyData, loadError }, setWorkspace] = useWorkspace(storage);
+  const [itemState, itemRunner] = useItemSync(session.itemSync && session.account?.id, null, storage, session.onExpired);
+  const data = itemState?.data ?? legacyData;
+  const legacySync = useSync(data, storage, session);
+  const sync = session.itemSync ? {
+    status: itemState?.status ?? { kind: 'checking' }, conflict: itemState?.conflict,
+    retry: () => itemRunner.current?.wake(), resolve: choice => itemRunner.current?.resolve(choice === 'device'),
+    claim: key => itemRunner.current?.claim(key),
+  } : legacySync;
   const [view, setView] = useState('today');
   const [invitation, setInvitation] = useState(pendingInvitation);
-  const sharing = useShares(session.sharing && session.account?.id);
+  const sharing = useShares(session.sharing && session.account?.id, session.itemSync);
   const sharedView = view.startsWith('shared:');
   const received = sharing.shares.find(share => !share.owned && 'shared:' + share.id === view);
   const ownedShares = sharing.shares.filter(share => share.owned && share.listId === view);
@@ -132,11 +144,20 @@ function App({ storage, session }) {
   const [signingOut, setSigningOut] = useState(false);
   const [signOutFailure, setSignOutFailure] = useState(null);
   const signOutError = 'Could not sign out. Try again.';
-  async function requestSignOut(location) {
+  const [confirmSignOut, setConfirmSignOut] = useState(null);
+  async function requestSignOut(location, decision) {
+    if (itemState?.pending && !decision) { setConfirmSignOut(location); return; }
+    setConfirmSignOut(null);
     setSigningOut(true);
     setSignOutFailure(null);
-    try { await session.signOut(); }
-    catch { setSignOutFailure(location); }
+    try {
+      if (decision === 'discard') await itemRunner.current?.discardPending();
+      await session.signOut();
+    }
+    catch {
+      if (decision === 'discard') void itemRunner.current?.resume();
+      setSignOutFailure(location);
+    }
     finally { setSigningOut(false); }
   }
   const focusReturn = useRef(null);
@@ -155,22 +176,29 @@ function App({ storage, session }) {
   const showPane = pane?.kind === 'suggestions' || Boolean(activeTask);
   const contextError = location => failure?.location === location ? failure.message : '';
 
-  function commit(transform, message, { undoable = false, location = 'main' } = {}) {
-    try {
-      const before = storage.read().workspace;
-      const after = transform(before);
-      if (after === before) return false;
-      storage.write(after);
-      setWorkspace({ data: after, loadError: '' });
-      setFailure(null);
-      if (undoable) setUndoEntry({ before, after });
-      else setUndoEntry(null);
-      setFeedback(message ? { message } : null);
-      return true;
-    } catch (error) {
+  function commit(transform, message, { undoable = false, location = 'main', intent } = {}) {
+    function fail(error) {
       setFailure({ location, message: error instanceof StepConflict ? error.message : saveError });
       return false;
     }
+    try {
+      const before = session.itemSync ? data : storage.read().workspace;
+      const after = transform(before);
+      if (after === before) return false;
+      function finish(action) {
+        setFailure(null);
+        setUndoEntry(undoable ? (session.itemSync ? { action } : { before, after }) : null);
+        setFeedback(message ? { message } : null);
+        return true;
+      }
+      if (session.itemSync) {
+        if (!itemRunner.current || !intent) throw new Error('Could not open the edit queue');
+        return itemRunner.current.enqueue(intent, before, after).then(action => action ? finish(action) : false).catch(fail);
+      }
+      storage.write(after);
+      setWorkspace({ data: after, loadError: '' });
+      return finish();
+    } catch (error) { return fail(error); }
   }
 
   useEffect(() => {
@@ -179,9 +207,13 @@ function App({ storage, session }) {
     return () => window.clearTimeout(timer);
   }, [feedback, undoEntry]);
 
-  function undo() {
+  async function undo() {
     if (!undoEntry) return;
     try {
+      if (session.itemSync) {
+        if (!itemRunner.current) return;
+        await itemRunner.current.undo(undoEntry.action);
+      } else {
       if (!sameValue(storage.read().workspace, undoEntry.after)) {
         setUndoEntry(null);
         setFeedback({ message: 'Undo is no longer available because the workspace changed.' });
@@ -189,11 +221,12 @@ function App({ storage, session }) {
       }
       storage.write(undoEntry.before);
       setWorkspace({ data: undoEntry.before, loadError: '' });
+      }
       setUndoEntry(null);
       setFailure(null);
       setFeedback({ message: 'Change undone' });
       requestAnimationFrame(() => (showPane ? paneBack.current : viewHeading.current)?.focus());
-    } catch { setFailure({ location: 'undo', message: saveError }); }
+    } catch (error) { setFailure({ location: 'undo', message: session.itemSync ? error.message : saveError }); }
   }
 
   useEffect(() => {
@@ -215,6 +248,17 @@ function App({ storage, session }) {
   // A reminder stays visible until dismissed, including after a reload.
   useEffect(() => {
     if (!data.tasks.some(task => task.completedAt == null && !task.reminderDelivered && task.reminder !== null && task.reminder <= clock)) return;
+    if (session.itemSync) {
+      if (!itemRunner.current) return;
+      for (const task of data.tasks.filter(task => task.completedAt == null && !task.reminderDelivered
+        && task.reminder !== null && task.reminder <= clock)) {
+        const after = updateTask(data, task.id, { reminderDelivered: true });
+        void itemRunner.current.enqueue({ type: 'edit', kind: 'task', id: task.id, reminderClaim: task.reminder }, data, after).catch(() => {
+          setFailure({ location: 'reminder', message: 'Reminder status could not be saved. YouDo will retry.' });
+        });
+      }
+      return;
+    }
     try {
       const current = storage.read().workspace;
       const updated = {
@@ -234,7 +278,7 @@ function App({ storage, session }) {
       } : entry);
       setFailure(previous => previous?.location === 'reminder' ? null : previous);
     } catch { setFailure({ location: 'reminder', message: 'Reminder status could not be saved. YouDo will retry.' }); }
-  }, [clock, data]);
+  }, [clock, data, session.itemSync]);
 
   useEffect(() => {
     if (activeList || activeView || view === 'search' || sharedView) return;
@@ -293,28 +337,29 @@ function App({ storage, session }) {
 
   function addTask(fields) {
     const task = createTask({ ...fields, listId: activeList?.id ?? INBOX, selectedDate: view === 'today' ? dateKey() : '' });
-    return commit(current => ({ ...current, tasks: [...current.tasks, task] }), 'Task added', { location: 'composer' });
+    return commit(current => ({ ...current, tasks: [...current.tasks, task] }), 'Task added', { location: 'composer', intent: { type: 'edit', kind: 'task', id: task.id } });
   }
 
   function changeTask(id, changes, message, location = 'main') {
     return commit(current => current.tasks.some(task => task.id === id) ? updateTask(current, id, changes) : current,
-      message, { location });
+      message, { location, intent: { type: 'edit', kind: 'task', id } });
   }
 
   function toggleToday(id) {
     const selected = data.tasks.find(task => task.id === id)?.selectedDate === dateKey();
     const source = document.activeElement;
-    if (changeTask(id, { selectedDate: selected ? '' : dateKey() },
-      selected ? 'Removed from Today' : 'Added to Today', 'pane') && pane?.kind === 'suggestions') {
+    afterEdit(changeTask(id, { selectedDate: selected ? '' : dateKey() },
+      selected ? 'Removed from Today' : 'Added to Today', 'pane'), saved => {
+      if (!saved || pane?.kind !== 'suggestions') return;
       requestAnimationFrame(() => {
         if (!source?.isConnected) {
           (document.querySelector('.suggestions button') ?? suggestionEmpty.current ?? paneBack.current)?.focus();
         }
       });
-    }
+    });
   }
 
-  function toggleCompletion(id) {
+  async function toggleCompletion(id) {
     const task = data.tasks.find(item => item.id === id);
     if (!task) return;
     if (task.completedAt != null && task.successorId) {
@@ -328,11 +373,11 @@ function App({ storage, session }) {
     }
     const now = Date.now();
     const source = document.activeElement;
-    const saved = commit(current => {
+    const saved = await commit(current => {
       const latest = current.tasks.find(item => item.id === id);
       if (!latest || latest.completedAt !== task.completedAt) return current;
       return latest.completedAt != null ? reopenTask(current, latest) : completeTask(current, latest, now);
-    }, task.completedAt != null ? 'Task reopened' : 'Task completed', { undoable: true });
+    }, task.completedAt != null ? 'Task reopened' : 'Task completed', { undoable: true, intent: { type: 'completion', kind: 'task', id } });
     if (saved) requestAnimationFrame(() => {
       if (!source?.isConnected) undoButton.current?.focus();
     });
@@ -346,12 +391,14 @@ function App({ storage, session }) {
     const saved = commit(current => {
       const tasks = current.tasks.filter(task => task.id !== dialog.id);
       return tasks.length === current.tasks.length ? current : { ...current, tasks };
-    }, 'Task deleted', { undoable: true, location: 'dialog' });
-    if (!saved) return;
-    updateDraft(dialog.id, null);
-    closeDialog();
-    if (activeTask?.id === dialog.id) closePane();
-    else afterRender.current = () => composerInput.current?.focus();
+    }, 'Task deleted', { undoable: true, location: 'dialog', intent: { type: 'edit', kind: 'task', id: dialog.id } });
+    afterEdit(saved, success => {
+      if (!success) return;
+      updateDraft(dialog.id, null);
+      closeDialog();
+      if (activeTask?.id === dialog.id) closePane();
+      else afterRender.current = () => composerInput.current?.focus();
+    });
   }
 
   const todo = sortTasks(visibleTasks(data.tasks, view, today, query), activeList?.sort);
@@ -391,7 +438,7 @@ function App({ storage, session }) {
       open={(id, opener) => openPane({ kind: 'task', id }, opener)} complete={toggleCompletion}
       prioritize={task => changeTask(task.id, { priority: !task.priority }, task.priority ? 'Priority removed' : 'Marked as priority')}
       onReorder={activeList?.sort === 'manual' ? (id, targetId) =>
-        commit(current => reorderListTask(current, view, id, targetId), 'Task order saved') : undefined} />;
+        commit(current => reorderListTask(current, view, id, targetId), 'Task order saved', { intent: { type: 'reorder', kind: 'task', id } }) : undefined} />;
   }
 
   const viewHeadingBlock = (
@@ -406,7 +453,7 @@ function App({ storage, session }) {
         <label className="sort-field"><Icon name="sort" size={18} /><select aria-label="Sort tasks" value={activeList.sort}
           onChange={event => {
             const sort = event.target.value;
-            commit(current => ({ ...current, lists: current.lists.map(list => list.id === view ? { ...list, sort } : list) }), 'Sort order saved');
+            commit(current => ({ ...current, lists: current.lists.map(list => list.id === view ? { ...list, sort } : list) }), 'Sort order saved', { intent: { type: 'edit', kind: 'list', id: view } });
           }}>
           <option value="manual">Manual order</option><option value="date">Due date</option>
           <option value="priority">Priority</option><option value="title">Title</option>
@@ -417,10 +464,10 @@ function App({ storage, session }) {
             {session.sharing && session.account && <button onClick={() => openDialog({ kind: 'share', id: view })}>Share list</button>}
             <button onClick={() => openDialog({ kind: 'editList', id: view })}>Edit list</button>
             <button disabled={listIndex <= 0} onClick={() => {
-              commit(current => ({ ...current, lists: moveItem(current.lists, view, -1, list => list.groupId === activeList.groupId) }), 'List moved');
+              commit(current => ({ ...current, lists: moveItem(current.lists, view, -1, list => list.groupId === activeList.groupId) }), 'List moved', { intent: { type: 'reorder', kind: 'list', id: view } });
             }}>Move list up</button>
             <button disabled={listIndex >= siblingLists.length - 1} onClick={() => {
-              commit(current => ({ ...current, lists: moveItem(current.lists, view, 1, list => list.groupId === activeList.groupId) }), 'List moved');
+              commit(current => ({ ...current, lists: moveItem(current.lists, view, 1, list => list.groupId === activeList.groupId) }), 'List moved', { intent: { type: 'reorder', kind: 'list', id: view } });
             }}>Move list down</button>
           </div>}
         </div>
@@ -458,7 +505,7 @@ function App({ storage, session }) {
       <main ref={main} className="main-content">
         <div className="content-inner">
           {sharing.error && <p className="error banner" role="alert">{sharing.error}</p>}
-          {sharedView && (received ? <SharedTasks key={view} account={session.account.id} share={received} /> :
+          {sharedView && (received ? <SharedTasks key={view} account={session.account.id} share={received} itemSync={session.itemSync} onExpired={session.onExpired} /> :
             <p role="status">This shared list is unavailable.</p>)}
           {!sharedView && <>
           {loadError && <p className="error banner" role="alert">{loadError}</p>}
@@ -520,20 +567,21 @@ function App({ storage, session }) {
         <h2>{activeTask ? 'Task details' : 'Suggestions'}</h2>
       </header>
       {activeTask ? <TaskEditor key={activeTask.id} task={activeTask} data={data} today={today}
-        save={(id, changes, baseSteps) => commit(current => {
+        save={(id, changes, baseSteps, original) => commit(current => {
           const task = current.tasks.find(item => item.id === id);
           if (!task) return current;
           const patch = changes.steps ? { ...changes, steps: mergeSteps(baseSteps, changes.steps, task.steps) } : changes;
           return updateTask(current, id, patch);
-        }, 'Task saved', { location: 'pane' })}
+        }, 'Task saved', { location: 'pane', intent: { type: 'edit', kind: 'task', id,
+          original: original && Object.fromEntries(Object.entries(original).filter(([field]) => field !== 'steps')) } })}
         editorDraft={drafts.get(activeTask.id)} updateDraft={draft => updateDraft(activeTask.id, draft)}
         removeStep={(id, original) => commit(current => {
           const task = current.tasks.find(item => item.id === id);
           return task ? updateTask(current, id, { steps: mergeSteps([original], [], task.steps) }) : current;
-        }, 'Step removed', { location: 'pane', undoable: true })}
+        }, 'Step removed', { location: 'pane', undoable: true, intent: { type: 'edit', kind: 'task', id } })}
         plan={toggleToday} remove={requestTaskDeletion} error={contextError('pane')}
         sort={activeTask.listId === activeList?.id ? activeList?.sort : undefined} reorder={(id, direction) => commit(current =>
-          reorderListTask(current, view, id, direction), 'Task order saved', { location: 'pane' })} />
+          reorderListTask(current, view, id, direction), 'Task order saved', { location: 'pane', intent: { type: 'reorder', kind: 'task', id } })} />
         : <>
           <p className="pane-description">Choose tasks from your lists to work on today.</p>
           {contextError('pane') && <p className="error banner" role="alert">{contextError('pane')}</p>}
@@ -552,13 +600,15 @@ function App({ storage, session }) {
       <div className="dialog-actions">
         <button className="button secondary" onClick={closeDialog}>Cancel</button>
         <button className="button primary" onClick={() => {
-          if (commit(current => {
+          afterEdit(commit(current => {
             const task = current.tasks.find(item => item.id === dialog.id);
             const successor = current.tasks.find(item => item.id === dialog.successorId);
             if (task?.completedAt == null || !successor || task.successorId !== successor.id || successor.completedAt != null) return current;
             return reopenTask(current, task);
-          }, 'Task reopened', { undoable: true, location: 'dialog' })) closeDialog();
-          else setFeedback({ message: 'The occurrence may have changed. Refresh the task and try again.' });
+          }, 'Task reopened', { undoable: true, location: 'dialog', intent: { type: 'completion', kind: 'task', id: dialog.id } }), success => {
+            if (success) closeDialog();
+            else setFeedback({ message: 'The occurrence may have changed. Refresh the task and try again.' });
+          });
         }}>Reopen task</button>
       </div>
     </Modal>}
@@ -572,18 +622,29 @@ function App({ storage, session }) {
     {showSignIn && <SignInDialog close={welcome ? continueAsGuest : closeDialog}
       continueAsGuest={continueAsGuest} providers={session.providers} developmentLogin={developmentLogin} startSignIn={session.startSignIn}
       hasLocalData={Boolean(data.tasks.length || data.lists.length || data.groups.length)} />}
+    {confirmSignOut && <Modal title="Sign out with saved edits?" close={() => setConfirmSignOut(null)}>
+      <p>Some edits are still waiting to sync. Edits the server already received may appear on your other devices.</p>
+      <div className="form-stack">
+        <button type="button" className="button secondary" onClick={() => {
+          setConfirmSignOut(null);
+          void sync.retry();
+        }}>Stay signed in and sync</button>
+        <button type="button" className="button secondary" onClick={() => requestSignOut(confirmSignOut, 'keep')}>Sign out and keep edits on this device</button>
+        <button type="button" className="button text-danger" onClick={() => requestSignOut(confirmSignOut, 'discard')}>Discard local edits and sign out</button>
+      </div>
+    </Modal>}
     {dialog?.kind === 'data' && <DataDialog close={closeDialog} data={data} session={session} sync={sync} error={contextError('dialog')}
       onSignOut={() => requestSignOut('settings')} signingOut={signingOut} signOutError={signOutFailure === 'settings' && signOutError}
-      importWorkspace={backup => {
-        const current = storage.read().workspace;
+      importWorkspace={async backup => {
+        const current = session.itemSync ? data : storage.read().workspace;
         const merged = mergeWorkspaces(emptyWorkspace(), current, backup);
         if (!merged) throw new Error('Some imported records differ from records already in this workspace.');
         if (sameValue(current, merged)) return 'This backup is already in your workspace.';
-        if (commit(latest => {
+        if (await commit(latest => {
           const next = mergeWorkspaces(emptyWorkspace(), latest, backup);
           if (!next) throw new Error('Workspace changed during import');
           return next;
-        }, 'Workspace imported', { location: 'dialog', undoable: true })) return 'Workspace imported.';
+        }, 'Workspace imported', { location: 'dialog', undoable: !session.itemSync, intent: { type: 'transfer' } })) return 'Workspace imported.';
         return '';
       }} />}
     {dialog && !['deleteTask', 'reopen', 'data', 'signin', 'share'].includes(dialog.kind) && <ListDialog key={dialog.kind + (dialog.id ?? '')}
@@ -599,8 +660,22 @@ function App({ storage, session }) {
   </div>;
 }
 
-const guestChoiceKey = 'youdo.continue-as-guest';
-const pendingSignInKey = 'youdo.pending-sign-in';
+const guestChoiceKey = appStorageKey('youdo.continue-as-guest');
+const offlineAccountKey = appStorageKey('youdo.offline-account');
+function checkedOfflineAccount() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(offlineAccountKey));
+    if (saved?.itemSync && /^[1-9]\d*$/.test(saved.account?.id)) return saved;
+  } catch { /* The signed-in cache is optional. */ }
+  return null;
+}
+function rememberOfflineAccount(result) {
+  try {
+    if (result?.account && result.itemSync) sessionStorage.setItem(offlineAccountKey, JSON.stringify(result));
+    else sessionStorage.removeItem(offlineAccountKey);
+  } catch { /* The signed-in cache is optional. */ }
+}
+const pendingSignInKey = appStorageKey('youdo.pending-sign-in');
 
 export function Root() {
   const [guestChoice, setGuestChoice] = useState(() => {
@@ -613,6 +688,7 @@ export function Root() {
     ? 'Sign-in failed. Try again.' : '');
   const storage = useMemo(() => workspaceStorage(identity.account?.id), [identity.account?.id]);
   const onExpired = useCallback(() => {
+    rememberOfflineAccount(null);
     setIdentity(current => ({ ...current, account: null }));
     setAuthError('Your session ended. Sign in again to access your account.');
   }, []);
@@ -627,7 +703,7 @@ export function Root() {
   }
 
   useEffect(() => {
-    try { sessionStorage.removeItem('youdo.sync-access-key'); } catch { /* Storage may be blocked. */ }
+    try { sessionStorage.removeItem(appStorageKey('youdo.sync-access-key')); } catch { /* Storage may be blocked. */ }
     const url = new URL(window.location.href);
     const outcome = url.searchParams.get('auth');
     if (outcome === 'failed') {
@@ -636,7 +712,7 @@ export function Root() {
       window.history.replaceState(null, '', url);
     }
     const controller = new AbortController();
-    fetch('/api/session', { cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) }).then(response => {
+    fetch(appPath('/api/session'), { cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) }).then(response => {
       if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
       return response.json();
     }).then(result => {
@@ -654,17 +730,29 @@ export function Root() {
             setAuthError('Your lists could not be added to your account. They are still stored in this browser.');
           }
         }
+        if (result.account) {
+          const marker = appStorageKey('youdo.item-sync.' + result.account.id);
+          try {
+            if (result.itemSync) localStorage.setItem(marker, '1');
+            else result.itemSync = localStorage.getItem(marker) === '1';
+          } catch { /* The row store reports storage failures independently. */ }
+        }
+        rememberOfflineAccount(result);
         setIdentity({ ...result, loading: false });
       } else setIdentity(current => ({ ...current, loading: false, unavailable: true }));
     }).catch(() => {
-      if (!controller.signal.aborted) setIdentity(current => ({ ...current, loading: false, unavailable: true }));
+      if (!controller.signal.aborted) {
+        const stored = outcome ? null : checkedOfflineAccount();
+        setIdentity(current => stored ? { ...stored, loading: false } : { ...current, loading: false, unavailable: true });
+      }
     });
     return () => controller.abort();
   }, [sessionAttempt]);
 
   async function signOut() {
-    const response = await fetch('/auth/logout', { method: 'POST', headers: { 'X-YouDo-Account': identity.account.id } });
+    const response = await fetch(appPath('/auth/logout'), { method: 'POST', headers: { 'X-YouDo-Account': identity.account.id } });
     if (!response.ok) throw new Error('Could not sign out. Try again.');
+    rememberOfflineAccount(null);
     setAuthError('');
     continueAsGuest();
     setIdentity(current => ({ ...current, account: null }));

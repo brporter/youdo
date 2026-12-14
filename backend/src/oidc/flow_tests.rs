@@ -21,7 +21,7 @@ use tower::ServiceExt;
 fn provider(name: &'static str, tenant: Option<&str>) -> OidcResult<Provider> {
     Provider::configured(
         name,
-        "https://youdo.example",
+        "https://youdo.example/brporter",
         Some("client".into()),
         Some("secret".into()),
         tenant.map(str::to_owned),
@@ -78,6 +78,8 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         move |Form(fields): Form<HashMap<String, String>>| async move {
             let subject = if fields["code"] == "empty-subject" {
                 ""
+            } else if fields["code"] == "other-user" {
+                "other"
             } else {
                 "subject"
             };
@@ -106,7 +108,12 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
                 None,
             )
             .unwrap();
-            Json(json!({"access_token":"test","token_type":"Bearer","id_token":token.to_string()}))
+            let mut response =
+                json!({"access_token":"test","token_type":"Bearer","id_token":token.to_string()});
+            if fields["code"] == "with-refresh" {
+                response["refresh_token"] = json!("fresh");
+            }
+            Json(response)
         },
     );
     let mut common_metadata = metadata.clone();
@@ -121,12 +128,41 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
             get(async move || Json(metadata)),
         )
         .route("/keys", get(async move || Json(jwks)))
-        .route("/token", tokens);
+        .route("/token", tokens)
+        .route(
+            "/revoke",
+            post(async |Form(fields): Form<HashMap<String, String>>| {
+                assert_eq!(fields["client_id"], "client");
+                assert_eq!(fields["client_secret"], "secret");
+                match fields["token_type_hint"].as_str() {
+                    "refresh_token" => {
+                        assert_eq!(fields["token"], "fresh");
+                        StatusCode::OK
+                    }
+                    "access_token" => {
+                        assert_eq!(fields["token"], "test");
+                        StatusCode::BAD_REQUEST
+                    }
+                    _ => panic!("unexpected token type"),
+                }
+            }),
+        );
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     let mut google = provider("google", None).unwrap();
     google.issuer = issuer.clone();
     let mut apple = provider("apple", None).unwrap();
     apple.issuer = issuer.clone();
+    apple.apple_revocation_url = format!("{issuer}/revoke");
+    for (code, revoked) in [("with-refresh", true), ("test-code", false)] {
+        let identity = apple
+            .verify(code.into(), String::new(), None, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            apple.revoke_apple_token(identity.revocation_token).await,
+            revoked
+        );
+    }
     let mut microsoft =
         provider("microsoft", Some("9188040d-6c67-4c5b-b112-36a304b66dad")).unwrap();
     microsoft.issuer = issuer.clone();
@@ -139,14 +175,24 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
     common.issuer = format!("{issuer}/common");
     assert_eq!(
         common
-            .verify("test-code".into(), String::new(), Some("a".repeat(43)))
+            .verify(
+                "test-code".into(),
+                String::new(),
+                Some("a".repeat(43)),
+                false
+            )
             .await
             .err(),
         Some("invalid tenant ID")
     );
     assert_eq!(
         microsoft
-            .verify("empty-subject".into(), String::new(), Some("a".repeat(43)))
+            .verify(
+                "empty-subject".into(),
+                String::new(),
+                Some("a".repeat(43)),
+                false
+            )
             .await
             .err(),
         Some("ID token has an empty subject")
@@ -157,6 +203,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
     let auth = crate::auth::Auth {
         pool: pool.clone(),
         origin: "https://youdo.example".into(),
+        base_path: "/brporter".into(),
         development_login: false,
         legacy_key: None,
         providers: Arc::new(vec![google, apple, microsoft, offline]),
@@ -185,16 +232,23 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         reqwest::Url::parse(start.headers()[header::LOCATION].to_str().unwrap()).unwrap();
     let params: HashMap<_, _> = redirect.query_pairs().collect();
     assert_eq!(params["code_challenge_method"], "S256");
+    assert_eq!(
+        params["redirect_uri"],
+        "https://youdo.example/brporter/auth/google/callback"
+    );
     *nonce.lock().await = params["nonce"].to_string();
     let callback = format!(
         "/auth/google/callback?code=test-code&state={}",
         params["state"]
     );
     let stale = get("/auth/google/callback?state=stale", cookie).await;
-    assert_eq!(stale.headers()[header::LOCATION], "/?auth=failed");
+    assert_eq!(stale.headers()[header::LOCATION], "/brporter/?auth=failed");
     assert!(!stale.headers().contains_key(header::SET_COOKIE));
     let complete = get(&callback, cookie).await;
-    assert_eq!(complete.headers()[header::LOCATION], "/?auth=complete");
+    assert_eq!(
+        complete.headers()[header::LOCATION],
+        "/brporter/?auth=complete"
+    );
     let session = complete
         .headers()
         .get_all(header::SET_COOKIE)
@@ -214,7 +268,139 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
     assert_eq!(info["account"]["provider"], "google");
     assert_eq!(
         get(&callback, cookie).await.headers()[header::LOCATION],
-        "/?auth=failed"
+        "/brporter/?auth=failed"
+    );
+    let google_account = info["account"]["id"].as_str().unwrap();
+    let create_deletion = |session: &str, account: &str| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/account-deletions")
+                .header(header::COOKIE, session)
+                .header(header::ORIGIN, "https://youdo.example")
+                .header("x-youdo-account", account)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        create_deletion(session, google_account)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let ms_login = get("/auth/microsoft/start", "").await;
+    let ms_url =
+        reqwest::Url::parse(ms_login.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    let ms_params: HashMap<_, _> = ms_url.query_pairs().collect();
+    *nonce.lock().await = ms_params["nonce"].to_string();
+    let ms_cookie = ms_login.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let ms_complete = get(
+        &format!(
+            "/auth/microsoft/callback?code=test-code&state={}",
+            ms_params["state"]
+        ),
+        ms_cookie,
+    )
+    .await;
+    let session = ms_complete
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("__Host-youdo-session="))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let info: Value = serde_json::from_slice(
+        &to_bytes(get("/api/session", session).await.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let response = create_deletion(session, info["account"]["id"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let receipt: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    let id = receipt["id"].as_str().unwrap();
+    let deletion_failure = "https://youdo.example/brporter/auth/delete/complete?error=auth_failed";
+    let wrong = get(&format!("/auth/delete/{id}"), "").await;
+    let url = reqwest::Url::parse(wrong.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    let params: HashMap<_, _> = url.query_pairs().collect();
+    *nonce.lock().await = params["nonce"].to_string();
+    let cookie = wrong.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let rejected = get(
+        &format!(
+            "/auth/microsoft/callback?code=other-user&state={}",
+            params["state"]
+        ),
+        cookie,
+    )
+    .await;
+    assert_eq!(rejected.headers()[header::LOCATION], deletion_failure);
+
+    let deletion = get(&format!("/auth/delete/{id}"), "").await;
+    let browser = deletion.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let reauth =
+        reqwest::Url::parse(deletion.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    let reauth: HashMap<_, _> = reauth.query_pairs().collect();
+    *nonce.lock().await = reauth["nonce"].to_string();
+    let verify = get(
+        &format!(
+            "/auth/microsoft/callback?code=test-code&state={}",
+            reauth["state"]
+        ),
+        browser,
+    )
+    .await;
+    assert_eq!(
+        verify.headers()[header::LOCATION],
+        "https://youdo.example/brporter/auth/delete/complete"
+    );
+    let status = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/account-deletions/{id}"))
+                .header("x-youdo-deletion-claim", receipt["claim"].as_str().unwrap())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status: Value =
+        serde_json::from_slice(&to_bytes(status.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(status["completed"], true);
+    let sign_in: Value = serde_json::from_slice(
+        &to_bytes(get("/api/session", session).await.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(sign_in["account"].is_null());
+
+    assert_eq!(
+        get("/auth/delete/complete", "").await.status(),
+        StatusCode::OK
     );
     let apple = get("/auth/apple/start", "").await;
     assert!(
@@ -265,8 +451,32 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         form("/auth/apple/callback", &params["state"], cookie)
             .await
             .headers()[header::LOCATION],
-        "/?auth=complete"
+        "/brporter/?auth=complete"
     );
+    let removed_legacy_cache = sqlx::query_scalar::<_, i64>(
+        "DELETE FROM account_workspaces WHERE account_id IN
+        (SELECT id FROM accounts WHERE provider='apple') RETURNING account_id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let token = URL_SAFE_NO_PAD.encode([9; 32]);
+    sqlx::query("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES ($1,$2,now()+interval '1 minute')")
+        .bind(crate::auth::digest(&token).as_slice()).bind(removed_legacy_cache).execute(&pool).await.unwrap();
+    let result = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/workspace")
+                .header(header::COOKIE, format!("__Host-youdo-session={token}"))
+                .header("x-youdo-account", removed_legacy_cache.to_string())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.status(), StatusCode::NOT_FOUND);
+
     let ms = get("/auth/microsoft/start", "").await;
     let redirect = reqwest::Url::parse(ms.headers()[header::LOCATION].to_str().unwrap()).unwrap();
     let params: HashMap<_, _> = redirect.query_pairs().collect();
@@ -287,8 +497,195 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         )
         .await
         .headers()[header::LOCATION],
-        "/?auth=failed"
+        "/brporter/?auth=failed"
     );
+    let verifier = URL_SAFE_NO_PAD.encode([1; 32]);
+    let challenge = URL_SAFE_NO_PAD.encode(crate::auth::digest(&verifier));
+    let native_state = URL_SAFE_NO_PAD.encode([2; 32]);
+    assert_eq!(
+        get("/auth/native/microsoft?challenge=bad&state=bad", "")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        get(
+            &format!("/auth/native/google?challenge={challenge}&state={native_state}"),
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    let native_path = format!("/auth/native/microsoft?challenge={challenge}&state={native_state}");
+    for outcome in ["error=access_denied", "code=test-code"] {
+        let attempt = get(&native_path, "").await;
+        let url =
+            reqwest::Url::parse(attempt.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+        let params: HashMap<_, _> = url.query_pairs().collect();
+        let cookie = attempt.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        // The second response has a stale nonce, so token verification fails.
+        let path = format!(
+            "/auth/microsoft/callback?{outcome}&state={}",
+            params["state"]
+        );
+        let result = get(&path, cookie).await;
+        assert_eq!(
+            result.headers()[header::LOCATION],
+            format!(
+                "https://youdo.example/brporter/auth/native/complete?error=auth_failed&state={native_state}"
+            )
+        );
+        assert_eq!(
+            get(&path, cookie).await.headers()[header::LOCATION],
+            "/brporter/?auth=failed"
+        );
+    }
+    let native = get(
+        &format!("/auth/native/microsoft?challenge={challenge}&state={native_state}"),
+        "",
+    )
+    .await;
+    let url = reqwest::Url::parse(native.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    let params: HashMap<_, _> = url.query_pairs().collect();
+    *nonce.lock().await = params["nonce"].to_string();
+    let cookie = native.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let handoff = get(
+        &format!(
+            "/auth/microsoft/callback?code=test-code&state={}",
+            params["state"]
+        ),
+        cookie,
+    )
+    .await;
+    let url = reqwest::Url::parse(handoff.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    let params: HashMap<_, _> = url.query_pairs().collect();
+    assert_eq!(url.path(), "/brporter/auth/native/complete");
+    assert_eq!(params["state"], native_state);
+    let exchange = |router: Router, code: &str| {
+        router.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/native-session")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"code":code,"verifier":verifier}).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        exchange(app.clone(), "invalid").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let exchanged = exchange(app.clone(), &params["code"]).await.unwrap();
+    assert_eq!(exchanged.status(), StatusCode::OK);
+    assert_eq!(
+        exchange(app.clone(), &params["code"])
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let credential: Value =
+        serde_json::from_slice(&to_bytes(exchanged.into_body(), 4096).await.unwrap()).unwrap();
+    let token = credential["token"].as_str().unwrap();
+    let account_id = credential["account"]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    let native_request = |method: &str, path: &str, authorization: &str| {
+        app.clone().oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::AUTHORIZATION, authorization)
+                .header("x-youdo-account", account_id.to_string())
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        native_request("GET", "/api/workspace", "Basic invalid")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        native_request("GET", "/api/workspace", &format!("Bearer {token}"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        native_request(
+            "DELETE",
+            "/api/v1/native-session",
+            &format!("Bearer {token}")
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        native_request("GET", "/api/workspace", &format!("Bearer {token}"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mixed_credentials = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/workspace")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::COOKIE, session)
+                .header("x-youdo-account", account_id.to_string())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mixed_credentials.status(), StatusCode::FORBIDDEN);
+    let forbidden = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/native-session")
+                .header(header::ORIGIN, "https://youdo.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    let receipt = crate::auth::digest(b"unused");
+    let receipt_id = URL_SAFE_NO_PAD.encode(receipt);
+    sqlx::query("INSERT INTO account_deletions(id,account_id,claim_hash,expires_at) VALUES ($1,$2,$3,now()+interval '1 minute')")
+        .bind(&receipt_id).bind(account_id).bind(receipt.as_slice()).execute(&pool).await.unwrap();
+    let reauth = get(&format!("/auth/delete/{receipt_id}"), "").await;
+    let url = reqwest::Url::parse(reauth.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    assert!(
+        url.query_pairs()
+            .any(|(key, value)| key == "prompt" && value == "login")
+    );
+
     assert_eq!(
         get("/auth/offline/start", "").await.status(),
         StatusCode::SERVICE_UNAVAILABLE

@@ -37,10 +37,10 @@ test('owners invite collaborators, see shared navigation, and confirm revocation
   expect(screen.getByRole('heading', { name: 'Today' })).toBeTruthy();
   field('Email address', owned.email); click('Send invitation');
   await screen.findByText('Invitation sent.');
-  expect(screen.getByRole('button', { name:'Household (shared list)' })).toBeTruthy();
+  await screen.findByRole('button', { name:'Household (shared list)' });
   click('Remove access'); click('Cancel'); click('Remove access'); click('Remove access');
   await screen.findByText('Access removed.');
-  click('Close dialog');
+  click('Close dialog', within(await screen.findByRole('dialog', { name: 'Share Household' })));
   click('Household'); click('List options'); click('Share list');
   expect(screen.getByRole('dialog', { name: 'Share Household' })).toBeTruthy();
 });

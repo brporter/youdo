@@ -26,6 +26,11 @@ async fn rejects_invalid_config_before_opening_a_database() {
         ("YOUDO_ACCESS_KEY", "short", "hexadecimal key"),
         ("YOUDO_BASE_URL", "http://localhost", "HTTPS origin"),
         ("YOUDO_BASE_URL", "https://example.org/", "HTTPS origin"),
+        (
+            "YOUDO_BASE_PATH",
+            "/brporter/../ralph",
+            "one lowercase developer path",
+        ),
         ("YOUDO_GOOGLE_CLIENT_ID", "test", "both a client ID"),
     ] {
         let result = server().env(key, value).output().await.unwrap();
@@ -61,7 +66,9 @@ async fn service_migrates_serves_and_shuts_down(pool: sqlx::PgPool) {
         .env("YOUDO_BIND", "127.0.0.1:0")
         .env("YOUDO_GOOGLE_CLIENT_ID", "test")
         .env("YOUDO_GOOGLE_CLIENT_SECRET", "test")
+        .env("YOUDO_IOS_APP_ID", "TESTTEAM01.com.getyoudo.ios")
         .env("YOUDO_ACCESS_KEY", "a".repeat(64))
+        .env("YOUDO_SYNC_METRICS", "1")
         .env(
             "DATABASE_URL",
             pool.connect_options().to_url_lossy().as_str(),
@@ -95,6 +102,33 @@ async fn service_migrates_serves_and_shuts_down(pool: sqlx::PgPool) {
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
         assert_eq!(response.headers()["referrer-policy"], "no-referrer");
     }
+    let association = client
+        .get(format!(
+            "http://{addr}/.well-known/apple-app-site-association"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(association.status(), reqwest::StatusCode::OK);
+    assert_eq!(association.headers()["content-type"], "application/json");
+    assert_eq!(
+        association.json::<serde_json::Value>().await.unwrap(),
+        serde_json::json!({"webcredentials":{"apps":["TESTTEAM01.com.getyoudo.ios"]}})
+    );
+    for (verb, path) in [
+        (reqwest::Method::GET, "/api/workspace"),
+        (reqwest::Method::GET, "/api/shares"),
+        (reqwest::Method::GET, "/api/v2/snapshot"),
+        (reqwest::Method::GET, "/api/v2/shares/31/snapshot"),
+        (reqwest::Method::OPTIONS, "/api/v2/tasks/t1"),
+    ] {
+        let response = client
+            .request(verb, format!("http://{addr}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_client_error());
+    }
     let signal = Command::new("kill")
         .arg("-TERM")
         .arg(child.id().unwrap().to_string())
@@ -109,4 +143,338 @@ async fn service_migrates_serves_and_shuts_down(pool: sqlx::PgPool) {
             .unwrap()
             .success()
     );
+    let mut routes = Vec::new();
+    while let Some(line) = stderr.next_line().await.unwrap() {
+        if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
+            assert_eq!(event["event"], "sync_requests");
+            assert_eq!(event["count"], 1);
+            routes.push(event["route"].as_str().unwrap().to_owned());
+        }
+    }
+    assert!(routes.contains(&"/api/v2/shares/{share}/snapshot".to_owned()));
+    assert!(routes.contains(&"/api/workspace".to_owned()));
+    assert!(!routes.iter().any(|route| route.contains("/31/")));
+}
+
+#[cfg(unix)]
+#[sqlx::test]
+#[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
+async fn startup_trims_tombstones(pool: sqlx::PgPool) {
+    use sqlx::ConnectOptions;
+
+    sqlx::raw_sql(
+        "UPDATE sync_deployment SET mode='rows';
+         INSERT INTO accounts(provider,issuer,subject) VALUES ('google','test','owner');
+         INSERT INTO account_workspaces(account_id,revision,storage_version)
+             SELECT id,2,2 FROM accounts;
+         INSERT INTO workspace_changes(owner_id,kind,id,revision,deleted,changed_at)
+             SELECT id,'task','old',1,true,now()-interval '91 days' FROM accounts
+             UNION ALL SELECT id,'task','recent',2,true,now() FROM accounts;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut child = server()
+        .env("YOUDO_BIND", "127.0.0.1:0")
+        .env(
+            "DATABASE_URL",
+            pool.connect_options().to_url_lossy().as_str(),
+        )
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+    let line = timeout(Duration::from_secs(15), stderr.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let addr = line.strip_prefix("YouDo listening on ").unwrap();
+    reqwest::get(format!("http://{addr}/health"))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    timeout(Duration::from_secs(15), async {
+        loop {
+            let floor: i64 = sqlx::query_scalar("SELECT floor_revision FROM account_workspaces")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            if floor == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("startup should trim expired tombstones");
+    let retained: Vec<String> = sqlx::query_scalar("SELECT id FROM workspace_changes ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(retained, ["recent"]);
+
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &child.id().unwrap().to_string()])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(
+        timeout(Duration::from_secs(10), child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[sqlx::test]
+#[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
+async fn native_exchange_scopes_credentials_and_consumes_the_bound_code(pool: sqlx::PgPool) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use reqwest::StatusCode;
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use sqlx::ConnectOptions;
+
+    sqlx::query(
+        "INSERT INTO accounts (provider, issuer, subject) VALUES ('microsoft','test','test'),('microsoft','test','other')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO account_workspaces (account_id) VALUES (1),(2)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let verifier = URL_SAFE_NO_PAD.encode([1_u8; 32]);
+    let other = URL_SAFE_NO_PAD.encode([2_u8; 32]);
+    let code = URL_SAFE_NO_PAD.encode([3_u8; 32]);
+    let hash = Sha256::digest(code.as_bytes());
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    sqlx::query("INSERT INTO native_login_codes (code_hash,account_id,challenge,expires_at) VALUES ($1,1,$2,now()+interval '1 minute')")
+        .bind(hash.as_slice()).bind(challenge).execute(&pool).await.unwrap();
+    let mut child = server()
+        .env("YOUDO_BIND", "127.0.0.1:0")
+        .env(
+            "DATABASE_URL",
+            pool.connect_options().to_url_lossy().as_str(),
+        )
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+    let line = timeout(Duration::from_secs(15), stderr.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let origin = format!(
+        "http://{}",
+        line.strip_prefix("YouDo listening on ").unwrap()
+    );
+    let client = reqwest::Client::new();
+    assert_eq!(
+        client
+            .get(format!("{origin}/api/workspace"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let exchange = |candidate: &str| {
+        client
+            .post(format!("{origin}/api/v1/native-session"))
+            .json(&json!({"code": code, "verifier": candidate}))
+            .send()
+    };
+    assert_eq!(
+        exchange(&other).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        exchange("invalid").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let credential: Value = exchange(&verifier)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        exchange(&verifier).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let token = credential["token"].as_str().unwrap();
+    let workspace = || {
+        client
+            .get(format!("{origin}/api/workspace"))
+            .bearer_auth(token)
+            .header("x-youdo-account", "1")
+    };
+    assert_eq!(workspace().send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        workspace()
+            .header("origin", "https://getyoudo.com")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .get(format!("{origin}/api/workspace"))
+            .bearer_auth(token)
+            .header("x-youdo-account", "2")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let update =
+        json!({"tasks": [], "lists": [], "groups": [{"id": "groceries", "name": "Groceries"}]});
+    let native_save = || {
+        client
+            .put(format!("{origin}/api/workspace"))
+            .bearer_auth(token)
+            .header("x-youdo-account", "1")
+            .json(&json!({"baseRevision": 0, "workspace": update}))
+    };
+    let saved: Value = native_save()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved, json!({"revision": 1, "workspace": update}));
+    assert_eq!(
+        native_save().send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    let browser_token = URL_SAFE_NO_PAD.encode([4_u8; 32]);
+    let token_hash = Sha256::digest(browser_token.as_bytes());
+    sqlx::query("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES ($1,1,now()+interval '1 minute')")
+        .bind(token_hash.as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let browser_request = |method| {
+        client
+            .request(method, format!("{origin}/api/workspace"))
+            .header("cookie", format!("__Host-youdo-session={browser_token}"))
+            .header("x-youdo-account", "1")
+    };
+    let from_browser: Value = browser_request(reqwest::Method::GET)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(from_browser, saved);
+    let browser_update =
+        json!({"tasks": [], "lists": [], "groups": [{"id": "groceries", "name": "Shopping"}]});
+    let response = browser_request(reqwest::Method::PUT)
+        .header("origin", "https://getyoudo.com")
+        .json(&json!({"baseRevision": 1, "workspace": browser_update}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let from_native: Value = workspace().send().await.unwrap().json().await.unwrap();
+    assert_eq!(
+        from_native,
+        json!({"revision": 2, "workspace": browser_update})
+    );
+    assert_eq!(
+        client
+            .delete(format!("{origin}/api/v1/native-session"))
+            .bearer_auth(token)
+            .header("origin", "https://getyoudo.com")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .delete(format!("{origin}/api/v1/native-session"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        workspace().send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(
+        Command::new("kill")
+            .arg("-TERM")
+            .arg(child.id().unwrap().to_string())
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(
+        timeout(Duration::from_secs(10), child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
+#[sqlx::test]
+#[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
+async fn sync_cli_accepts_a_single_operation(pool: sqlx::PgPool) {
+    use sqlx::ConnectOptions;
+    let database = pool.connect_options().to_url_lossy();
+    let bad = server()
+        .env("DATABASE_URL", database.as_str())
+        .args(["sync", "maintenance", "unexpected"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("sync <operation>"));
+    let good = server()
+        .env("DATABASE_URL", database.as_str())
+        .args(["sync", "maintenance"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        good.status.success(),
+        "{}",
+        String::from_utf8_lossy(&good.stderr)
+    );
+    let mode: String = sqlx::query_scalar("SELECT mode FROM sync_deployment")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(mode, "maintenance");
 }

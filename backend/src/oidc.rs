@@ -6,8 +6,8 @@ use std::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use openidconnect::{
     AuthType, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet,
-    EndpointNotSet, EndpointSet, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier,
-    RedirectUrl, TokenResponse,
+    EndpointNotSet, EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
+    PkceCodeVerifier, RedirectUrl, TokenResponse,
     core::{CoreAuthenticationFlow, CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata},
 };
 use serde_json::{Value, json};
@@ -37,6 +37,12 @@ pub struct Authorization {
 pub struct VerifiedIdentity {
     pub issuer: String,
     pub subject: String,
+    pub revocation_token: Option<AppleRevocationToken>,
+}
+
+pub enum AppleRevocationToken {
+    Access(String),
+    Refresh(String),
 }
 
 struct Metadata {
@@ -54,6 +60,7 @@ pub struct Provider {
     redirect: RedirectUrl,
     http: reqwest::Client,
     metadata: Mutex<Option<Metadata>>,
+    apple_revocation_url: String,
 }
 
 impl Provider {
@@ -72,6 +79,19 @@ impl Provider {
             secret,
             env::var("YOUDO_MICROSOFT_TENANT").ok(),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_provider(name: &'static str) -> Self {
+        Self::configured(
+            name,
+            "https://youdo.test",
+            Some("test-client".into()),
+            Some("test-secret".into()),
+            None,
+        )
+        .unwrap()
+        .unwrap()
     }
 
     fn configured(
@@ -117,6 +137,7 @@ impl Provider {
             redirect,
             http,
             metadata: Mutex::new(None),
+            apple_revocation_url: "https://appleid.apple.com/auth/revoke".into(),
         }))
     }
 
@@ -182,7 +203,7 @@ impl Provider {
         .set_redirect_uri(self.redirect.clone())
     }
 
-    pub async fn authorize(&self) -> OidcResult<Authorization> {
+    pub async fn authorize(&self, reauthenticate: bool) -> OidcResult<Authorization> {
         let (metadata, _) = self.metadata().await?;
         let client = self.client(metadata, false);
         let mut request = client.authorize_url(
@@ -200,6 +221,9 @@ impl Provider {
             request = request.set_pkce_challenge(challenge);
             Some(verifier.secret().to_owned())
         };
+        if reauthenticate && self.name == "microsoft" {
+            request = request.add_extra_param("prompt", "login");
+        }
         let (url, state, nonce) = request.url();
         Ok(Authorization {
             url: url.into(),
@@ -214,6 +238,7 @@ impl Provider {
         code: String,
         nonce: String,
         verifier: Option<String>,
+        deleting: bool,
     ) -> OidcResult<VerifiedIdentity> {
         let (metadata, keys) = self.metadata().await?;
         let exchange_client = self.client(metadata.clone(), true);
@@ -256,7 +281,35 @@ impl Provider {
         Ok(VerifiedIdentity {
             issuer: claims.issuer().as_str().to_owned(),
             subject: claims.subject().as_str().to_owned(),
+            revocation_token: (deleting && self.name == "apple").then(|| {
+                match response.refresh_token() {
+                    Some(token) => AppleRevocationToken::Refresh(token.secret().to_owned()),
+                    None => {
+                        AppleRevocationToken::Access(response.access_token().secret().to_owned())
+                    }
+                }
+            }),
         })
+    }
+
+    pub async fn revoke_apple_token(&self, token: Option<AppleRevocationToken>) -> bool {
+        let (kind, value) = match token {
+            Some(AppleRevocationToken::Access(value)) => ("access_token", value),
+            Some(AppleRevocationToken::Refresh(value)) => ("refresh_token", value),
+            None => return false,
+        };
+        self.http
+            .post(&self.apple_revocation_url)
+            .timeout(Duration::from_secs(5))
+            .form(&[
+                ("client_id", self.id.as_str()),
+                ("client_secret", self.secret.secret()),
+                ("token", value.as_str()),
+                ("token_type_hint", kind),
+            ])
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success())
     }
 }
 

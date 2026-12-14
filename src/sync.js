@@ -1,3 +1,4 @@
+import { appPath } from './app-path.js';
 import { validateWorkspace } from './validation.js';
 import { emptyWorkspace, INBOX, taskSection, workspaceStorage } from './tasks.js';
 
@@ -186,7 +187,7 @@ function applySnapshot(storage, workspace, snapshot) {
 }
 
 async function requestWorkspace({ signal, accountId }, { headers, ...options } = {}) {
-  return fetch('/api/workspace', {
+  return fetch(appPath('/api/workspace'), {
     signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
     credentials: 'same-origin',
     redirect: 'error',

@@ -7,3 +7,6 @@ artifacts/
 coverage/
 
 test-results/
+
+# Xcode per-user workspace state
+xcuserdata/

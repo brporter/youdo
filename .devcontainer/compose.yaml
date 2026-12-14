@@ -1,0 +1,39 @@
+name: youdo-dev
+services:
+  workspace:
+    build: .
+    command: sleep infinity
+    init: true
+    cap_add: [SYS_PTRACE]
+    network_mode: service:db
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://postgres:youdo-dev@127.0.0.1:5433/youdo
+      YOUDO_DEV_LOGIN: "1"
+      YOUDO_BASE_URL: http://127.0.0.1:5173
+    volumes:
+      - ..:/workspaces/YouDo
+      - modules:/workspaces/YouDo/node_modules
+      - target:/workspaces/YouDo/backend/target
+  db:
+    image: postgres:17
+    command: postgres -p 5433
+    environment:
+      POSTGRES_DB: youdo
+      POSTGRES_PASSWORD: youdo-dev
+      PGPORT: "5433"
+    ports:
+      - "127.0.0.1:5433:5433"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5433", "-U", "postgres", "-d", "youdo"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  pgdata:
+  modules:
+  target:

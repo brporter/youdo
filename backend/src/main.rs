@@ -1,13 +1,14 @@
 mod auth;
 mod oidc;
 mod sharing;
+mod sync;
 mod workspace;
 
 use std::{env, net::SocketAddr, sync::Arc};
 
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, MatchedPath, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{Next, from_fn, from_fn_with_state},
     response::Response,
@@ -36,15 +37,6 @@ struct SaveRequest {
 
 type ApiResult = Result<Json<Snapshot>, StatusCode>;
 
-async fn load(pool: &PgPool, account_id: i64) -> Result<Snapshot, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT revision, document AS workspace FROM account_workspaces WHERE account_id = $1",
-    )
-    .bind(account_id)
-    .fetch_one(pool)
-    .await
-}
-
 fn unavailable(error: sqlx::Error) -> StatusCode {
     eprintln!("Workspace database operation failed: {}", error);
     StatusCode::SERVICE_UNAVAILABLE
@@ -54,7 +46,36 @@ async fn read_workspace(
     State(pool): State<PgPool>,
     Extension(account): Extension<auth::Account>,
 ) -> ApiResult {
-    load(&pool, account.id).await.map(Json).map_err(unavailable)
+    let mut tx = pool.begin().await.map_err(unavailable)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+    let rows = sync::legacy_mode(&mut tx, false).await?;
+    let snapshot = if rows {
+        let revision =
+            sqlx::query_scalar("SELECT revision FROM account_workspaces WHERE account_id=$1")
+                .bind(account.id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(unavailable)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+        Snapshot {
+            revision,
+            workspace: sync::assemble(&mut tx, account.id).await?,
+        }
+    } else {
+        sqlx::query_as(
+            "SELECT revision,document AS workspace FROM account_workspaces WHERE account_id=$1",
+        )
+        .bind(account.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(unavailable)?
+        .ok_or(StatusCode::NOT_FOUND)?
+    };
+    tx.commit().await.map_err(unavailable)?;
+    Ok(Json(snapshot))
 }
 
 async fn save_workspace(
@@ -65,6 +86,25 @@ async fn save_workspace(
     if request.base_revision < 0 || !workspace::validate(&request.workspace) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
+    let mut tx = pool.begin().await.map_err(unavailable)?;
+    if sync::legacy_mode(&mut tx, true).await? {
+        let revision = sqlx::query_scalar::<_, i64>(
+            "SELECT revision FROM account_workspaces WHERE account_id=$1 FOR UPDATE",
+        )
+        .bind(account.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+        if revision != Some(request.base_revision) {
+            return Err(StatusCode::CONFLICT);
+        }
+        let revision = sync::replace(&mut tx, account.id, &request.workspace, false).await?;
+        tx.commit().await.map_err(unavailable)?;
+        return Ok(Json(Snapshot {
+            revision,
+            workspace: request.workspace,
+        }));
+    }
     let updated = sqlx::query_as(
         "UPDATE account_workspaces SET revision = revision + 1, document = $3
          WHERE account_id = $1 AND revision = $2 RETURNING revision, document AS workspace",
@@ -72,10 +112,11 @@ async fn save_workspace(
     .bind(account.id)
     .bind(request.base_revision)
     .bind(request.workspace)
-    .fetch_optional(&pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(unavailable)?;
 
+    tx.commit().await.map_err(unavailable)?;
     updated.map(Json).ok_or(StatusCode::CONFLICT)
 }
 
@@ -94,6 +135,16 @@ async fn claim_legacy(
         return Err(StatusCode::FORBIDDEN);
     }
     let mut transaction = auth.pool.begin().await.map_err(unavailable)?;
+    let rows = sync::legacy_mode(&mut transaction, true).await?;
+    let eligible: Option<bool> = sqlx::query_scalar(r#"SELECT revision=0 AND document='{"tasks":[],"lists":[],"groups":[]}'::jsonb FROM account_workspaces WHERE account_id=$1 FOR UPDATE"#)
+        .bind(account.id).fetch_optional(&mut *transaction).await.map_err(unavailable)?;
+    if eligible != Some(true)
+        || (rows
+            && sync::assemble(&mut transaction, account.id).await?
+                != serde_json::json!({"tasks":[],"lists":[],"groups":[]}))
+    {
+        return Err(StatusCode::CONFLICT);
+    }
     let document: Option<Value> = sqlx::query_scalar(
         "UPDATE workspace SET claimed_by = $1 WHERE singleton AND claimed_by IS NULL RETURNING document",
     )
@@ -104,6 +155,14 @@ async fn claim_legacy(
     let document = document.ok_or(StatusCode::CONFLICT)?;
     if !workspace::validate(&document) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if rows {
+        let revision = sync::replace(&mut transaction, account.id, &document, false).await?;
+        transaction.commit().await.map_err(unavailable)?;
+        return Ok(Json(Snapshot {
+            revision,
+            workspace: document,
+        }));
     }
     let updated = sqlx::query_as(
         "UPDATE account_workspaces SET document = $2, revision = revision + 1
@@ -120,8 +179,25 @@ async fn claim_legacy(
 }
 
 async fn response_headers(req: Request, next: Next) -> Response {
+    let template = req.extensions().get::<MatchedPath>().cloned();
+    let method = req.method().clone();
+    let start = std::time::Instant::now();
     let mut response = next.run(req).await;
+    if let Some(template) = template {
+        sync::metrics::observe(
+            template.as_str(),
+            method.as_str(),
+            response.status().as_u16(),
+            start.elapsed(),
+        );
+    }
+    let status = response.status();
     let headers = response.headers_mut();
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        headers
+            .entry(header::RETRY_AFTER)
+            .or_insert(HeaderValue::from_static("5"));
+    }
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -140,7 +216,7 @@ async fn response_headers(req: Request, next: Next) -> Response {
 }
 
 async fn ready(State(pool): State<PgPool>) -> StatusCode {
-    match sqlx::query_scalar::<_, i32>("SELECT 1")
+    match sqlx::query_scalar::<_, i32>("SELECT 1 FROM sync_deployment WHERE singleton")
         .fetch_one(&pool)
         .await
     {
@@ -168,7 +244,7 @@ fn app_router(auth: auth::Auth, web: &str) -> Router {
     let private = Router::new()
         .route("/api/workspace", get(read_workspace).put(save_workspace))
         .layer(DefaultBodyLimit::max(WORKSPACE_LIMIT))
-        .route_layer(from_fn_with_state(auth.clone(), auth::authenticate))
+        .route_layer(from_fn_with_state(auth.clone(), auth::native::authenticate))
         .with_state(pool.clone());
     let migration = Router::new()
         .route("/api/workspace/claim", post(claim_legacy))
@@ -180,6 +256,7 @@ fn app_router(auth: auth::Auth, web: &str) -> Router {
         .with_state(pool)
         .merge(private)
         .merge(sharing::routes(auth.clone()))
+        .merge(sync::routes(auth.clone()))
         .merge(migration)
         .merge(auth::routes(auth))
         .nest(
@@ -203,12 +280,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("YOUDO_ACCESS_KEY must be a 64-character hexadecimal key".into());
     }
-    let origin =
-        env::var("YOUDO_BASE_URL").unwrap_or_else(|_| "https://getyoudo.com".into());
+    let origin = env::var("YOUDO_BASE_URL").unwrap_or_else(|_| "https://getyoudo.com".into());
     let addr: SocketAddr = env::var("YOUDO_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
         .parse()?;
     let parsed = reqwest::Url::parse(&origin)?;
+    let base_path = env::var("YOUDO_BASE_PATH").unwrap_or_default();
     let development_login =
         cfg!(debug_assertions) && env::var("YOUDO_DEV_LOGIN").as_deref() == Ok("1");
     if development_login && (!addr.ip().is_loopback() || parsed.host_str() != Some("127.0.0.1")) {
@@ -219,9 +296,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("YOUDO_BASE_URL must be an HTTPS origin without a trailing slash (HTTP is allowed for local development sign-in)".into());
     }
+    if !base_path.is_empty()
+        && (parsed.scheme() != "https"
+            || !base_path.strip_prefix('/').is_some_and(|name| {
+                name.len() <= 32
+                    && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                    })
+            }))
+    {
+        return Err("YOUDO_BASE_PATH requires HTTPS and one lowercase developer path without a trailing slash".into());
+    }
+    let public_base = format!("{origin}{base_path}");
     let mut providers = Vec::new();
     for name in ["microsoft", "google", "apple"] {
-        if let Some(provider) = oidc::Provider::from_env(name, &origin)? {
+        if let Some(provider) = oidc::Provider::from_env(name, &public_base)? {
             providers.push(provider);
         }
     }
@@ -231,23 +321,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&env::var("DATABASE_URL")?)
         .await?;
     sqlx::migrate!().run(&pool).await?;
+    let mut args = env::args().skip(1);
+    if let Some(group) = args.next() {
+        let command = args
+            .next()
+            .filter(|_| group == "sync" && args.next().is_none())
+            .ok_or("expected youdo-server sync <operation>")?;
+        return sync::operate(&pool, &command).await;
+    }
 
-    let app = app_router(
+    tokio::spawn(sync::cleanup_loop(pool.clone()));
+    let mut app = app_router(
         auth::Auth {
             pool,
             origin,
+            base_path,
             legacy_key: legacy_key.map(auth::digest),
             development_login,
             providers: Arc::new(providers),
         },
         &web,
     );
+    if let Ok(app_id) = env::var("YOUDO_IOS_APP_ID")
+        && !app_id.is_empty()
+    {
+        app =
+            app.route(
+                "/.well-known/apple-app-site-association",
+                get(move || async move {
+                    Json(serde_json::json!({"webcredentials": {"apps": [app_id]}}))
+                }),
+            );
+    }
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     eprintln!("YouDo listening on {}", listener.local_addr()?);
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
         .await?;
+    sync::flush_metrics();
     Ok(())
 }
 

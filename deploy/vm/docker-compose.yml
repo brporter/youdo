@@ -6,6 +6,10 @@ services:
     environment:
       DATABASE_URL: postgres://youdo:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/youdo
       YOUDO_BASE_URL: ${YOUDO_BASE_URL:-https://getyoudo.com}
+      YOUDO_IOS_APP_ID: ${YOUDO_IOS_APP_ID:-}
+      YOUDO_SYNC_METRICS: ${YOUDO_SYNC_METRICS:-0}
+      YOUDO_SYNC_V2_WEB: ${YOUDO_SYNC_V2_WEB:-0}
+      YOUDO_SYNC_V2_NATIVE: ${YOUDO_SYNC_V2_NATIVE:-0}
       YOUDO_EMAIL_PROVIDER: ${YOUDO_EMAIL_PROVIDER:-smtp2go}
       YOUDO_SHARE_FROM: ${YOUDO_SHARE_FROM:-info@getyoudo.com}
       YOUDO_SMTP2GO_API_KEY: ${YOUDO_SMTP2GO_API_KEY:-}

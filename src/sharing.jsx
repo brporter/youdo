@@ -1,10 +1,13 @@
+import { appStorageKey, appPath } from './app-path.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ConfirmDialog, Modal } from './panels';
 import { TaskRows } from './taskRows';
-import { completeTask, createTask, dateKey, reopenTask, sortTasks } from './tasks';
+import { completeTask, createTask, dateKey, emptyWorkspace, reopenTask, sortTasks } from './tasks';
 import { sameValue } from './sync';
+import { useItemSync } from './sync/useItemSync.js';
+import { openStore, storeFor } from './sync/store.js';
 
-const invitationKey = 'youdo.list-invitation';
+const invitationKey = appStorageKey('youdo.list-invitation');
 export function pendingInvitation() {
   const token = /^#invite=([A-Za-z0-9_-]{43})$/.exec(location.hash)?.[1];
   try {
@@ -17,7 +20,7 @@ export function pendingInvitation() {
 }
 
 async function api(account, path, method = 'GET', body) {
-  const response = await fetch('/api/shares' + path, {
+  const response = await fetch(appPath('/api/shares' + path), {
     method, cache: 'no-store', signal: AbortSignal.timeout(15000),
     headers: { 'X-YouDo-Account': account, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
@@ -36,19 +39,37 @@ async function api(account, path, method = 'GET', body) {
   return response.status === 204 || response.status === 201 ? null : response.json();
 }
 
-export function useShares(account) {
+export function useShares(account, itemSync) {
   const [shares, setShares] = useState([]);
   const [error, setError] = useState('');
   const sequence = useRef(0);
+  const catalog = useRef({ etag: null, rows: [] });
   const refresh = useCallback(async () => {
     const request = ++sequence.current;
     try {
-      const rows = await api(account, '');
+      let rows;
+      if (itemSync) {
+        const headers = { 'X-YouDo-Account': account };
+        if (catalog.current.etag) headers['If-None-Match'] = catalog.current.etag;
+        const response = await fetch(appPath('/api/v2/shares'), { headers, cache: 'no-store', redirect: 'error' });
+        if (response.status === 304) return;
+        if (!response.ok) throw new Error('Could not refresh sharing. Try again.');
+        rows = await response.json();
+        if (request !== sequence.current) return;
+        const available = new Set(rows.map(share => share.id));
+        const revoked = catalog.current.rows.filter(share => !share.owned && !available.has(share.id));
+        if (revoked.length) {
+          const db = await openStore();
+          try { await Promise.all(revoked.map(share => storeFor(db, account + '/share/' + share.id).purge())); }
+          finally { db.close(); }
+        }
+        catalog.current = { etag: response.headers.get('ETag'), rows };
+      } else rows = await api(account, '');
       if (request === sequence.current) { setShares(rows); setError(''); }
     } catch (cause) {
       if (request === sequence.current) setError(cause.message);
     }
-  }, [account]);
+  }, [account, itemSync]);
   useEffect(() => {
     if (!account) return;
     refresh();
@@ -113,8 +134,10 @@ export function InvitationDialog({ token, account, finish, signIn }) {
   </Modal>;
 }
 
-export function SharedTasks({ account, share }) {
-  const [snapshot, setSnapshot] = useState(null);
+export function SharedTasks({ account, share, itemSync, onExpired }) {
+  const [legacySnapshot, setSnapshot] = useState(null);
+  const [item, runner] = useItemSync(itemSync && account, share.id, null, onExpired);
+  const snapshot = itemSync ? (item?.ready ? item.data : null) : legacySnapshot;
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState('');
   const [dialog, setDialog] = useState(null);
@@ -130,18 +153,29 @@ export function SharedTasks({ account, share }) {
     }
   }, [account, path]);
   useEffect(() => {
+    if (itemSync) return;
     refresh();
     const timer = setInterval(refresh, 10000);
     window.addEventListener('focus', refresh);
     return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [refresh]);
-  async function write(tasks) {
+  }, [refresh, itemSync]);
+  const itemStatus = item?.status;
+  useEffect(() => {
+    if (itemStatus?.kind === 'revoked') { setDialog(null); setTitle(''); }
+  }, [itemStatus?.kind]);
+  async function write(tasks, type, id) {
     setBusy(true); setError('');
     try {
-      const next = await api(account, path, 'PUT', { revision: snapshot.revision, tasks });
-      setSnapshot(next); setDialog(null);
+      if (itemSync) {
+        if (!runner.current) return false;
+        await runner.current.enqueue({ type, kind: 'task', id }, snapshot, { ...emptyWorkspace(), tasks });
+      } else {
+        const next = await api(account, path, 'PUT', { revision: snapshot.revision, tasks });
+        setSnapshot(next);
+      }
+      setDialog(null);
       return true;
-    } catch (cause) { await refresh(); setError(cause.message); return false; }
+    } catch (cause) { if (!itemSync) await refresh(); setError(cause.message); return false; }
     finally { setBusy(false); }
   }
   function currentTask(original) {
@@ -156,26 +190,33 @@ export function SharedTasks({ account, share }) {
       if (!next) { setError('Only the latest repeating occurrence can be reopened.'); return; }
       setDialog({ kind: 'reopen', task, next }); return;
     }
-    void write((task.completedAt == null ? completeTask(snapshot, task, Date.now()) : reopenTask(snapshot, task)).tasks);
+    void write((task.completedAt == null ? completeTask(snapshot, task, Date.now()) : reopenTask(snapshot, task)).tasks, 'completion', task.id);
   }
-  const alert = error && <p className="error banner" role="alert">{error}</p>;
+  const message = error || itemStatus?.message;
+  const alert = message && <p className="error banner" role="alert">{message}</p>;
   return <>
     {!dialog && alert}
+    {item?.conflict && <div className="dialog-inline">
+      <button type="button" className="button secondary" onClick={() => runner.current?.resolve(false)}>Use current version</button>
+      {item.conflict.problem === 'field_conflict' && <button type="button" className="button secondary"
+        onClick={() => runner.current?.resolve(true)}>Keep my edit</button>}
+    </div>}
     {snapshot && <fieldset disabled={busy} className="shared-tasks">
       <form className="composer" onSubmit={async e => {
         e.preventDefault();
-        if (await write([...snapshot.tasks, createTask({ title: title.trim(), listId: share.listId })])) setTitle('');
+        const task = createTask({ title: title.trim(), listId: share.listId });
+        if (await write([...snapshot.tasks, task], 'edit', task.id)) setTitle('');
       }}><div className="composer-line"><input required aria-label="Task title" placeholder="Add a task" value={title} onChange={e => setTitle(e.target.value)} />
         <button className="button primary" disabled={!title.trim()}>Add task</button></div></form>
       <TaskRows tasks={sortTasks(snapshot.tasks, share.sort)} today={dateKey()} taskSource={() => ''} complete={complete}
-        prioritize={task => write(snapshot.tasks.map(t => t.id === task.id ? { ...t, priority: !t.priority } : t))}
+        prioritize={task => write(snapshot.tasks.map(t => t.id === task.id ? { ...t, priority: !t.priority } : t), 'edit', task.id)}
         open={id => { const task = snapshot.tasks.find(t => t.id === id); setError(''); setDialog({ kind: 'edit', task, title: task.title, notes: task.notes }); }} />
       {!snapshot.tasks.length && <p className="pane-empty">This list is empty.</p>}
     </fieldset>}
     {dialog?.kind === 'edit' && <Modal title="Edit shared task" close={() => setDialog(null)}>
       <form className="form-stack" onSubmit={e => {
         e.preventDefault();
-        if (currentTask(dialog.task)) void write(snapshot.tasks.map(t => t.id === dialog.task.id ? { ...t, title: dialog.title.trim(), notes: dialog.notes } : t));
+        if (currentTask(dialog.task)) void write(snapshot.tasks.map(t => t.id === dialog.task.id ? { ...t, title: dialog.title.trim(), notes: dialog.notes } : t), 'edit', dialog.task.id);
       }}>
         <label>Task name<input required data-initial-focus value={dialog.title} onChange={e => setDialog({ ...dialog, title: e.target.value })} /></label>
         <label>Notes<textarea value={dialog.notes} onChange={e => setDialog({ ...dialog, notes: e.target.value })} /></label>
@@ -187,11 +228,11 @@ export function SharedTasks({ account, share }) {
     </Modal>}
     {dialog?.kind === 'delete' && <ConfirmDialog title="Delete task?" action="Delete task" busy={busy} error={error}
       close={() => setDialog({ ...dialog, kind: 'edit' })} confirm={() => {
-        if (currentTask(dialog.task)) void write(snapshot.tasks.filter(t => t.id !== dialog.task.id));
+        if (currentTask(dialog.task)) void write(snapshot.tasks.filter(t => t.id !== dialog.task.id), 'edit', dialog.task.id);
       }}>Delete {dialog.task.title} from this shared list?</ConfirmDialog>}
     {dialog?.kind === 'reopen' && <ConfirmDialog title="Reopen repeating task?" action="Reopen task" busy={busy} error={error}
       close={() => setDialog(null)} confirm={() => {
-        if (currentTask(dialog.task) && currentTask(dialog.next)) void write(reopenTask(snapshot, dialog.task).tasks);
+        if (currentTask(dialog.task) && currentTask(dialog.next)) void write(reopenTask(snapshot, dialog.task).tasks, 'completion', dialog.task.id);
       }}>Remove the next occurrence of {dialog.next.title} and reopen this task?</ConfirmDialog>}
   </>;
 }

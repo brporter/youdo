@@ -1,0 +1,15 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="YouDo backend" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+    <option name="buildProfileId" value="dev" />
+    <option name="command" value="run --locked --bin youdo-server" />
+    <option name="workingDirectory" value="file://$PROJECT_DIR$/backend" />
+    <envs>
+      <env name="DATABASE_URL" value="postgres://postgres:youdo-dev@127.0.0.1:5433/youdo" />
+      <env name="YOUDO_DEV_LOGIN" value="1" />
+      <env name="YOUDO_BASE_URL" value="http://127.0.0.1:5173" />
+    </envs>
+    <method v="2">
+      <option name="CARGO.BUILD_TASK_PROVIDER" enabled="true" />
+    </method>
+  </configuration>
+</component>

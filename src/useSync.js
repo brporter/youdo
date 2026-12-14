@@ -37,7 +37,7 @@ export function useSync(workspace, storage, session) {
   }, [onExpired]);
 
   useEffect(() => {
-    if (!session.account) return;
+    if (!session.account || session.itemSync) return;
     const controller = new AbortController();
     active.current = { storage, accountId: session.account.id, signal: controller.signal, running: false, queued: null };
     const trigger = () => { void run(); };
@@ -52,13 +52,13 @@ export function useSync(workspace, storage, session) {
       window.removeEventListener('online', trigger);
       window.removeEventListener('focus', trigger);
     };
-  }, [session.account, storage, run]);
+  }, [session.account, session.itemSync, storage, run]);
 
   useEffect(() => {
-    if (!session.account) return;
+    if (!session.account || session.itemSync) return;
     const timer = window.setTimeout(() => { void run(); }, 450);
     return () => window.clearTimeout(timer);
-  }, [workspace, session.account, run]);
+  }, [workspace, session.account, session.itemSync, run]);
 
   return { status, importNotice, dismissImportNotice: () => setImportNotice(''), retry: run, resolve: choice => run({ revision: status.revision, choice }) };
 }

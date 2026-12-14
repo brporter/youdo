@@ -1,0 +1,349 @@
+import CryptoKit
+import Foundation
+import SQLite3
+
+struct SyncBaseline: Codable, Sendable {
+    let generation: UUID
+    let cursor: String
+    let through: SyncVersion
+}
+
+struct SyncEdit: Codable, Sendable {
+    let kind: SyncKind
+    let id: String
+    let original: SyncValue?
+    let desired: SyncValue?
+    var afterId: String? = nil
+    var key: String { kind.rawValue + "/" + id }
+}
+
+struct SyncAction: Codable, Sendable {
+    var id = UUID()
+    var sequence: Int64 = 0
+    var generation: UUID?
+    var operation: String
+    var changes: [SyncEdit]
+    var fields: [String: SyncValue] = [:]
+    var capacity: SyncVersion? = nil
+    var frozen: FrozenSyncRequest?
+    var receipt: SyncReceipt?
+    var problem: String?
+    var remote: SyncValue?
+    var retries = 0
+    var retryDate: Date?
+}
+
+struct SyncReplica: Sendable {
+    var baseline: SyncBaseline?
+    var nodes: [SyncRow]
+    var metadata: [SyncValue]
+    var actions: [SyncAction]
+    var tombstones: [SyncRow] = []
+
+    func metadataVersion(_ key: String) -> SyncVersion {
+        let value = metadata.first { AccountSyncStore.metadataKey($0) == key }?["version"].text
+        return SyncVersion(value.flatMap(Int64.init) ?? 0)
+    }
+
+    func document() -> [String: [SyncValue]] {
+        let sorted = nodes.sorted { a, b in
+            let left = a.position.flatMap(Int64.init) ?? 0
+            let right = b.position.flatMap(Int64.init) ?? 0
+            return left == right ? a.id < b.id : left < right
+        }
+        var records = Dictionary(grouping: sorted, by: { $0.kind.collection }).mapValues { $0.compactMap(\.value) }
+        for kind in SyncKind.allCases where records[kind.collection] == nil { records[kind.collection] = [] }
+        for action in actions {
+            for edit in action.changes {
+                var items = records[edit.kind.collection, default: []]
+                let index = items.firstIndex { $0["id"].text == edit.id }
+                if let desired = edit.desired {
+                    if let index, let original = edit.original {
+                        var fields = items[index].fields
+                        for (key, value) in desired.fields where original[key] != value { fields[key] = value }
+                        for key in original.fields.keys where desired.fields[key] == nil { fields.removeValue(forKey: key) }
+                        items[index] = .object(fields)
+                    } else if index == nil {
+                        let anchor = edit.afterId.flatMap { id in items.firstIndex { $0["id"].text == id } }
+                        items.insert(desired, at: anchor.map { $0 + 1 } ?? items.count)
+                    }
+                } else if let index { items.remove(at: index) }
+                records[edit.kind.collection] = items
+            }
+            if action.operation == "moveBefore", let edit = action.changes.first {
+                let ids = action.fields["order"]?.items.compactMap(\.text) ?? []
+                var items = records[edit.kind.collection, default: []]
+                let slots = items.indices.filter { index in items[index]["id"].text.map(ids.contains) == true }
+                let recordsByID = Dictionary(uniqueKeysWithValues: slots.compactMap { index in
+                    items[index]["id"].text.map { ($0, items[index]) }
+                })
+                for (index, record) in zip(slots, ids.compactMap({ recordsByID[$0] })) { items[index] = record }
+                records[edit.kind.collection] = items
+            }
+        }
+        return records
+    }
+
+    func workspace() throws -> Workspace {
+        try JSONDecoder().decode(Workspace.self, from: JSONEncoder().encode(document())).validated()
+    }
+}
+
+struct AccountSyncStore: Sendable {
+    let backing: GuestStore
+    var scope = "personal"
+
+    private enum Table: Int32 { case baseline, nodes, metadata, actions, staging, settings, tombstones }
+    private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    func initialize() throws {
+        try backing.withDatabase { db in
+            try execute(db, """
+                CREATE TABLE IF NOT EXISTS account_sync (
+                    scope BLOB NOT NULL, category INTEGER NOT NULL, lookup BLOB NOT NULL,
+                    sequence INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL,
+                    PRIMARY KEY(scope,category,lookup)
+                );
+                CREATE INDEX IF NOT EXISTS account_sync_order ON account_sync(scope,category,sequence);
+                CREATE TABLE IF NOT EXISTS account_sync_key (
+                    id INTEGER PRIMARY KEY CHECK(id=1), verifier BLOB NOT NULL
+                );
+                """)
+            try statement(db, "INSERT OR IGNORE INTO account_sync_key(id,verifier) VALUES(1,?)") { stmt in
+                try bind(stmt, 1, digest("YouDo sync key/" + backing.file.lastPathComponent))
+                guard try !step(stmt) else { throw WorkspaceError.storage }
+            }
+            try verifyKey(db)
+            try put(db, .settings, "enabled", true)
+        }
+    }
+
+    func isEnabled() throws -> Bool {
+        guard FileManager.default.fileExists(atPath: backing.file.path) else { return false }
+        return try backing.withDatabase { db in
+            let exists = try statement(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_sync'") {
+                try step($0)
+            }
+            guard exists else { return false }
+            try verifyKey(db)
+            return try rows(db, .settings, as: Bool.self).first == true
+        }
+    }
+
+    func load() throws -> SyncReplica {
+        try transaction(write: false) { db in
+            try verifyKey(db)
+            return try SyncReplica(baseline: rows(db, .baseline, as: SyncBaseline.self).first,
+                            nodes: rows(db, .nodes, as: SyncRow.self), metadata: rows(db, .metadata, as: SyncValue.self),
+                            actions: rows(db, .actions, as: SyncAction.self), tombstones: rows(db, .tombstones, as: SyncRow.self))
+        }
+    }
+
+    func enqueue(_ draft: SyncAction) throws -> SyncAction {
+        try transaction { db in
+            try add(db, draft)
+        }
+    }
+
+    func update(_ action: SyncAction) throws {
+        try transaction { db in
+            try put(db, .actions, String(action.sequence), action, sequence: action.sequence)
+        }
+    }
+
+    func remove(_ sequence: Int64, onlyUnsent: UUID? = nil) throws {
+        try transaction { db in
+            if let onlyUnsent {
+                let action = try rows(db, .actions, as: SyncAction.self).first { $0.sequence == sequence }
+                guard let action, action.id == onlyUnsent, action.frozen == nil else { throw WorkspaceError.changed }
+            }
+            try delete(db, .actions, String(sequence))
+        }
+    }
+
+    func discardPending() throws { try transaction { try delete($0, .actions) } }
+
+    func startTraversal() throws { try transaction { try delete($0, .staging) } }
+
+    func stage(_ index: Int, data: Data) throws {
+        try transaction { try put($0, .staging, String(index), data, sequence: Int64(index)) }
+    }
+
+    func install(_ final: SyncPage, migrate: ((SyncReplica) throws -> [SyncAction])? = nil) throws {
+        guard let cursor = final.cursor else { throw AccountError.invalidResponse }
+        try transaction { db in
+            let data = try rows(db, .staging, as: Data.self)
+            guard data.count == final.pageIndex + 1 else { throw AccountError.invalidResponse }
+            if final.mode == "snapshot" {
+                try delete(db, .nodes)
+                try delete(db, .metadata)
+                try delete(db, .tombstones)
+            }
+            for raw in data {
+                let page = try JSONDecoder().decode(SyncPage.self, from: raw)
+                guard page.readId == final.readId else { throw AccountError.invalidResponse }
+                for row in page.changes {
+                    if row.deleted {
+                        try delete(db, .nodes, row.key)
+                        try put(db, .tombstones, row.key, row)
+                        if row.kind == .list {
+                            try delete(db, .metadata, "content/" + row.id)
+                            try delete(db, .metadata, "order/tasks/\(row.id)/open")
+                            try delete(db, .metadata, "order/tasks/\(row.id)/done")
+                        }
+                        if row.kind == .group { try delete(db, .metadata, "order/lists/\(row.id)/all") }
+                    } else { try put(db, .nodes, row.key, row); try delete(db, .tombstones, row.key) }
+                }
+                for item in page.metadata { try put(db, .metadata, Self.metadataKey(item), item) }
+            }
+            let baseline = SyncBaseline(generation: final.generation, cursor: cursor, through: final.through)
+            if final.mode == "snapshot" && scope == "personal" {
+                let confirmed = try SyncReplica(baseline: baseline, nodes: rows(db, .nodes, as: SyncRow.self),
+                                                metadata: rows(db, .metadata, as: SyncValue.self), actions: [])
+                _ = try confirmed.workspace()
+                if let migrate {
+                    let actions = try migrate(confirmed)
+                    for (index, var action) in actions.enumerated() {
+                        action.sequence = Int64(index - actions.count)
+                        try put(db, .actions, String(action.sequence), action, sequence: action.sequence)
+                    }
+                }
+            }
+            for var action in try rows(db, .actions, as: SyncAction.self) {
+                if let generation = action.generation, generation != final.generation {
+                    action.problem = "generation_changed"
+                    try put(db, .actions, String(action.sequence), action, sequence: action.sequence)
+                } else if let receipt = action.receipt, receipt.committedThrough <= final.through {
+                    try delete(db, .actions, String(action.sequence))
+                }
+            }
+            try put(db, .baseline, "active", baseline)
+            try delete(db, .staging)
+        }
+    }
+
+    static func metadataKey(_ item: SyncValue) -> String {
+        switch item["kind"].text {
+        case "order": ["order", item["collection"].text ?? "", item["scopeId"].text ?? "", item["section"].text ?? ""].joined(separator: "/")
+        case "content": "content/" + (item["listId"].text ?? "")
+        default: "listInfo"
+        }
+    }
+
+    private func add(_ db: OpaquePointer?, _ draft: SyncAction) throws -> SyncAction {
+        let sequence: Int64 = try statement(db, "SELECT coalesce(max(sequence),0)+1 FROM account_sync WHERE scope=? AND category=?") { stmt in
+            try bindScope(stmt, .actions)
+            guard try step(stmt) else { throw WorkspaceError.storage }
+            return sqlite3_column_int64(stmt, 0)
+        }
+        var action = draft
+        action.sequence = sequence
+        try put(db, .actions, String(sequence), action, sequence: sequence)
+        return action
+    }
+
+    private func transaction<T>(write: Bool = true, _ work: (OpaquePointer?) throws -> T) throws -> T {
+        try backing.withDatabase { db in
+            try execute(db, write ? "BEGIN IMMEDIATE" : "BEGIN")
+            do {
+                let value = try work(db)
+                try execute(db, "COMMIT")
+                return value
+            } catch {
+                try? execute(db, "ROLLBACK")
+                throw error
+            }
+        }
+    }
+
+    private func digest(_ string: String) -> Data {
+        Data(HMAC<SHA256>.authenticationCode(for: Data(string.utf8), using: backing.key))
+    }
+
+    private func verifyKey(_ db: OpaquePointer?) throws {
+        try statement(db, "SELECT verifier FROM account_sync_key WHERE id=1") { stmt in
+            guard try step(stmt), let stored = sqlite3_column_blob(stmt, 0),
+                  Data(bytes: stored, count: Int(sqlite3_column_bytes(stmt, 0))) ==
+                    digest("YouDo sync key/" + backing.file.lastPathComponent)
+            else { throw WorkspaceError.storage }
+        }
+    }
+
+    private func context(_ table: Table, _ key: Data) -> Data {
+        Data("YouDo account sync v1/\(backing.file.lastPathComponent)/\(scope)/\(table.rawValue)/".utf8) + key
+    }
+
+    private func put<T: Encodable>(_ db: OpaquePointer?, _ table: Table, _ id: String, _ value: T, sequence: Int64 = 0) throws {
+        let key = digest(id)
+        let data = try JSONEncoder().encode(value)
+        guard let payload = try AES.GCM.seal(data, using: backing.key, authenticating: context(table, key)).combined else {
+            throw WorkspaceError.storage
+        }
+        try statement(db, """
+            INSERT INTO account_sync(scope,category,lookup,sequence,payload) VALUES(?,?,?,?,?)
+            ON CONFLICT(scope,category,lookup) DO UPDATE SET sequence=excluded.sequence,payload=excluded.payload
+            """) { stmt in
+            try bindScope(stmt, table)
+            try bind(stmt, 3, key)
+            guard sqlite3_bind_int64(stmt, 4, sequence) == SQLITE_OK else { throw WorkspaceError.storage }
+            try bind(stmt, 5, payload)
+            guard try !step(stmt) else { throw WorkspaceError.storage }
+        }
+    }
+
+    private func delete(_ db: OpaquePointer?, _ table: Table, _ id: String? = nil) throws {
+        let sql = "DELETE FROM account_sync WHERE scope=? AND category=?" + (id == nil ? "" : " AND lookup=?")
+        try statement(db, sql) { stmt in
+            try bindScope(stmt, table)
+            if let id { try bind(stmt, 3, digest(id)) }
+            guard try !step(stmt) else { throw WorkspaceError.storage }
+        }
+    }
+
+    private func rows<T: Decodable>(_ db: OpaquePointer?, _ table: Table, as type: T.Type) throws -> [T] {
+        try statement(db, "SELECT lookup,payload FROM account_sync WHERE scope=? AND category=? ORDER BY sequence,lookup") { stmt in
+            try bindScope(stmt, table)
+            var found = [T]()
+            while try step(stmt) {
+                guard let key = sqlite3_column_blob(stmt, 0), let bytes = sqlite3_column_blob(stmt, 1) else { throw WorkspaceError.storage }
+                let lookup = Data(bytes: key, count: Int(sqlite3_column_bytes(stmt, 0)))
+                let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 1)))
+                let plain = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: backing.key,
+                                             authenticating: context(table, lookup))
+                found.append(try JSONDecoder().decode(type, from: plain))
+            }
+            return found
+        }
+    }
+
+    private func bindScope(_ stmt: OpaquePointer?, _ table: Table) throws {
+        try bind(stmt, 1, digest(scope))
+        guard sqlite3_bind_int(stmt, 2, table.rawValue) == SQLITE_OK else { throw WorkspaceError.storage }
+    }
+
+    private func bind(_ stmt: OpaquePointer?, _ column: Int32, _ data: Data) throws {
+        let status = data.withUnsafeBytes { bytes in
+            sqlite3_bind_blob(stmt, column, bytes.baseAddress, Int32(bytes.count), transient)
+        }
+        guard status == SQLITE_OK else { throw WorkspaceError.storage }
+    }
+
+    private func step(_ stmt: OpaquePointer?) throws -> Bool {
+        switch sqlite3_step(stmt) {
+        case SQLITE_ROW: true
+        case SQLITE_DONE: false
+        default: throw WorkspaceError.storage
+        }
+    }
+
+    private func statement<T>(_ db: OpaquePointer?, _ sql: String, _ work: (OpaquePointer?) throws -> T) throws -> T {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw WorkspaceError.storage }
+        defer { sqlite3_finalize(stmt) }
+        return try work(stmt)
+    }
+
+    private func execute(_ db: OpaquePointer?, _ sql: String) throws {
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw WorkspaceError.storage }
+    }
+}

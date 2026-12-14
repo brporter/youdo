@@ -1,0 +1,11 @@
+{
+  "patch": {"completedAt":1797175504000},
+  "reopen": {"completedAt":null},
+  "precondition": "\"42\"",
+  "rejectedPreconditions": ["42", "W/\"42\"", "*", "\"42\", \"43\"", "\"-1\"", "\"9223372036854775808\""],
+  "acknowledgment": {
+    "mutationId":"18cdb7dc-6148-48aa-adb1-35a22f2f6e50",
+    "committedThrough":"108",
+    "affected":[{"kind":"task","id":"t7","version":"108","deleted":false}]
+  }
+}

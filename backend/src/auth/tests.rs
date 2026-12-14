@@ -25,6 +25,7 @@ fn session_credentials_and_cookie_attributes() {
 async fn account_lifecycle_and_atomic_workspace_updates(pool: PgPool) {
     let auth = Auth {
         origin: "https://youdo.example".into(),
+        base_path: String::new(),
         pool: pool.clone(),
         providers: Arc::new(vec![]),
         development_login: false,
@@ -160,6 +161,7 @@ async fn development_sign_in_requires_opt_in_and_same_origin(pool: PgPool) {
     let mut auth = Auth {
         pool,
         origin: origin.into(),
+        base_path: String::new(),
         development_login: false,
         legacy_key: None,
         providers: Arc::new(vec![]),

@@ -1,0 +1,14 @@
+services:
+  workspace:
+    env_file:
+      - path: "${YOUDO_TUNNEL_AUTH_FILE:-${HOME}/.config/youdo-local/local-auth.env}"
+        required: false
+    environment:
+      YOUDO_BASE_URL: https://local.getyoudo.com
+      YOUDO_BASE_PATH: "/${YOUDO_TUNNEL_USER:?Set YOUDO_TUNNEL_USER to your VM login}"
+      YOUDO_BIND: 0.0.0.0:8080
+      YOUDO_DEV_LOGIN: "0"
+      YOUDO_WEB_ROOT: /workspaces/YouDo/backend/target/youdo-tunnel-web
+  db:
+    ports:
+      - "127.0.0.1:8180:8080"
