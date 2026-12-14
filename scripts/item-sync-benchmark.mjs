@@ -26,7 +26,7 @@ async function call(path, { method = 'GET', body, match, type = 'application/jso
   const bytes = Buffer.from(await response.arrayBuffer());
   const elapsedMs = performance.now() - start;
   const requestBytes = body instanceof Uint8Array ? body.length : Buffer.byteLength(body ?? '');
-  const result = { elapsedMs, requestBytes, responseBytes: bytes.length, status: response.status };
+  const result = { elapsedMs, requestBytes, responseBytes: bytes.length, status: response.status, requestId: response.headers.get('X-Request-ID') };
   if (response.ok) result.data = JSON.parse(bytes);
   return result;
 }
@@ -105,6 +105,9 @@ for (let i = 0; i < 120; i++) {
   assert(pull.responseBytes < 4096 && delta.changes.length === 1);
   assert.equal(delta.changes[0].id, 't7');
   cursor = delta.cursor;
+  if (i === 20) {
+    console.log(JSON.stringify({ protocol: 'v2', action: 'trace-sample', write, pull }));
+  }
   if (i >= 20) totals.push({ write, pull });
 }
 const { data: idle, ...sample } = await call('/v2/changes?cursor=' + encodeURIComponent(cursor));

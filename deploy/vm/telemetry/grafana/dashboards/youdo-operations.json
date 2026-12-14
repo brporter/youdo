@@ -1,0 +1,1602 @@
+{
+  "uid": "youdo-phase1",
+  "title": "YouDo operations",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "browser",
+  "links": [
+    {
+      "title": "Request lookup",
+      "type": "link",
+      "url": "/admin/telemetry/find"
+    }
+  ],
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "15s",
+      "30s",
+      "1m",
+      "5m"
+    ],
+    "quick_ranges": [
+      "15m",
+      "1h",
+      "6h",
+      "24h",
+      "7d"
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "traceId",
+        "type": "textbox",
+        "label": "Request ID",
+        "query": "00000000000000000000000000000000",
+        "current": {
+          "value": "00000000000000000000000000000000",
+          "text": "00000000000000000000000000000000"
+        }
+      },
+      {
+        "name": "protocol",
+        "label": "Protocol",
+        "type": "custom",
+        "includeAll": true,
+        "allValue": ".*",
+        "query": "v1,v2,common",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "result",
+        "label": "Result",
+        "type": "custom",
+        "includeAll": true,
+        "allValue": ".*",
+        "query": "success,failed,other",
+        "current": {
+          "text": "success",
+          "value": "success"
+        }
+      },
+      {
+        "name": "operation",
+        "label": "Operation",
+        "type": "custom",
+        "includeAll": true,
+        "allValue": ".*",
+        "query": "task_create,task_update,task_read,task_delete,list_create,list_update,list_read,list_remove,group_create,group_update,group_read,group_remove,list_share,share_accept,share_revoke,share_catalog,workspace_read,workspace_write,shared_list_read,shared_list_write,command_unknown,task_complete_recurring,task_reopen_recurring,task_move,list_move,group_move,task_restore,snapshot_read,changes_read,page_read,upload_start,upload_part,upload_commit,session_read,workspace_claim,capabilities_read,auth_other,api_other,batch_write",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Backend RPS",
+      "description": "Completed Axum application responses per second, including errors, retries, polling and non-browser clients. Current rolling rate. Gaps indicate missing or stale samples.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "(sum(rate(youdo_http_requests_total{job=\"youdo\",traffic=\"app\"}[$__rate_interval]))) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Frontend RPS",
+      "description": "Reported JavaScript attempts per second at receipt time, over two minutes. Batching and offline reporting delay counts. Closed tabs, blockers and disabled reporting leave gaps.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "No reports",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "(sum(rate(youdo_browser_attempts_total{job=\"youdo\"}[2m]))) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "New sign-ups",
+      "description": "Estimated accounts created from committed signup counts during the selected range. Existing accounts predate measurement. Missing or stale reads leave gaps.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "(sum(increase(youdo_account_signups_total{job=\"youdo\"}[$__range]))) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1)) and on() ((time() - max(youdo_signup_refresh_seconds{job=\"youdo\"}) < 60))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Total HTTP operations",
+      "description": "Estimated from counters for the selected interval. One completed application HTTP attempt, including reads, polling, writes, retries, replays and rejections. Gaps indicate stale or missing samples.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "(sum(increase(youdo_http_requests_total{job=\"youdo\",traffic=\"app\"}[$__range]))) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Failed HTTP operations",
+      "description": "Estimated application HTTP operations with 4xx or 5xx responses over the selected range. Zero means a fresh total with no failures observed.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "((sum(increase(youdo_http_requests_total{job=\"youdo\",traffic=\"app\",status=~\"[45]..\"}[$__range]))) or on() (0 * (sum(increase(youdo_http_requests_total{job=\"youdo\",traffic=\"app\"}[$__range]))))) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Server error percentage",
+      "description": "Estimated percentage of application responses with a 5xx during the selected interval. Gaps indicate zero traffic or missing or stale samples.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "(((100 * sum(increase(youdo_http_requests_total{job=\"youdo\",traffic=\"app\",status=~\"5..\"}[$__range]))) or on() (0 * (sum(increase(youdo_http_requests_total{job=\"youdo\",traffic=\"app\"}[$__range]))))) / (sum(increase(youdo_http_requests_total{job=\"youdo\",traffic=\"app\"}[$__range])) > 0)) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Backend RPS by traffic class",
+      "description": "All completed Axum responses per second, including application, static, system and telemetry responses. Gaps indicate missing samples.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 11,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (traffic) (rate(youdo_http_requests_total{job=\"youdo\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{traffic}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Frontend RPS by operation",
+      "description": "Reported JavaScript attempts per second by call site over two minutes. Gaps indicate no reports received.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 11,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "No reports"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (operation) (rate(youdo_browser_attempts_total{job=\"youdo\"}[2m]))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{operation}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Request status breakdown",
+      "description": "Completed application responses per second by HTTP status. Each code identifies a separate series. Gaps indicate missing samples.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "No data",
+          "custom": {
+            "stacking": {
+              "mode": "normal",
+              "group": "HTTP"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^HTTP 4[0-9]{2}$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^HTTP 5[0-9]{2}$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (status) (rate(youdo_http_requests_total{job=\"youdo\",traffic=\"app\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "HTTP {{status}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Browser failures",
+      "description": "Reported JavaScript failures per second by outcome at receipt time over two minutes. Gaps indicate no reports for the outcome.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 19,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "noValue": "No reports"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (outcome) (rate(youdo_browser_results_total{job=\"youdo\",outcome=~\"client_error|server_error|network|timeout|aborted|other\"}[2m]))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Server time to headers",
+      "description": "Estimated application p50, p95 and p99. Includes authorization and handler work until response headers. Gaps indicate missing samples.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(youdo_http_duration_seconds_bucket{job=\"youdo\",traffic=\"app\"}[$__rate_interval])))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(youdo_http_duration_seconds_bucket{job=\"youdo\",traffic=\"app\"}[$__rate_interval])))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "p95"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(youdo_http_duration_seconds_bucket{job=\"youdo\",traffic=\"app\"}[$__rate_interval])))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Internal phase p95",
+      "description": "Estimated p95 for fixed database and upstream phases. Transaction begin includes acquisition and BEGIN. Gaps indicate no samples for the phase.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le,phase) (rate(youdo_phase_duration_seconds_bucket{job=\"youdo\"}[$__rate_interval])))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{phase}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Status table",
+      "description": "Estimated response counts per exact HTTP status over the selected range. Blank means no samples for that code.",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 59,
+        "w": 24,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sort_desc(sum by (status) (increase(youdo_http_requests_total{job=\"youdo\",traffic=\"app\"}[$__range])))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Routes with failed HTTP operations",
+      "description": "Top ten route and status pairs for application 4xx and 5xx responses. Estimated counts over the selected range. Blank means no matching samples.",
+      "type": "barchart",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "topk(10, sum by (route,status) (increase(youdo_http_requests_total{job=\"youdo\",traffic=\"app\",status=~\"[45]..\"}[$__range])))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{route}} \u00b7 {{status}}"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "New sign-ups over time",
+      "description": "Estimated committed accounts per hour from fifteen-minute windows. Missing or stale database reads leave gaps.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 35,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "3600 * sum(rate(youdo_account_signups_total{job=\"youdo\"}[15m])) and on() ((time() - max(youdo_signup_refresh_seconds{job=\"youdo\"}) < 60))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "Reporting health",
+      "description": "Estimated browser batches received over the selected range, by acceptance result. An empty result means no samples.",
+      "type": "barchart",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 43,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (result) (increase(youdo_browser_batches_total{job=\"youdo\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "Data freshness",
+      "description": "Seconds since app export and last successful signup read. Data is stale after 60 seconds, when the heartbeat is absent, or when the app scrape is down.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 3
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Data stale"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "Fresh",
+                        "color": "green"
+                      },
+                      "1": {
+                        "text": "Data stale",
+                        "color": "red"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"})",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Application export"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "time() - max(youdo_signup_refresh_seconds{job=\"youdo\"})",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Signup refresh"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "(0 * ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))) or on() vector(1)",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Data stale"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "Scrape health",
+      "description": "Prometheus target state at the selected end time. Zero means the scrape failed. A missing row means the target was absent.",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 43,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "up{job=~\"youdo|youdo-collector|youdo-tempo|youdo-prometheus\"}",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "title": "Cancellations before headers",
+      "description": "Estimated request futures dropped before Axum built headers in the selected window. Empty means no samples for the traffic class.",
+      "type": "barchart",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 51,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (traffic) (increase(youdo_http_cancelled_total{job=\"youdo\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{traffic}}"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "Telemetry delivery",
+      "description": "Collector counters estimate refusals, failed sends and queue drops over the selected range. Failed sends may be retried. Queue occupancy is a percent. Gaps mean the signal was unavailable.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 51,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trace queue occupancy"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(otelcol_receiver_refused_spans{job=\"youdo-collector\"}[$__range]))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Refused spans"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(otelcol_exporter_send_failed_spans{job=\"youdo-collector\"}[$__range]))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Span send failures"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(otelcol_exporter_enqueue_failed_spans{job=\"youdo-collector\"}[$__range]))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Span queue drops"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(otelcol_receiver_refused_metric_points{job=\"youdo-collector\"}[$__range]))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Refused metric points"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(otelcol_exporter_send_failed_metric_points{job=\"youdo-collector\"}[$__range]))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Metric send failures"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "100 * max(otelcol_exporter_queue_size{job=\"youdo-collector\"} / (otelcol_exporter_queue_capacity{job=\"youdo-collector\"} > 0))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Trace queue occupancy"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "Find a request",
+      "description": "Copy X-Request-ID from the API response in Network. Paste the 32-character ID and apply. Expand spans to check route, status, revision, timing and body sizes. Compare retries separately. No trace found? Check the ID and retry after export. Production retention is 24 hours. Local retention is four hours. Use Request lookup to validate the ID before opening the panel.",
+      "type": "traces",
+      "datasource": {
+        "type": "tempo",
+        "uid": "youdo-tempo"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 68,
+        "w": 24,
+        "h": 15
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No trace found. Check the ID and retry after export."
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "youdo-tempo"
+          },
+          "queryType": "traceId",
+          "query": "$traceId"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "Recent slow or failed requests",
+      "description": "Tempo search for slow or failed YouDo server spans. Up to 20 results from the last 15 minutes of the selected range. Blank means no matching traces.",
+      "type": "table",
+      "datasource": {
+        "type": "tempo",
+        "uid": "youdo-tempo"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 83,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "traceID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Find this request",
+                    "url": "?var-traceId=${__value.raw}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "youdo-tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ resource.service.name = \"youdo-api\" && kind = server && (status = error || duration > 1s) }",
+          "limit": 20
+        }
+      ],
+      "timeFrom": "15m"
+    },
+    {
+      "id": 23,
+      "title": "Body bytes by operation",
+      "description": "Application body bytes measured by Axum over the selected range. V1 edit labels are client estimates for full snapshots. Missing directions are blank. The p95 is a bucket estimate. Check sample counts and the 16 MiB highest finite bucket when interpreting it.",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 91,
+        "w": 24,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/bytes$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Request measured"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) / (sum by (protocol,operation) (increase(youdo_http_request_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) > 0), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Request mean bytes"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "label_join(histogram_quantile(0.95, sum by (le,protocol,operation) (increase(youdo_http_request_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range]))), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Request p95 bytes"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Request total bytes"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Response measured"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) / (sum by (protocol,operation) (increase(youdo_http_response_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) > 0), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Response mean bytes"
+        },
+        {
+          "refId": "G",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "label_join(histogram_quantile(0.95, sum by (le,protocol,operation) (increase(youdo_http_response_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range]))), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Response p95 bytes"
+        },
+        {
+          "refId": "H",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Response total bytes"
+        },
+        {
+          "refId": "I",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) - sum by (protocol,operation) (increase(youdo_http_request_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\",le=~\"16777216|1[.]6777216e[+]07\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Request bodies over 16 MiB"
+        },
+        {
+          "refId": "J",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) - sum by (protocol,operation) (increase(youdo_http_response_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\",le=~\"16777216|1[.]6777216e[+]07\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Response bodies over 16 MiB"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "body_key",
+            "mode": "outerTabular"
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "body_key",
+                "Value #A",
+                "Value #B",
+                "Value #C",
+                "Value #D",
+                "Value #E",
+                "Value #F",
+                "Value #G",
+                "Value #H",
+                "Value #I",
+                "Value #J"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "body_key": "Protocol \u00b7 Operation",
+              "Value #A": "Request measured",
+              "Value #B": "Request mean bytes",
+              "Value #C": "Request p95 bytes",
+              "Value #D": "Request total bytes",
+              "Value #E": "Response measured",
+              "Value #F": "Response mean bytes",
+              "Value #G": "Response p95 bytes",
+              "Value #H": "Response total bytes",
+              "Value #I": "Request bodies over 16 MiB",
+              "Value #J": "Response bodies over 16 MiB"
+            }
+          }
+        }
+      ],
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "Response total bytes",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 24,
+      "title": "Request bytes/s",
+      "description": "Application request body bytes per second by operation and protocol. Snapshot writes count the whole body. Gaps indicate missing samples. Wire usage can differ.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 102,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (protocol,operation) (rate(youdo_http_request_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\",operation=~\"$operation\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{protocol}} \u00b7 {{operation}}"
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "title": "Response bytes/s",
+      "description": "Application response body bytes per second by operation and protocol. Known lengths measure the planned body. Gaps indicate missing samples. Wire usage can differ.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 102,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (protocol,operation) (rate(youdo_http_response_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\",operation=~\"$operation\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{protocol}} \u00b7 {{operation}}"
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "title": "Unmeasured bodies",
+      "description": "Estimated application requests and responses with unknown body size. Includes every status class. Blank means no samples.",
+      "type": "barchart",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 110,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (direction,reason) (increase(youdo_http_body_unmeasured_total{job=\"youdo\",operation=~\"$operation\",protocol=~\"$protocol\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{direction}} \u00b7 {{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "title": "SMTP2GO invitation emails",
+      "description": "Estimated counts over the selected interval. Total attempts includes resends. A resend reissues an expired invitation. Success means SMTP2GO accepted the message. Failures include provider, transport and response errors.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(youdo_mail_attempts_total{job=\"youdo\",provider=\"smtp2go\"}[$__range])) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Total attempts"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(youdo_mail_results_total{job=\"youdo\",provider=\"smtp2go\",outcome=\"failure\"}[$__range])) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Failures"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(youdo_mail_results_total{job=\"youdo\",provider=\"smtp2go\",outcome=\"success\"}[$__range])) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Successes"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(youdo_mail_attempts_total{job=\"youdo\",provider=\"smtp2go\",kind=\"resend\"}[$__range])) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Resends"
+        }
+      ],
+      "options": {
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      }
+    }
+  ]
+}

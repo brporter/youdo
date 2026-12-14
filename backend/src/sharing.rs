@@ -1,3 +1,4 @@
+use crate::telemetry::{self, MailKind};
 mod mail;
 use crate::{
     WORKSPACE_LIMIT,
@@ -53,7 +54,8 @@ async fn catalog(
     State(s): State<Sharing>,
     Extension(account): Extension<Account>,
 ) -> Result<Json<Value>> {
-    let mut tx = s.pool.begin().await.map_err(unavailable)?;
+    telemetry::internal("share.catalog", async {
+    let mut tx = telemetry::client("db.begin", s.pool.begin()).await.map_err(unavailable)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await
@@ -62,13 +64,14 @@ async fn catalog(
         let rows = sync::normalized_catalog(&mut tx, account.id)
             .await
             .map_err(unavailable)?;
-        tx.commit().await.map_err(unavailable)?;
+        telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
         return Ok(Json(json!(rows)));
     }
     let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id::text,'listId',s.list_id,'name',l->>'name','sort',l->>'sort','owned',s.owner_id=$1,'email',CASE WHEN s.owner_id=$1 THEN s.email END,'pending',s.recipient_id IS NULL) FROM list_shares s JOIN account_workspaces w ON w.account_id=s.owner_id CROSS JOIN LATERAL jsonb_array_elements(w.document->'lists') l WHERE l->>'id'=s.list_id AND (s.owner_id=$1 OR s.recipient_id=$1) AND (s.recipient_id IS NOT NULL OR s.expires_at>now()) ORDER BY s.id")
         .bind(account.id).fetch_all(&mut *tx).await.map_err(unavailable)?;
-    tx.commit().await.map_err(unavailable)?;
+    telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
     Ok(Json(json!(rows)))
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -83,6 +86,7 @@ async fn invite(
     Extension(account): Extension<Account>,
     Json(input): Json<Invitation>,
 ) -> Result<StatusCode> {
+    telemetry::internal("share.invite", async {
     let email = input.email.trim().to_ascii_lowercase();
     if email.len() > 254
         || !email.is_ascii()
@@ -97,7 +101,7 @@ async fn invite(
     }
     let mailer = s.mailer.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let token = auth::new_session()?;
-    let mut tx = s.pool.begin().await.map_err(unavailable)?;
+    let mut tx = telemetry::client("db.begin", s.pool.begin()).await.map_err(unavailable)?;
     let rows = sync::legacy_mode(&mut tx, true).await?;
     let sql = if rows {
         "SELECT l.value->>'name' FROM account_workspaces w JOIN workspace_lists l ON l.owner_id=w.account_id
@@ -114,7 +118,18 @@ async fn invite(
         .map_err(unavailable)?
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    sqlx::query("INSERT INTO list_shares(owner_id,list_id,email,token_hash,expires_at) VALUES($1,$2,$3,$4,now()+interval '7 days') ON CONFLICT(owner_id,list_id,email) DO UPDATE SET token_hash=excluded.token_hash,expires_at=excluded.expires_at WHERE list_shares.recipient_id IS NULL AND list_shares.expires_at<=now() RETURNING id")
+    // The statement snapshot contains an existing invite only when this send renews it.
+    let renewed: bool = sqlx::query_scalar(
+        "WITH issued AS (
+            INSERT INTO list_shares(owner_id,list_id,email,token_hash,expires_at)
+            VALUES($1,$2,$3,$4,now()+interval '7 days')
+            ON CONFLICT(owner_id,list_id,email) DO UPDATE
+            SET token_hash=excluded.token_hash,expires_at=excluded.expires_at
+            WHERE list_shares.recipient_id IS NULL AND list_shares.expires_at<=now()
+            RETURNING id
+        )
+        SELECT EXISTS (SELECT 1 FROM list_shares WHERE list_shares.id=issued.id) FROM issued",
+    )
         .bind(account.id).bind(input.list_id).bind(&email).bind(auth::digest(&token).as_slice())
         .fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or(StatusCode::CONFLICT)?;
     sqlx::query("INSERT INTO invitation_limits(owner_id,hour,sent) VALUES ($1,date_trunc('hour',now()),1)
@@ -122,12 +137,14 @@ async fn invite(
         WHERE invitation_limits.hour<>excluded.hour OR invitation_limits.sent<20 RETURNING sent")
         .bind(account.id).fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or(StatusCode::TOO_MANY_REQUESTS)?;
     let message = InvitationEmail::new(&name, &format!("{}/#invite={token}", s.public_base));
+    let kind = if renewed { MailKind::Resend } else { MailKind::Initial };
     mailer
-        .send(&email, &message)
+        .send(&email, &message, kind)
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    tx.commit().await.map_err(unavailable)?;
+    telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
     Ok(StatusCode::CREATED)
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -140,7 +157,8 @@ async fn accept(
     Extension(account): Extension<Account>,
     Json(input): Json<Redemption>,
 ) -> Result<Json<Value>> {
-    let mut tx = s.pool.begin().await.map_err(unavailable)?;
+    telemetry::internal("share.accept", async {
+    let mut tx = telemetry::client("db.begin", s.pool.begin()).await.map_err(unavailable)?;
     sync::legacy_mode(&mut tx, true).await?;
     let hash = auth::digest(input.token);
     let owner: Option<i64> = sqlx::query_scalar(
@@ -158,8 +176,9 @@ async fn accept(
         .map_err(unavailable)?;
     let id: i64 = sqlx::query_scalar("UPDATE list_shares SET recipient_id=$1,token_hash=NULL WHERE token_hash=$2 AND recipient_id IS NULL AND expires_at>now() AND owner_id<>$1 RETURNING id")
         .bind(account.id).bind(hash.as_slice()).fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or(StatusCode::NOT_FOUND)?;
-    tx.commit().await.map_err(unavailable)?;
+    telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
     Ok(Json(json!({"id":id.to_string()})))
+    }).await
 }
 
 async fn revoke(
@@ -167,22 +186,29 @@ async fn revoke(
     Extension(account): Extension<Account>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
-    let mut tx = s.pool.begin().await.map_err(unavailable)?;
-    sync::legacy_mode(&mut tx, true).await?;
-    sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
-        .bind(account.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(unavailable)?;
-    sqlx::query("DELETE FROM list_shares WHERE id=$1 AND owner_id=$2 RETURNING id")
-        .bind(id)
-        .bind(account.id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(unavailable)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    tx.commit().await.map_err(unavailable)?;
-    Ok(StatusCode::NO_CONTENT)
+    telemetry::internal("share.revoke", async {
+        let mut tx = telemetry::client("db.begin", s.pool.begin())
+            .await
+            .map_err(unavailable)?;
+        sync::legacy_mode(&mut tx, true).await?;
+        sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
+            .bind(account.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+        sqlx::query("DELETE FROM list_shares WHERE id=$1 AND owner_id=$2 RETURNING id")
+            .bind(id)
+            .bind(account.id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(unavailable)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        telemetry::client("db.commit", tx.commit())
+            .await
+            .map_err(unavailable)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 #[derive(sqlx::FromRow)]
@@ -218,7 +244,8 @@ async fn read(
     Extension(account): Extension<Account>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>> {
-    let mut tx = s.pool.begin().await.map_err(unavailable)?;
+    telemetry::internal("share.read", async {
+    let mut tx = telemetry::client("db.begin", s.pool.begin()).await.map_err(unavailable)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await
@@ -233,7 +260,7 @@ async fn read(
              FROM workspace_tasks t LEFT JOIN workspace_tasks successor ON (successor.owner_id,successor.list_id,successor.id)=(t.owner_id,t.list_id,t.successor_id)
              WHERE t.owner_id=$1 AND t.list_id=$2 ORDER BY t.position")
             .bind(owner).bind(list).fetch_all(&mut *tx).await.map_err(unavailable)?;
-        tx.commit().await.map_err(unavailable)?;
+        telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
         return Ok(Json(json!({"revision":revision,"tasks":tasks})));
     }
     let shared = sqlx::query_as::<_, Shared>(select_shared!(""))
@@ -243,10 +270,11 @@ async fn read(
         .await
         .map_err(unavailable)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    tx.commit().await.map_err(unavailable)?;
+    telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
     Ok(Json(
         json!({"revision":shared.revision,"tasks":projection(&shared)}),
     ))
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -261,102 +289,109 @@ async fn save(
     Path(id): Path<i64>,
     Json(input): Json<TaskUpdate>,
 ) -> Result<Json<Value>> {
-    let mut tx = s.pool.begin().await.map_err(unavailable)?;
-    let rows = sync::legacy_mode(&mut tx, true).await?;
-    let owner: Option<i64> =
-        sqlx::query_scalar("SELECT owner_id FROM list_shares WHERE id=$1 AND recipient_id=$2")
+    telemetry::internal("share.save", async {
+        let mut tx = telemetry::client("db.begin", s.pool.begin())
+            .await
+            .map_err(unavailable)?;
+        let rows = sync::legacy_mode(&mut tx, true).await?;
+        let owner: Option<i64> =
+            sqlx::query_scalar("SELECT owner_id FROM list_shares WHERE id=$1 AND recipient_id=$2")
+                .bind(id)
+                .bind(account.id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(unavailable)?;
+        sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
+            .bind(owner.ok_or(StatusCode::NOT_FOUND)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+        let mut shared = sqlx::query_as::<_, Shared>(select_shared!(" FOR UPDATE OF w,s"))
             .bind(id)
             .bind(account.id)
             .fetch_optional(&mut *tx)
             .await
-            .map_err(unavailable)?;
-    sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
-        .bind(owner.ok_or(StatusCode::NOT_FOUND)?)
-        .execute(&mut *tx)
-        .await
-        .map_err(unavailable)?;
-    let mut shared = sqlx::query_as::<_, Shared>(select_shared!(" FOR UPDATE OF w,s"))
-        .bind(id)
-        .bind(account.id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(unavailable)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    if input.revision != shared.revision {
-        return Err(StatusCode::CONFLICT);
-    }
-    if rows {
-        shared.document = sync::assemble(&mut tx, shared.owner_id).await?;
-    }
-    let members: std::collections::HashSet<_> =
-        input.tasks.iter().map(|t| t["id"].clone()).collect();
-    let original = shared.document["tasks"].as_array_mut().unwrap();
-    let visible_ids: HashSet<_> = original
-        .iter()
-        .filter(|t| t["listId"] == shared.list_id)
-        .map(|t| t["id"].as_str().unwrap())
-        .collect();
-    let hidden_links: HashMap<_, _> = original
-        .iter()
-        .filter(|t| {
-            t["listId"] == shared.list_id
-                && t["successorId"]
-                    .as_str()
-                    .is_some_and(|id| !visible_ids.contains(id))
-        })
-        .map(|t| (t["id"].as_str().unwrap(), t))
-        .collect();
-    let mut edits = input.tasks;
-    for task in &mut edits {
-        if task["listId"] != shared.list_id
-            || (!task["successorId"].is_null() && !members.contains(&task["successorId"]))
-        {
+            .map_err(unavailable)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if input.revision != shared.revision {
+            return Err(StatusCode::CONFLICT);
+        }
+        if rows {
+            shared.document = sync::assemble(&mut tx, shared.owner_id).await?;
+        }
+        let members: std::collections::HashSet<_> =
+            input.tasks.iter().map(|t| t["id"].clone()).collect();
+        let original = shared.document["tasks"].as_array_mut().unwrap();
+        let visible_ids: HashSet<_> = original
+            .iter()
+            .filter(|t| t["listId"] == shared.list_id)
+            .map(|t| t["id"].as_str().unwrap())
+            .collect();
+        let hidden_links: HashMap<_, _> = original
+            .iter()
+            .filter(|t| {
+                t["listId"] == shared.list_id
+                    && t["successorId"]
+                        .as_str()
+                        .is_some_and(|id| !visible_ids.contains(id))
+            })
+            .map(|t| (t["id"].as_str().unwrap(), t))
+            .collect();
+        let mut edits = input.tasks;
+        for task in &mut edits {
+            if task["listId"] != shared.list_id
+                || (!task["successorId"].is_null() && !members.contains(&task["successorId"]))
+            {
+                return Err(StatusCode::UNPROCESSABLE_ENTITY);
+            }
+            if let Some(previous) = task["id"].as_str().and_then(|id| hidden_links.get(id)) {
+                if task["completedAt"] != previous["completedAt"] {
+                    return Err(StatusCode::CONFLICT);
+                }
+                task["successorId"] = previous["successorId"].clone();
+            }
+        }
+        // Replace shared slots in place so unrelated tasks keep their relative positions.
+        let mut replacements = edits.into_iter();
+        original.retain_mut(|t| {
+            if t["listId"] != shared.list_id {
+                return true;
+            }
+            if let Some(next) = replacements.next() {
+                *t = next;
+                true
+            } else {
+                false
+            }
+        });
+        original.extend(replacements);
+        if !workspace::validate(&shared.document) {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
-        if let Some(previous) = task["id"].as_str().and_then(|id| hidden_links.get(id)) {
-            if task["completedAt"] != previous["completedAt"] {
-                return Err(StatusCode::CONFLICT);
-            }
-            task["successorId"] = previous["successorId"].clone();
+        if shared.document.to_string().len() + 64 > WORKSPACE_LIMIT {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
-    }
-    // Replace shared slots in place so unrelated tasks keep their relative positions.
-    let mut replacements = edits.into_iter();
-    original.retain_mut(|t| {
-        if t["listId"] != shared.list_id {
-            return true;
-        }
-        if let Some(next) = replacements.next() {
-            *t = next;
-            true
+        let revision = if rows {
+            sync::replace(&mut tx, shared.owner_id, &shared.document, true).await?
         } else {
-            false
-        }
-    });
-    original.extend(replacements);
-    if !workspace::validate(&shared.document) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
-    if shared.document.to_string().len() + 64 > WORKSPACE_LIMIT {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
-    }
-    let revision = if rows {
-        sync::replace(&mut tx, shared.owner_id, &shared.document, true).await?
-    } else {
-        sqlx::query(
-            "UPDATE account_workspaces SET document=$1,revision=revision+1 WHERE account_id=$2",
-        )
-        .bind(&shared.document)
-        .bind(shared.owner_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(unavailable)?;
-        shared.revision + 1
-    };
-    tx.commit().await.map_err(unavailable)?;
-    Ok(Json(
-        json!({"revision":revision,"tasks":projection(&shared)}),
-    ))
+            sqlx::query(
+                "UPDATE account_workspaces SET document=$1,revision=revision+1 WHERE account_id=$2",
+            )
+            .bind(&shared.document)
+            .bind(shared.owner_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+            shared.revision + 1
+        };
+        telemetry::client("db.commit", tx.commit())
+            .await
+            .map_err(unavailable)?;
+        Ok(Json(
+            json!({"revision":revision,"tasks":projection(&shared)}),
+        ))
+    })
+    .await
 }
 
 #[cfg(test)]

@@ -208,7 +208,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         legacy_key: None,
         providers: Arc::new(vec![google, apple, microsoft, offline]),
     };
-    let app = crate::app_router(auth, ".");
+    let app = crate::app_router(auth, ".", crate::SiteOptions::default());
     let get = async |url: &str, cookie: &str| {
         app.clone()
             .oneshot(

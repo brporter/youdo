@@ -1,10 +1,12 @@
+mod dashboard;
 mod deletion;
+pub(crate) use dashboard::{gate_listener, gate_routes, local_dashboard};
 pub(crate) mod native;
 
 use std::sync::Arc;
 
 use axum::{
-    Form, Json, Router,
+    Extension, Form, Json, Router,
     extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     middleware::Next,
@@ -17,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
-use crate::{oidc::Provider, unavailable};
+use crate::{oidc::Provider, telemetry, unavailable};
 
 const SESSION: &str = "__Host-youdo-session";
 const ATTEMPT: &str = "__Host-youdo-login";
@@ -52,6 +54,26 @@ struct SessionResponse {
     providers: Vec<&'static str>,
     #[serde(rename = "developmentLogin")]
     development_login: bool,
+    admin: bool,
+    #[serde(rename = "dashboardEnabled")]
+    dashboard_enabled: bool,
+    #[serde(rename = "browserTelemetry")]
+    browser_telemetry: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SiteFlags {
+    pub(crate) dashboard: bool,
+    pub(crate) browser: bool,
+    pub(crate) local: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct BrowserAccount {
+    #[sqlx(flatten)]
+    account: Account,
+    admin: bool,
+    local_identity: bool,
 }
 
 type ResultStatus<T> = Result<T, StatusCode>;
@@ -97,22 +119,29 @@ impl Auth {
     }
 
     async fn account(&self, jar: &CookieJar) -> ResultStatus<Option<Account>> {
-        let Some(token) = jar
-            .get(SESSION)
-            .map(Cookie::value)
-            .filter(|token| token.len() == 43)
-        else {
-            return Ok(None);
-        };
-        sqlx::query_as(
-            "SELECT a.id, a.provider FROM sessions s JOIN accounts a ON a.id = s.account_id
-             WHERE s.token_hash = $1 AND s.expires_at > now() AND (a.provider <> 'development' OR $2)",
-        )
-        .bind(digest(token).as_slice())
-        .bind(cfg!(debug_assertions) && self.development_login)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(unavailable)
+        Ok(self
+            .browser_account(jar)
+            .await?
+            .map(|session| session.account))
+    }
+
+    async fn browser_account(&self, jar: &CookieJar) -> ResultStatus<Option<BrowserAccount>> {
+        crate::telemetry::internal("auth.session", async {
+            let Some(token) = jar.get(SESSION).map(Cookie::value).filter(|token| token.len() == 43) else {
+                return Ok(None);
+            };
+            crate::telemetry::client("db.session.lookup", sqlx::query_as(
+                "SELECT a.id, a.provider, a.admin,
+                 (a.provider='development' AND a.issuer='youdo-local' AND a.subject='developer') AS local_identity
+                 FROM sessions s JOIN accounts a ON a.id = s.account_id
+                 WHERE s.token_hash = $1 AND s.expires_at > now() AND (a.provider <> 'development' OR $2)",
+            )
+            .bind(digest(token).as_slice())
+            .bind(cfg!(debug_assertions) && self.development_login)
+            .fetch_optional(&self.pool))
+            .await
+            .map_err(unavailable)
+        }).await
     }
 
     async fn ensure_account(
@@ -121,6 +150,7 @@ impl Auth {
         issuer: &str,
         subject: &str,
     ) -> ResultStatus<i64> {
+        telemetry::internal("account.ensure", async {
         let rows = crate::sync::legacy_mode(connection, true).await?;
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO accounts(provider, issuer, subject) VALUES ($1, $2, $3)
@@ -142,6 +172,7 @@ impl Auth {
         .await
         .map_err(unavailable)?;
         Ok(id)
+    }).await
     }
 
     async fn session(
@@ -151,8 +182,9 @@ impl Auth {
         subject: &str,
         previous: Option<&str>,
     ) -> ResultStatus<String> {
+        telemetry::internal("session.create", async {
         let token = new_session()?;
-        let mut transaction = self.pool.begin().await.map_err(unavailable)?;
+        let mut transaction = telemetry::client("db.begin", self.pool.begin()).await.map_err(unavailable)?;
         let id = Self::ensure_account(&mut transaction, provider, issuer, subject).await?;
         sqlx::query("DELETE FROM sessions WHERE expires_at <= now() OR token_hash = $1")
             .bind(previous.map(digest).as_ref().map(<[u8; 32]>::as_slice))
@@ -162,8 +194,9 @@ impl Auth {
         sqlx::query("INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ($1, $2, now() + interval '7 days')")
             .bind(digest(&token).as_slice()).bind(id)
             .execute(&mut *transaction).await.map_err(unavailable)?;
-        transaction.commit().await.map_err(unavailable)?;
+        telemetry::client("db.commit", transaction.commit()).await.map_err(unavailable)?;
         Ok(token)
+    }).await
     }
 }
 
@@ -200,22 +233,33 @@ pub async fn authenticate(
 ) -> ResultStatus<Response> {
     let jar = CookieJar::from_headers(req.headers());
     let account = auth.account(&jar).await?.ok_or(StatusCode::UNAUTHORIZED)?;
-    check_account(req.headers(), &account)?;
+    crate::telemetry::local("auth.account_check", || {
+        check_account(req.headers(), &account)
+    })?;
     if !matches!(*req.method(), Method::GET | Method::HEAD) {
-        check_origin(req.headers(), &auth.origin)?;
+        crate::telemetry::local("auth.origin", || check_origin(req.headers(), &auth.origin))?;
     }
+    crate::telemetry::allow_legacy_hint(&req);
     req.extensions_mut().insert(account);
     Ok(next.run(req).await)
 }
 
 async fn session_info(
     State(auth): State<Auth>,
+    Extension(flags): Extension<SiteFlags>,
     jar: CookieJar,
 ) -> ResultStatus<Json<SessionResponse>> {
+    let session = auth.browser_account(&jar).await?;
+    let admin = session
+        .as_ref()
+        .is_some_and(|session| dashboard::eligible(&auth, session, flags.local));
     Ok(Json(SessionResponse {
         sharing: true,
         item_sync: std::env::var("YOUDO_SYNC_V2_WEB").as_deref() == Ok("1"),
-        account: auth.account(&jar).await?,
+        account: session.map(|session| session.account),
+        admin,
+        dashboard_enabled: flags.dashboard,
+        browser_telemetry: flags.browser,
         development_login: cfg!(debug_assertions) && auth.development_login,
         providers: auth
             .providers
@@ -281,7 +325,9 @@ async fn start_login(
             eprintln!("{} authorization unavailable: {error}", provider.name);
             StatusCode::SERVICE_UNAVAILABLE
         })?;
-    let mut transaction = auth.pool.begin().await.map_err(unavailable)?;
+    let mut transaction = telemetry::client("db.begin", auth.pool.begin())
+        .await
+        .map_err(unavailable)?;
     // Serialize the cap check and insertion across application instances.
     sqlx::query("SELECT pg_advisory_xact_lock(4655151207290294)")
         .execute(&mut *transaction)
@@ -312,7 +358,9 @@ async fn start_login(
     .execute(&mut *transaction)
     .await
     .map_err(unavailable)?;
-    transaction.commit().await.map_err(unavailable)?;
+    telemetry::client("db.commit", transaction.commit())
+        .await
+        .map_err(unavailable)?;
     let mode = if provider.name == "apple" {
         SameSite::None
     } else {
@@ -380,49 +428,52 @@ async fn callback(
     jar: &CookieJar,
     data: Callback,
 ) -> ResultStatus<LoginDestination> {
-    if data.error.is_some() {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    let code = data
-        .code
-        .filter(|value| !value.is_empty() && value.len() <= 4096)
-        .ok_or(StatusCode::BAD_REQUEST)?;
-    let identity = provider
-        .verify(
-            code,
-            attempt.nonce,
-            attempt.verifier,
-            attempt.deletion_id.is_some(),
-        )
-        .await
-        .map_err(|error| {
-            eprintln!("{} sign-in failed: {error}", provider.name);
-            StatusCode::UNAUTHORIZED
-        })?;
-    if let Some(id) = attempt.deletion_id {
-        deletion::apply(auth, &id, provider, identity).await?;
-        return Ok(LoginDestination::Deleted);
-    }
-    if let (Some(challenge), Some(state)) = (attempt.native_challenge, attempt.native_state) {
-        let callback = native::handoff(
-            auth,
+    telemetry::internal("oidc.callback", async {
+        if data.error.is_some() {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let code = data
+            .code
+            .filter(|value| !value.is_empty() && value.len() <= 4096)
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        let identity = provider
+            .verify(
+                code,
+                attempt.nonce,
+                attempt.verifier,
+                attempt.deletion_id.is_some(),
+            )
+            .await
+            .map_err(|error| {
+                eprintln!("{} sign-in failed: {error}", provider.name);
+                StatusCode::UNAUTHORIZED
+            })?;
+        if let Some(id) = attempt.deletion_id {
+            deletion::apply(auth, &id, provider, identity).await?;
+            return Ok(LoginDestination::Deleted);
+        }
+        if let (Some(challenge), Some(state)) = (attempt.native_challenge, attempt.native_state) {
+            let callback = native::handoff(
+                auth,
+                provider.name,
+                &identity.issuer,
+                &identity.subject,
+                challenge,
+                state,
+            )
+            .await?;
+            return Ok(LoginDestination::Native(callback));
+        }
+        auth.session(
             provider.name,
             &identity.issuer,
             &identity.subject,
-            challenge,
-            state,
+            jar.get(SESSION).map(Cookie::value),
         )
-        .await?;
-        return Ok(LoginDestination::Native(callback));
-    }
-    auth.session(
-        provider.name,
-        &identity.issuer,
-        &identity.subject,
-        jar.get(SESSION).map(Cookie::value),
-    )
+        .await
+        .map(LoginDestination::Browser)
+    })
     .await
-    .map(LoginDestination::Browser)
 }
 
 async fn finish(auth: Auth, name: String, jar: CookieJar, data: Callback) -> Response {

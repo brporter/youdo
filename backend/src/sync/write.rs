@@ -1,3 +1,4 @@
+use crate::telemetry;
 use axum::{
     http::{HeaderMap, HeaderName, Method, StatusCode, header},
     response::Response,
@@ -159,6 +160,7 @@ impl WriteRequest<'_> {
             Uuid,
         ) -> Pin<Box<dyn Future<Output = Result<Effect>> + Send + 'a>>,
     {
+        telemetry::internal("sync.write", async {
         let path = self.share.map_or_else(
             || route.to_owned(),
             |share| format!("shares/{share}/{route}"),
@@ -173,32 +175,40 @@ impl WriteRequest<'_> {
         // Serialize the receipt key after acquiring the owner and rechecking access.
         let lock_id =
             i64::from_be_bytes(mutation.id.as_bytes()[..8].try_into().expect("UUID prefix"));
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        telemetry::client("db.receipt_lock", sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(lock_id)
-            .execute(&mut *tx)
+            .execute(&mut *tx))
             .await?;
-        if let Some(existing) = receipt(&mut tx, self.actor, mutation.id).await? {
-            return existing.respond(&mutation);
+        if let Some(existing) = telemetry::client("db.receipt_lookup", receipt(&mut tx, self.actor, mutation.id)).await? {
+            let response = existing.respond(&mutation);
+            telemetry::outcome(if response.is_ok() { "replayed" } else { "conflict" });
+            return response;
         }
-        let result = operation(&mut tx, &access, mutation.id).await?;
-        sqlx::query("INSERT INTO mutation_receipts(actor_id,mutation_id,owner_id,share_id,request_hash,generation,status,response,etag,staging_upload)
+        let result = telemetry::internal("sync.apply", operation(&mut tx, &access, mutation.id)).await?;
+        telemetry::client("db.receipt_insert", sqlx::query("INSERT INTO mutation_receipts(actor_id,mutation_id,owner_id,share_id,request_hash,generation,status,response,etag,staging_upload)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
             .bind(self.actor).bind(mutation.id).bind(access.owner).bind(self.share).bind(mutation.hash.as_slice())
             .bind(mutation.generation).bind(result.status.as_u16() as i16).bind(&result.response)
-            .bind(&result.tag).bind(result.staging_upload).execute(&mut *tx).await?;
-        tx.commit().await?;
+            .bind(&result.tag).bind(result.staging_upload).execute(&mut *tx)).await?;
+        telemetry::client("db.commit", tx.commit()).await?;
         Ok(protocol::json_response(
             result.status,
             result.response,
             result.tag.as_deref(),
         ))
+        }).await
     }
 
     pub(super) async fn command(self, pool: &PgPool) -> Result<Response> {
-        let command =
-            serde_json::from_value(protocol::parse(self.body)?).map_err(|_| ApiError::invalid())?;
+        let command: super::commands::Command = telemetry::local("sync.validate", || {
+            serde_json::from_value(protocol::parse(self.body)?).map_err(|_| ApiError::invalid())
+        })?;
+        telemetry::refine_command(command.operation());
         self.run(pool, "commands", move |db, access, mutation| {
-            Box::pin(async move { super::commands::apply(db, access, mutation, command).await })
+            Box::pin(telemetry::internal(
+                "sync.command",
+                super::commands::apply(db, access, mutation, command),
+            ))
         })
         .await
     }
@@ -265,7 +275,7 @@ pub(super) async fn point(
     if let Some(list) = &access.list_id {
         repository::project(&mut tx, access.owner, list, &mut record).await?;
     }
-    tx.commit().await?;
+    telemetry::client("db.commit", tx.commit()).await?;
     Ok(protocol::json_response(
         StatusCode::OK,
         record.envelope(kind),

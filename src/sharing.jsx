@@ -1,6 +1,7 @@
+import { browserOp, legacyHint, serverError, siteFetch } from './telemetry.js';
 import { appStorageKey, appPath } from './app-path.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ConfirmDialog, Modal } from './panels';
+import { ConfirmDialog, Modal, RequestDetails } from './panels';
 import { TaskRows } from './taskRows';
 import { completeTask, createTask, dateKey, emptyWorkspace, reopenTask, sortTasks } from './tasks';
 import { sameValue } from './sync';
@@ -19,10 +20,10 @@ export function pendingInvitation() {
   } catch { return token; }
 }
 
-async function api(account, path, method = 'GET', body) {
-  const response = await fetch(appPath('/api/shares' + path), {
+async function api(account, path, method = 'GET', body, hint) {
+  const response = await siteFetch(path ? browserOp.SHARES : method === 'GET' ? browserOp.SHARE_CATALOG : browserOp.SHARES, appPath('/api/shares' + path), {
     method, cache: 'no-store', signal: AbortSignal.timeout(15000),
-    headers: { 'X-YouDo-Account': account, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    headers: { 'X-YouDo-Account': account, 'Content-Type': 'application/json', ...hint }, body: JSON.stringify(body),
   });
   if (!response.ok) {
     const messages = {
@@ -34,10 +35,12 @@ async function api(account, path, method = 'GET', body) {
       502: 'The invitation email could not be delivered. Try again.',
       503: 'Sharing is unavailable. Check the server’s email configuration and try again.',
     };
-    throw Object.assign(new Error(messages[response.status] ?? 'Could not update sharing. Try again.'), { status: response.status });
+    throw serverError(response, messages[response.status] ?? 'Could not update sharing. Try again.');
   }
   return response.status === 204 || response.status === 201 ? null : response.json();
 }
+
+const NOT_MODIFIED = 304;
 
 export function useShares(account, itemSync) {
   const [shares, setShares] = useState([]);
@@ -51,9 +54,15 @@ export function useShares(account, itemSync) {
       if (itemSync) {
         const headers = { 'X-YouDo-Account': account };
         if (catalog.current.etag) headers['If-None-Match'] = catalog.current.etag;
-        const response = await fetch(appPath('/api/v2/shares'), { headers, cache: 'no-store', redirect: 'error' });
-        if (response.status === 304) return;
-        if (!response.ok) throw new Error('Could not refresh sharing. Try again.');
+        const response = await siteFetch(browserOp.SHARE_CATALOG, appPath('/api/v2/shares'), { headers, cache: 'no-store', redirect: 'error' });
+        if (response.status === NOT_MODIFIED) {
+          // A successful retry keeps the cached catalog.
+          if (request === sequence.current) {
+            setError('');
+          }
+          return;
+        }
+        if (!response.ok) throw serverError(response, 'Could not refresh sharing. Try again.');
         rows = await response.json();
         if (request !== sequence.current) return;
         const available = new Set(rows.map(share => share.id));
@@ -67,7 +76,7 @@ export function useShares(account, itemSync) {
       } else rows = await api(account, '');
       if (request === sequence.current) { setShares(rows); setError(''); }
     } catch (cause) {
-      if (request === sequence.current) setError(cause.message);
+      if (request === sequence.current) setError(cause);
     }
   }, [account, itemSync]);
   useEffect(() => {
@@ -77,7 +86,7 @@ export function useShares(account, itemSync) {
     window.addEventListener('focus', refresh);
     return () => { sequence.current++; clearInterval(timer); window.removeEventListener('focus', refresh); };
   }, [account, refresh]);
-  return { shares, refresh, error };
+  return { shares, refresh, error: error?.message, requestId: error?.requestId };
 }
 
 export function SharingDialog({ list, account, shares, refresh, close }) {
@@ -93,10 +102,10 @@ export function SharingDialog({ list, account, shares, refresh, close }) {
       else await api(account, '', 'POST', { listId: list.id, email: email.trim() });
       setMessage(remove ? 'Access removed.' : 'Invitation sent.');
       setRemove(null); setEmail(''); await refresh();
-    } catch (cause) { setError(cause.message); }
+    } catch (cause) { setError(cause); }
     finally { setBusy(false); }
   }
-  if (remove) return <ConfirmDialog title="Remove access?" action="Remove access" close={() => setRemove(null)} confirm={update} busy={busy} error={error}>
+  if (remove) return <ConfirmDialog title="Remove access?" action="Remove access" close={() => setRemove(null)} confirm={update} busy={busy} error={error?.message ?? error} requestId={error?.requestId}>
     Remove access to {list.name} for {remove.email}?
   </ConfirmDialog>;
   return <Modal title={'Share ' + list.name} close={close}>
@@ -109,7 +118,7 @@ export function SharingDialog({ list, account, shares, refresh, close }) {
       <span>{share.email}<small>{share.pending ? ' · Invited' : ' · Collaborator'}</small></span>
       <button className="button text-danger" disabled={busy} onClick={() => { setError(''); setRemove(share); }}>Remove access</button>
     </div>)}</div>
-    {message && <p role="status">{message}</p>}{error && <p role="alert" className="error">{error}</p>}
+    {message && <p role="status">{message}</p>}{error && <p role="alert" className="error">{error.message}</p>}<RequestDetails id={error?.requestId} />
   </Modal>;
 }
 
@@ -123,13 +132,13 @@ export function InvitationDialog({ token, account, finish, signIn }) {
   }
   return <Modal title="Shared list invitation" close={() => done()}>
     <p>{account ? 'Accept this invitation to collaborate using your signed-in account.' : 'Sign in to accept your invitation.'}</p>
-    {error && <p role="alert" className="error">{error}</p>}
+    {error && <p role="alert" className="error">{error.message}</p>}<RequestDetails id={error?.requestId} />
     <div className="dialog-actions"><button className="button secondary" onClick={() => done()}>Cancel</button>
       <button className="button primary" disabled={busy} onClick={async () => {
         if (!account) { signIn(); return; }
         setBusy(true);
         try { const result = await api(account, '/accept', 'POST', { token }); done(result.id); }
-        catch (cause) { setError(cause.message); setBusy(false); }
+        catch (cause) { setError(cause); setBusy(false); }
       }}>{account ? 'Accept invitation' : 'Sign In'}</button></div>
   </Modal>;
 }
@@ -142,14 +151,16 @@ export function SharedTasks({ account, share, itemSync, onExpired }) {
   const [title, setTitle] = useState('');
   const [dialog, setDialog] = useState(null);
   const [error, setError] = useState('');
+  const [readError, setReadError] = useState(null);
   const path = '/' + share.id;
   const refresh = useCallback(async () => {
     try {
       const next = await api(account, path);
       setSnapshot(old => old && old.revision > next.revision ? old : next);
+      setReadError(null);
     } catch (cause) {
       if (cause.status === 404 || cause.status === 401) { setSnapshot(null); setDialog(null); }
-      setError(cause.message);
+      setReadError(cause);
     }
   }, [account, path]);
   useEffect(() => {
@@ -170,12 +181,13 @@ export function SharedTasks({ account, share, itemSync, onExpired }) {
         if (!runner.current) return false;
         await runner.current.enqueue({ type, kind: 'task', id }, snapshot, { ...emptyWorkspace(), tasks });
       } else {
-        const next = await api(account, path, 'PUT', { revision: snapshot.revision, tasks });
+        const hint = legacyHint({ tasks: snapshot.tasks }, { tasks }, sameValue);
+        const next = await api(account, path, 'PUT', { revision: snapshot.revision, tasks }, hint);
         setSnapshot(next);
       }
       setDialog(null);
       return true;
-    } catch (cause) { if (!itemSync) await refresh(); setError(cause.message); return false; }
+    } catch (cause) { if (!itemSync) await refresh(); setError(cause); return false; }
     finally { setBusy(false); }
   }
   function currentTask(original) {
@@ -192,8 +204,9 @@ export function SharedTasks({ account, share, itemSync, onExpired }) {
     }
     void write((task.completedAt == null ? completeTask(snapshot, task, Date.now()) : reopenTask(snapshot, task)).tasks, 'completion', task.id);
   }
-  const message = error || itemStatus?.message;
-  const alert = message && <p className="error banner" role="alert">{message}</p>;
+  const problem = error || readError;
+  const message = problem?.message || problem || itemStatus?.message;
+  const alert = message && <><p className="error banner" role="alert">{message}</p><RequestDetails id={problem ? problem.requestId : itemStatus?.requestId} /></>;
   return <>
     {!dialog && alert}
     {item?.conflict && <div className="dialog-inline">
@@ -226,11 +239,11 @@ export function SharedTasks({ account, share, itemSync, onExpired }) {
         </div>
       </form>
     </Modal>}
-    {dialog?.kind === 'delete' && <ConfirmDialog title="Delete task?" action="Delete task" busy={busy} error={error}
+    {dialog?.kind === 'delete' && <ConfirmDialog title="Delete task?" action="Delete task" busy={busy} error={error?.message ?? error} requestId={error?.requestId}
       close={() => setDialog({ ...dialog, kind: 'edit' })} confirm={() => {
         if (currentTask(dialog.task)) void write(snapshot.tasks.filter(t => t.id !== dialog.task.id), 'edit', dialog.task.id);
       }}>Delete {dialog.task.title} from this shared list?</ConfirmDialog>}
-    {dialog?.kind === 'reopen' && <ConfirmDialog title="Reopen repeating task?" action="Reopen task" busy={busy} error={error}
+    {dialog?.kind === 'reopen' && <ConfirmDialog title="Reopen repeating task?" action="Reopen task" busy={busy} error={error?.message ?? error} requestId={error?.requestId}
       close={() => setDialog(null)} confirm={() => {
         if (currentTask(dialog.task) && currentTask(dialog.next)) void write(reopenTask(snapshot, dialog.task).tasks, 'completion', dialog.task.id);
       }}>Remove the next occurrence of {dialog.next.title} and reopen this task?</ConfirmDialog>}

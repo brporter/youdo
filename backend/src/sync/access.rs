@@ -1,3 +1,4 @@
+use crate::telemetry;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -39,7 +40,7 @@ pub(super) async fn mode(
 }
 
 pub(super) async fn transaction(pool: &PgPool, writing: bool) -> Result<Transaction<'_, Postgres>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = telemetry::client("db.begin", pool.begin()).await?;
     if !writing {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
@@ -67,6 +68,7 @@ pub(super) async fn resolve(
     share: Option<i64>,
     writing: bool,
 ) -> Result<Access> {
+    telemetry::client("sync.resolve", async {
     let owner = if let Some(share) = share {
         sqlx::query_scalar("SELECT owner_id FROM list_shares WHERE id=$1 AND recipient_id=$2")
             .bind(share)
@@ -125,6 +127,7 @@ pub(super) async fn resolve(
             incarnation: None,
         })
     }
+    }).await
 }
 
 pub(super) fn scope(share: Option<i64>) -> Scope {

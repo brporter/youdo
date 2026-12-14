@@ -1,3 +1,4 @@
+import { browserOp, legacyHint, requestId, siteFetch } from './telemetry.js';
 import { appPath } from './app-path.js';
 import { validateWorkspace } from './validation.js';
 import { emptyWorkspace, INBOX, taskSection, workspaceStorage } from './tasks.js';
@@ -187,7 +188,7 @@ function applySnapshot(storage, workspace, snapshot) {
 }
 
 async function requestWorkspace({ signal, accountId }, { headers, ...options } = {}) {
-  return fetch(appPath('/api/workspace'), {
+  return siteFetch(options.method === 'PUT' ? browserOp.WORKSPACE_WRITE : browserOp.WORKSPACE_READ, appPath('/api/workspace'), {
     signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
     credentials: 'same-origin',
     redirect: 'error',
@@ -198,10 +199,12 @@ async function requestWorkspace({ signal, accountId }, { headers, ...options } =
 }
 
 function statusFor(response) {
-  if (response.status === 401) return { kind: 'unauthorized', message: 'Your session ended. Sign in again to access your account.' };
-  if (response.status === 413) return { kind: 'error', message: 'This workspace is too large to save to your account. Export a backup before removing items.' };
-  if (response.status === 422) return { kind: 'error', message: 'The server could not accept this workspace. Export a backup to keep a copy.' };
-  return { kind: 'offline', message: 'The server is unavailable. Changes stay in this browser while YouDo tries again.' };
+  const id = requestId(response);
+  const detail = id ? { requestId: id } : {};
+  if (response.status === 401) return { ...detail, kind: 'unauthorized', message: 'Your session ended. Sign in again to access your account.' };
+  if (response.status === 413) return { ...detail, kind: 'error', message: 'This workspace is too large to save to your account. Export a backup before removing items.' };
+  if (response.status === 422) return { ...detail, kind: 'error', message: 'The server could not accept this workspace. Export a backup to keep a copy.' };
+  return { ...detail, kind: 'offline', message: 'The server is unavailable. Changes stay in this browser while YouDo tries again.' };
 }
 
 async function snapshotFrom(response) {
@@ -246,8 +249,11 @@ async function reconcile(connection, resolution) {
 
   const body = JSON.stringify({ baseRevision: remote.revision, workspace: merged });
   if (new TextEncoder().encode(body).length > encodedLimit) return statusFor({ status: 413 });
-  const sent = await requestWorkspace(connection, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
-  if (sent.status === 409) return { kind: 'retry' };
+  const sent = await requestWorkspace(connection, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...legacyHint(remote.workspace, merged, sameValue) }, body });
+  if (sent.status === 409) {
+    const id = requestId(sent);
+    return id ? { kind: 'retry', requestId: id } : { kind: 'retry' };
+  }
   if (!sent.ok) return statusFor(sent);
   const result = await snapshotFrom(sent);
   connection.signal.throwIfAborted();

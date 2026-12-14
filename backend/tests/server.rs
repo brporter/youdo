@@ -9,7 +9,8 @@ fn server() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_youdo-server"));
     // Separate test configuration from any credentials configured on the developer's machine.
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("YOUDO_") {
+        if key.to_string_lossy().starts_with("YOUDO_") || key.to_string_lossy().starts_with("OTEL_")
+        {
             command.env_remove(key);
         }
     }
@@ -477,4 +478,229 @@ async fn sync_cli_accepts_a_single_operation(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(mode, "maintenance");
+}
+
+#[cfg(unix)]
+#[sqlx::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn serving_exports_otlp_and_survives_exporter_outage(pool: sqlx::PgPool) {
+    use axum::{Router, body::Bytes, extract::MatchedPath, routing::post};
+    use sqlx::ConnectOptions;
+
+    let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", receiver.local_addr().unwrap());
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let accept = post(move |path: MatchedPath, body: Bytes| {
+        let sent = sent.clone();
+        async move {
+            sent.send((path.as_str().to_owned(), body)).unwrap();
+        }
+    });
+    let receiver = tokio::spawn(async move {
+        axum::serve(
+            receiver,
+            Router::new()
+                .route("/v1/metrics", accept.clone())
+                .route("/v1/traces", accept),
+        )
+        .await
+        .unwrap()
+    });
+
+    let (mut child, mut stderr, addr) = start_telemetry_server(
+        pool.connect_options().to_url_lossy().as_str(),
+        &endpoint,
+        "1",
+        "test",
+    )
+    .await;
+    let http = reqwest::Client::new();
+    let workspace = http
+        .get(format!("{addr}/api/workspace?secret=otel-canary-123"))
+        .header("cookie", "irrelevant=otel-canary-456")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(workspace.status(), 401);
+    let id = workspace.headers()["x-request-id"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (reports, traces) = timeout(Duration::from_secs(8), async {
+        let mut reports = None;
+        let mut traces = None;
+        while reports.is_none() || traces.is_none() {
+            let (path, body) = received.recv().await.unwrap();
+            if path == "/v1/metrics"
+                && body
+                    .windows("youdo_account_signups".len())
+                    .any(|value| value == b"youdo_account_signups")
+            {
+                reports = Some(body);
+            } else if path == "/v1/traces" {
+                traces = Some(body);
+            }
+        }
+        (reports.unwrap(), traces.unwrap())
+    })
+    .await
+    .unwrap();
+
+    for name in [b"youdo_mail_attempts".as_slice(), b"youdo_mail_results"] {
+        assert!(
+            reports.windows(name.len()).any(|window| window == name),
+            "missing mail counter"
+        );
+    }
+    for (payload, names) in [
+        (
+            reports,
+            [
+                "youdo-api",
+                "youdo_account_signups",
+                "youdo_telemetry_heartbeat",
+            ],
+        ),
+        (
+            traces.clone(),
+            ["youdo-api", "/api/workspace", "http.response.status_code"],
+        ),
+    ] {
+        for expected in names {
+            assert!(
+                payload
+                    .windows(expected.len())
+                    .any(|window| window == expected.as_bytes()),
+                "{expected}"
+            );
+        }
+        assert!(!payload.windows(11).any(|window| window == b"otel-canary"));
+    }
+    let trace_id: Vec<_> = (0..32)
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&id[i..i + 2], 16).unwrap())
+        .collect();
+    assert!(traces.windows(16).any(|bytes| bytes == trace_id));
+
+    receiver.abort();
+    let health = http.get(format!("{addr}/health")).send().await.unwrap();
+    assert_eq!(health.status(), 200);
+    assert_ne!(health.headers()["x-request-id"], id.as_str());
+    assert!(
+        timeout(Duration::from_secs(5), async {
+            while let Some(line) = stderr.next_line().await.unwrap() {
+                if line == "Telemetry SDK queue or export failure" {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap()
+    );
+    stop_child(&mut child, "INT").await;
+}
+
+#[cfg(unix)]
+#[sqlx::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn configuration_errors_keep_the_site_and_close_the_gate(pool: sqlx::PgPool) {
+    use sqlx::ConnectOptions;
+    let database = pool.connect_options().to_url_lossy();
+    let (mut child, _, addr) =
+        start_telemetry_server(database.as_str(), "http://[", "1", "production").await;
+    let response = reqwest::get(format!("{addr}/api/session")).await.unwrap();
+    assert_eq!(response.headers()["x-request-id"].len(), 32);
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(body["browserTelemetry"], false);
+    assert_eq!(body["dashboardEnabled"], false);
+    stop_child(&mut child, "TERM").await;
+
+    let denied = server()
+        .env("DATABASE_URL", database.as_str())
+        .env("YOUDO_BIND", "127.0.0.1:0")
+        .env("YOUDO_LOCAL_DASHBOARD", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("isolated loopback development"));
+
+    #[cfg(debug_assertions)]
+    {
+        let mut development = server()
+            .env("DATABASE_URL", database.as_str())
+            .env("YOUDO_BIND", "127.0.0.1:0")
+            .env("YOUDO_LOCAL_DASHBOARD", "1")
+            .env("YOUDO_DEV_LOGIN", "1")
+            .env("YOUDO_BASE_URL", "http://127.0.0.1:5173")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(development.stderr.take().unwrap()).lines();
+        let line = timeout(Duration::from_secs(15), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(line.starts_with("YouDo listening"));
+        stop_child(&mut development, "TERM").await;
+    }
+}
+
+#[cfg(unix)]
+async fn start_telemetry_server(
+    database: &str,
+    endpoint: &str,
+    enabled: &str,
+    environment: &str,
+) -> (
+    tokio::process::Child,
+    tokio::io::Lines<BufReader<tokio::process::ChildStderr>>,
+    String,
+) {
+    let mut child = server()
+        .env("DATABASE_URL", database)
+        .env("YOUDO_BIND", "127.0.0.1:0")
+        .env("YOUDO_OTEL_ENABLED", enabled)
+        .env("YOUDO_BROWSER_TELEMETRY", "1")
+        .env("YOUDO_DASHBOARD_ENABLED", "1")
+        .env("YOUDO_DASHBOARD_AUTH_BIND", "127.0.0.1:8081")
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+        .env("YOUDO_OTEL_ENVIRONMENT", environment)
+        .env("OTEL_METRIC_EXPORT_INTERVAL", "50")
+        .env("OTEL_BSP_SCHEDULE_DELAY", "50")
+        .env("YOUDO_REVISION", "a".repeat(40))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let addr = timeout(Duration::from_secs(15), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if let Some(addr) = line.strip_prefix("YouDo listening on ") {
+                return format!("http://{addr}");
+            }
+        }
+        panic!("server exited before opening listener");
+    })
+    .await
+    .unwrap();
+    (child, lines, addr)
+}
+
+#[cfg(unix)]
+async fn stop_child(child: &mut tokio::process::Child, signal: &str) {
+    let status = Command::new("kill")
+        .arg(format!("-{signal}"))
+        .arg(child.id().unwrap().to_string())
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success());
+    assert!(
+        timeout(Duration::from_secs(8), child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
 }

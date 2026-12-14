@@ -1,3 +1,4 @@
+use crate::telemetry::{self, MailKind, RESEND, SMTP2GO};
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -58,12 +59,12 @@ impl Mailer {
         resend_key: Option<String>,
     ) -> Option<Self> {
         let (provider, endpoint, key) = match provider {
-            "smtp2go" => (
+            SMTP2GO => (
                 Provider::Smtp2go,
                 "https://api.smtp2go.com/v3/email/send",
                 smtp2go_key,
             ),
-            "resend" => (
+            RESEND => (
                 Provider::Resend,
                 "https://api.resend.com/emails",
                 resend_key,
@@ -79,32 +80,42 @@ impl Mailer {
         })
     }
 
-    pub async fn send(&self, to: &str, email: &InvitationEmail) -> Result<(), ()> {
-        let request = self
-            .client
-            .post(&self.endpoint)
-            .timeout(Duration::from_secs(8));
-        let request = match self.provider {
-            Provider::Smtp2go => request.header("X-Smtp2go-Api-Key", &self.key).json(&json!({
-                "sender": self.sender, "to": [to], "subject": email.subject,
-                "text_body": email.text, "html_body": email.html
-            })),
-            Provider::Resend => request.bearer_auth(&self.key).json(&json!({
-                "from": self.sender, "to": [to], "subject": email.subject,
-                "text": email.text, "html": email.html
-            })),
+    pub async fn send(&self, to: &str, email: &InvitationEmail, kind: MailKind) -> Result<(), ()> {
+        let provider = match self.provider {
+            Provider::Smtp2go => SMTP2GO,
+            Provider::Resend => RESEND,
         };
-        let response = request.send().await.map_err(|_| ())?;
-        if !response.status().is_success() {
-            return Err(());
-        }
-        if let Provider::Smtp2go = self.provider {
-            let body: Value = response.json().await.map_err(|_| ())?;
-            if body["data"]["succeeded"] != 1 || body["data"]["failed"] != 0 {
+        let attempt = telemetry::mail_attempt(provider, kind);
+        let result = telemetry::client("mail.send", async {
+            let request = self
+                .client
+                .post(&self.endpoint)
+                .timeout(Duration::from_secs(8));
+            let request = match self.provider {
+                Provider::Smtp2go => request.header("X-Smtp2go-Api-Key", &self.key).json(&json!({
+                    "sender": self.sender, "to": [to], "subject": email.subject,
+                    "text_body": email.text, "html_body": email.html
+                })),
+                Provider::Resend => request.bearer_auth(&self.key).json(&json!({
+                    "from": self.sender, "to": [to], "subject": email.subject,
+                    "text": email.text, "html": email.html
+                })),
+            };
+            let response = request.send().await.map_err(|_| ())?;
+            if !response.status().is_success() {
                 return Err(());
             }
-        }
-        Ok(())
+            if let Provider::Smtp2go = self.provider {
+                let body: Value = response.json().await.map_err(|_| ())?;
+                if body["data"]["succeeded"] != 1 || body["data"]["failed"] != 0 {
+                    return Err(());
+                }
+            }
+            Ok(())
+        })
+        .await;
+        attempt.finish(&result);
+        result
     }
 }
 

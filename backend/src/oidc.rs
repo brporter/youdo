@@ -1,3 +1,4 @@
+use crate::telemetry;
 use std::{
     env,
     time::{Duration, Instant},
@@ -248,47 +249,49 @@ impl Provider {
         if let Some(verifier) = verifier {
             request = request.set_pkce_verifier(PkceCodeVerifier::new(verifier));
         }
-        let response = request
-            .request_async(&self.http)
+        let response = telemetry::client("oidc.exchange", request.request_async(&self.http))
             .await
             .map_err(|_| "code exchange failed")?;
-        let token = response.id_token().ok_or("provider returned no ID token")?;
-        let metadata = if let Some(keys) = keys {
-            let issuer = if self.tenant_template {
-                microsoft_issuer(&token.to_string(), &self.issuer)?
+        telemetry::local("oidc.verify", || {
+            let token = response.id_token().ok_or("provider returned no ID token")?;
+            let metadata = if let Some(keys) = keys {
+                let issuer = if self.tenant_template {
+                    microsoft_issuer(&token.to_string(), &self.issuer)?
+                } else {
+                    self.issuer.clone()
+                };
+                let keys = microsoft_keys(&keys, &issuer)?;
+                metadata
+                    .set_issuer(IssuerUrl::new(issuer).map_err(|_| "invalid tenant issuer")?)
+                    .set_jwks(
+                        serde_json::from_value(keys)
+                            .map_err(|_| "invalid Microsoft signing keys")?,
+                    )
             } else {
-                self.issuer.clone()
+                metadata
             };
-            let keys = microsoft_keys(&keys, &issuer)?;
-            metadata
-                .set_issuer(IssuerUrl::new(issuer).map_err(|_| "invalid tenant issuer")?)
-                .set_jwks(
-                    serde_json::from_value(keys).map_err(|_| "invalid Microsoft signing keys")?,
-                )
-        } else {
-            metadata
-        };
-        let metadata = metadata.set_id_token_signing_alg_values_supported(vec![
-            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
-        ]);
-        let client = self.client(metadata, false);
-        let claims = token
-            .claims(&client.id_token_verifier(), &Nonce::new(nonce))
-            .map_err(|_| "ID token verification failed")?;
-        if claims.subject().as_str().is_empty() {
-            return Err("ID token has an empty subject");
-        }
-        Ok(VerifiedIdentity {
-            issuer: claims.issuer().as_str().to_owned(),
-            subject: claims.subject().as_str().to_owned(),
-            revocation_token: (deleting && self.name == "apple").then(|| {
-                match response.refresh_token() {
-                    Some(token) => AppleRevocationToken::Refresh(token.secret().to_owned()),
-                    None => {
-                        AppleRevocationToken::Access(response.access_token().secret().to_owned())
+            let metadata = metadata.set_id_token_signing_alg_values_supported(vec![
+                CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+            ]);
+            let client = self.client(metadata, false);
+            let claims = token
+                .claims(&client.id_token_verifier(), &Nonce::new(nonce))
+                .map_err(|_| "ID token verification failed")?;
+            if claims.subject().as_str().is_empty() {
+                return Err("ID token has an empty subject");
+            }
+            Ok(VerifiedIdentity {
+                issuer: claims.issuer().as_str().to_owned(),
+                subject: claims.subject().as_str().to_owned(),
+                revocation_token: (deleting && self.name == "apple").then(|| {
+                    match response.refresh_token() {
+                        Some(token) => AppleRevocationToken::Refresh(token.secret().to_owned()),
+                        None => AppleRevocationToken::Access(
+                            response.access_token().secret().to_owned(),
+                        ),
                     }
-                }
-            }),
+                }),
+            })
         })
     }
 

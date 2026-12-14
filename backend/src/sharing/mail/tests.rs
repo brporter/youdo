@@ -45,14 +45,22 @@ async fn providers_deliver_the_same_personal_invitation() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    for provider in ["resend", "smtp2go"] {
-        let mut mailer =
-            Mailer::configured(provider, sender.clone(), key.clone(), key.clone()).unwrap();
-        mailer.endpoint = format!("http://{host}/{provider}");
-        assert_eq!(
-            mailer.send("guest@example.com", &email).await.is_ok(),
-            provider == "resend"
-        );
-    }
+    let counts = telemetry::mail_counts(Box::pin(async {
+        for provider in ["resend", "smtp2go"] {
+            let mut mailer =
+                Mailer::configured(provider, sender.clone(), key.clone(), key.clone()).unwrap();
+            mailer.endpoint = format!("http://{host}/{provider}");
+            assert_eq!(
+                mailer
+                    .send("guest@example.com", &email, MailKind::Initial)
+                    .await
+                    .is_ok(),
+                provider == "resend"
+            );
+        }
+    }))
+    .await;
+    assert_eq!(counts[&(RESEND.into(), "success".into())], 1);
+    assert_eq!(counts[&(SMTP2GO.into(), "failure".into())], 1);
     server.abort();
 }

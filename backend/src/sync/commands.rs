@@ -64,6 +64,24 @@ pub(super) enum Command {
     },
 }
 
+impl Command {
+    pub(super) fn operation(&self) -> crate::telemetry::Operation {
+        use crate::telemetry::Operation::*;
+        match self {
+            Self::CompleteRecurring { .. } => TaskCompleteRecurring,
+            Self::ReopenRecurring { .. } => TaskReopenRecurring,
+            Self::RestoreTask { .. } => TaskRestore,
+            Self::RemoveList { .. } => ListRemove,
+            Self::RemoveGroup { .. } => GroupRemove,
+            Self::MoveBefore { kind, .. } => match kind {
+                Kind::Task => TaskMove,
+                Kind::List => ListMove,
+                Kind::Group => GroupMove,
+            },
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Disposition {
@@ -429,5 +447,5 @@ pub(super) async fn apply(
                 .collect()
         }
     };
-    apply_records(db, access, mutation, changes).await
+    crate::telemetry::internal("sync.persist", apply_records(db, access, mutation, changes)).await
 }

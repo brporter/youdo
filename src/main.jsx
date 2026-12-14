@@ -1,10 +1,11 @@
+import { browserOp, siteFetch, startBrowserReports } from './telemetry.js';
 import { afterEdit } from './edit-result.js';
 import { appStorageKey, appPath } from './app-path.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { InvitationDialog, pendingInvitation, SharedTasks, SharingDialog, useShares } from './sharing';
 import { TaskRows } from './taskRows';
 import { Icon } from './icons';
-import { ConfirmDialog, IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, DataDialog, SignInDialog } from './panels';
+import { ConfirmDialog, IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, DataDialog, RequestDetails, SignInDialog } from './panels';
 import {
   completeTask, createTask, dateKey, emptyWorkspace, INBOX, listName, matchingTasks, moveItem, plusDays,
   prettyDate, reopenTask, reorderListTask, scheduledDate, sortTasks,
@@ -134,7 +135,7 @@ function App({ storage, session }) {
   const searchInput = useRef(null);
   const [pane, setPane] = useState(null);
   const [drawer, setDrawer] = useState(false);
-  const [dialog, setDialog] = useState(() => session.moveLegacy ? { kind: 'data' } : null);
+  const [dialog, setDialog] = useState(() => session.moveLegacy ? { kind: 'data' } : session.adminSignIn && !session.account ? { kind: 'signin' } : null);
   const [clock, setClock] = useState(Date.now);
   const [completedOpen, setCompletedOpen] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -504,7 +505,7 @@ function App({ storage, session }) {
       </header>
       <main ref={main} className="main-content">
         <div className="content-inner">
-          {sharing.error && <p className="error banner" role="alert">{sharing.error}</p>}
+          {sharing.error && <><p className="error banner" role="alert">{sharing.error}</p><RequestDetails id={sharing.requestId} /></>}
           {sharedView && (received ? <SharedTasks key={view} account={session.account.id} share={received} itemSync={session.itemSync} onExpired={session.onExpired} /> :
             <p role="status">This shared list is unavailable.</p>)}
           {!sharedView && <>
@@ -665,13 +666,19 @@ const offlineAccountKey = appStorageKey('youdo.offline-account');
 function checkedOfflineAccount() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(offlineAccountKey));
-    if (saved?.itemSync && /^[1-9]\d*$/.test(saved.account?.id)) return saved;
+    if (saved?.itemSync && /^[1-9]\d*$/.test(saved.account?.id)) {
+      const { account, providers, sharing, itemSync, developmentLogin } = saved;
+      return { account, providers, sharing, itemSync, developmentLogin };
+    }
   } catch { /* The signed-in cache is optional. */ }
   return null;
 }
 function rememberOfflineAccount(result) {
   try {
-    if (result?.account && result.itemSync) sessionStorage.setItem(offlineAccountKey, JSON.stringify(result));
+    if (result?.account && result.itemSync) {
+      const { account, providers, sharing, itemSync, developmentLogin } = result;
+      sessionStorage.setItem(offlineAccountKey, JSON.stringify({ account, providers, sharing, itemSync, developmentLogin }));
+    }
     else sessionStorage.removeItem(offlineAccountKey);
   } catch { /* The signed-in cache is optional. */ }
 }
@@ -681,6 +688,7 @@ export function Root() {
   const [guestChoice, setGuestChoice] = useState(() => {
     try { return localStorage.getItem(guestChoiceKey) === 'yes'; } catch { return false; }
   });
+  const [adminSignIn] = useState(() => new URLSearchParams(window.location.search).get('adminSignIn') === '1');
   const [moveLegacy] = useState(() => window.location.hash === '#move-data');
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [identity, setIdentity] = useState({ account: null, providers: [], loading: true });
@@ -706,13 +714,18 @@ export function Root() {
     try { sessionStorage.removeItem(appStorageKey('youdo.sync-access-key')); } catch { /* Storage may be blocked. */ }
     const url = new URL(window.location.href);
     const outcome = url.searchParams.get('auth');
+    if (adminSignIn) {
+      url.searchParams.delete('adminSignIn');
+      window.history.replaceState(null, '', url);
+    }
     if (outcome === 'failed') {
       try { sessionStorage.removeItem(pendingSignInKey); } catch { /* Storage may be blocked. */ }
       url.searchParams.delete('auth');
       window.history.replaceState(null, '', url);
     }
     const controller = new AbortController();
-    fetch(appPath('/api/session'), { cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) }).then(response => {
+    const reports = startBrowserReports();
+    siteFetch(browserOp.SESSION, appPath('/api/session'), { cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) }).then(response => {
       if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
       return response.json();
     }).then(result => {
@@ -737,20 +750,25 @@ export function Root() {
             else result.itemSync = localStorage.getItem(marker) === '1';
           } catch { /* The row store reports storage failures independently. */ }
         }
+        reports.decide(result.browserTelemetry);
         rememberOfflineAccount(result);
         setIdentity({ ...result, loading: false });
-      } else setIdentity(current => ({ ...current, loading: false, unavailable: true }));
+      } else {
+        reports.decide(false);
+        setIdentity(current => ({ ...current, loading: false, unavailable: true }));
+      }
     }).catch(() => {
+      reports.decide(false);
       if (!controller.signal.aborted) {
         const stored = outcome ? null : checkedOfflineAccount();
         setIdentity(current => stored ? { ...stored, loading: false } : { ...current, loading: false, unavailable: true });
       }
     });
-    return () => controller.abort();
-  }, [sessionAttempt]);
+    return () => { reports.stop(); controller.abort(); };
+  }, [sessionAttempt, adminSignIn]);
 
   async function signOut() {
-    const response = await fetch(appPath('/auth/logout'), { method: 'POST', headers: { 'X-YouDo-Account': identity.account.id } });
+    const response = await siteFetch(browserOp.LOGOUT, appPath('/auth/logout'), { method: 'POST', headers: { 'X-YouDo-Account': identity.account.id } });
     if (!response.ok) throw new Error('Could not sign out. Try again.');
     rememberOfflineAccount(null);
     setAuthError('');
@@ -773,5 +791,5 @@ export function Root() {
       }}>Try again</button>
     </div>
   </main>;
-  return <App key={storage.key} storage={storage} session={{ ...identity, guestChoice, continueAsGuest, startSignIn, moveLegacy: moveLegacy && Boolean(identity.account), authError, signOut, onExpired }} />;
+  return <App key={storage.key} storage={storage} session={{ ...identity, adminSignIn, guestChoice, continueAsGuest, startSignIn, moveLegacy: moveLegacy && Boolean(identity.account), authError, signOut, onExpired }} />;
 }

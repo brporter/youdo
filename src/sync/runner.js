@@ -72,6 +72,7 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
   let blocked = false;
   let timer;
   let activeStatus = { kind: 'checking' };
+  const rejected = new Map();
 
   const publish = () => {
     if (signal.aborted) return;
@@ -81,10 +82,13 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
       lastPublished = view;
     }
     const conflict = view.actions.find(item => item.problem);
+    for (const sequence of rejected.keys()) {
+      if (!view.actions.some(action => action.sequence === sequence && action.problem)) { rejected.delete(sequence); }
+    }
     onChange({
       data: lastData,
       status: conflict && ['synced', 'checking'].includes(activeStatus.kind)
-        ? { kind: 'conflict', message: 'An edit needs your review.' }
+        ? { kind: 'conflict', message: 'An edit needs your review.', requestId: rejected.get(conflict.sequence) }
         : activeStatus,
       conflict, pending: view.actions.length, ready: !!view.baseline?.cursor,
     });
@@ -235,7 +239,8 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
       if (error.status === 412 && ['patch', 'completeRecurring', 'reopenRecurring'].includes(action.operation.type) && (action.rebases ?? 0) < 2) {
         await pull(fence);
         const latest = view.actions.find(item => item.sequence === action.sequence);
-        if (!latest?.problem) await store.update({ ...action, id: mutationId(), frozen: null, rebases: (action.rebases ?? 0) + 1 }, fence);
+        if (latest?.problem) { rejected.set(action.sequence, error.requestId); }
+        else { await store.update({ ...action, id: mutationId(), frozen: null, rebases: (action.rebases ?? 0) + 1 }, fence); }
       } else if (error.code === 'upload_expired' && action.frozen?.upload && (action.rebases ?? 0) < 2) {
         await pull(fence);
         await store.update({ ...action, frozen: null, rebases: (action.rebases ?? 0) + 1 }, fence);
@@ -251,6 +256,7 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
       } else {
         await pull(fence);
         await store.update({ ...action, problem: error.code ?? 'edit_rejected' }, fence);
+        rejected.set(action.sequence, error.requestId);
       }
     }
     await changed();
@@ -308,6 +314,7 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
       activeStatus = temporary(error)
         ? { kind: 'offline', message: 'Couldn’t sync. Saved edits will be sent when you reconnect.' }
         : { kind: 'error', message: 'Couldn’t sync this workspace. Try again.' };
+      activeStatus.requestId = error.requestId;
       publish();
     } finally { running = false; }
   }
@@ -368,9 +375,10 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
         return value;
       } catch (error) {
         if (error.status === 401) onExpired?.();
-        if (error.status === 403) throw new Error('The previous access key was rejected.');
-        if (error.status === 409) throw new Error('This workspace was already moved, or your account already has synced tasks.');
-        throw new Error('Couldn’t move this workspace. Try again with the same access key.');
+        const message = error.status === 403 ? 'The previous access key was rejected.'
+          : error.status === 409 ? 'This workspace was already moved, or your account already has synced tasks.'
+          : 'Couldn’t move this workspace. Try again with the same access key.';
+        throw Object.assign(new Error(message), { requestId: error.requestId });
       }
     },
     async undo(action) {

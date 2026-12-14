@@ -430,8 +430,9 @@ describe('durable item sync reactions', () => {
 
   it('retires satisfied edits and discards rejected changes explicitly', async () => {
     let rejected = false;
+    const requestId = 'a'.repeat(32);
     await withRunner({ fetch(path) {
-      if (path === '/tasks/t7' && rejected) return fail(422,'invalid_record');
+      if (path === '/tasks/t7' && rejected) return fail(422,'invalid_record', {'X-Request-ID': requestId});
     } }, async ({ runner, events, advance, state }) => {
       await runner.wake();
       expect(await runner.enqueue(editHint,base,base)).toBeNull();
@@ -445,7 +446,10 @@ describe('durable item sync reactions', () => {
       await runner.enqueue(editHint,next,edited({title:'Rejected'}));
       await runner.wake();
       expect(events.at(-1).conflict.problem).toBe('invalid_record');
+      expect(events.at(-1).status.requestId).toBe(requestId);
+      expect(events.at(-1).conflict.requestId).toBeUndefined();
       await runner.resolve(false);
+      expect(events.at(-1).status.requestId).toBeUndefined();
       expect(events.at(-1).data.tasks[0].title).toBe('Satisfied remotely');
       await runner.enqueue(editHint,next,edited({title:'Discard'}));
       await runner.discardPending();

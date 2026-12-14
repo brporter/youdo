@@ -43,7 +43,7 @@ async fn account_lifecycle_and_atomic_workspace_updates(pool: PgPool) {
         .session("google", "issuer", "second", None)
         .await
         .unwrap();
-    let app = crate::app_router(auth, ".");
+    let app = crate::app_router(auth, ".", crate::SiteOptions::default());
     let request =
         async |method: &str, path: &str, token: &str, account: &str, origin: &str, body: Value| {
             app.clone()
@@ -173,7 +173,7 @@ async fn development_sign_in_requires_opt_in_and_same_origin(pool: PgPool) {
             .unwrap()
     };
     assert_eq!(
-        routes(auth.clone())
+        crate::app_router(auth.clone(), ".", crate::SiteOptions::default())
             .oneshot(request(origin))
             .await
             .unwrap()
@@ -182,14 +182,17 @@ async fn development_sign_in_requires_opt_in_and_same_origin(pool: PgPool) {
     );
     auth.development_login = true;
     assert_eq!(
-        routes(auth.clone())
+        crate::app_router(auth.clone(), ".", crate::SiteOptions::default())
             .oneshot(request("https://other.example"))
             .await
             .unwrap()
             .status(),
         StatusCode::FORBIDDEN
     );
-    let response = routes(auth.clone()).oneshot(request(origin)).await.unwrap();
+    let response = crate::app_router(auth.clone(), ".", crate::SiteOptions::default())
+        .oneshot(request(origin))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/?auth=complete");
     let cookie = response.headers()[header::SET_COOKIE]
@@ -204,14 +207,82 @@ async fn development_sign_in_requires_opt_in_and_same_origin(pool: PgPool) {
             .body(Body::empty())
             .unwrap()
     };
-    let response = routes(auth.clone()).oneshot(request()).await.unwrap();
+    let response = crate::app_router(auth.clone(), ".", crate::SiteOptions::default())
+        .oneshot(request())
+        .await
+        .unwrap();
     let session: Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
     assert_eq!(session["account"]["provider"], "development");
     assert_eq!(session["developmentLogin"], true);
     auth.development_login = false;
-    let response = routes(auth).oneshot(request()).await.unwrap();
+    let response = crate::app_router(auth, ".", crate::SiteOptions::default())
+        .oneshot(request())
+        .await
+        .unwrap();
     let session: Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
     assert_eq!(session["account"], Value::Null);
+}
+
+#[sqlx::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn signup_total_tracks_commits_and_preserves_roles(pool: PgPool) {
+    async fn total(pool: &PgPool) -> i64 {
+        sqlx::query_scalar("SELECT total FROM telemetry_signup_total WHERE singleton")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+    async fn sign_in(pool: &PgPool, provider: &str, subject: &str) -> i64 {
+        let mut tx = pool.begin().await.unwrap();
+        let id = Auth::ensure_account(&mut tx, provider, "fixture", subject)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+    assert_eq!(total(&pool).await, 0);
+    let (one, two) = tokio::join!(
+        sign_in(&pool, "google", "same"),
+        sign_in(&pool, "google", "same")
+    );
+    assert_eq!(one, two);
+    assert_eq!(total(&pool).await, 1);
+    assert!(
+        !sqlx::query_scalar::<_, bool>("SELECT admin FROM accounts WHERE id=$1")
+            .bind(one)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE accounts SET admin=true WHERE id=$1")
+        .bind(one)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sign_in(&pool, "google", "same").await, one);
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT admin FROM accounts WHERE id=$1")
+            .bind(one)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    );
+
+    let mut rolled_back = pool.begin().await.unwrap();
+    Auth::ensure_account(&mut rolled_back, "apple", "fixture", "rollback")
+        .await
+        .unwrap();
+    rolled_back.rollback().await.unwrap();
+    assert_eq!(total(&pool).await, 1);
+    sqlx::query("DELETE FROM accounts WHERE id=$1")
+        .bind(one)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(total(&pool).await, 1);
+    assert_ne!(sign_in(&pool, "google", "same").await, one);
+    sign_in(&pool, "development", "developer").await;
+    assert_eq!(total(&pool).await, 2);
 }

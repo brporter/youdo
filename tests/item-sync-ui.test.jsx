@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import './dialog-environment.js';
 import 'fake-indexeddb/auto';
+import { constants } from 'node:http2';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { Root } from '../src/main.jsx';
@@ -152,6 +153,33 @@ test('a scoped collaborator uses item edits, resolves a conflict, and closes pri
   act(()=>update({data:emptyWorkspace(),ready:false,conflict:null,status:{kind:'revoked',message:'Access removed'}}));
   await screen.findByText('Access removed');
   expect(screen.queryByRole('dialog',{name:'Edit shared task'})).toBeNull();
+});
+
+test('only a current unchanged catalog clears a sharing failure and request ID', async () => {
+  const requestId = 'a'.repeat(32);
+  const unchanged = () => new Response(null, { status: constants.HTTP_STATUS_NOT_MODIFIED });
+  const pending = Promise.withResolvers();
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json([grant], { headers: { ETag: '"one"' } }))
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(new Response(null, {
+      status: constants.HTTP_STATUS_SERVICE_UNAVAILABLE, headers: { 'X-Request-ID': requestId },
+    }))
+    .mockResolvedValueOnce(unchanged()));
+  const { result } = renderHook(() => useShares(account.id, true));
+  await waitFor(() => expect(result.current.shares).toEqual([grant]));
+
+  const older = result.current.refresh();
+  await act(() => result.current.refresh());
+  pending.resolve(unchanged());
+  await act(() => older);
+  expect(result.current.requestId).toBe(requestId);
+  expect(result.current.error).toBeTruthy();
+
+  await act(() => result.current.refresh());
+  expect(result.current.error).toBeFalsy();
+  expect(result.current.requestId).toBeUndefined();
+  expect(result.current.shares).toEqual([grant]);
 });
 
 test('the v2 catalog uses conditional requests and removes locally cached revoked grants',async()=>{

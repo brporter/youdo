@@ -95,3 +95,109 @@ Production sends invitations from `info@getyoudo.com` through SMTP2GO. Verify th
 To switch to Resend, set `YOUDO_EMAIL_PROVIDER=resend`, `YOUDO_RESEND_API_KEY`, and a verified `YOUDO_SHARE_FROM` in the same file and recreate the app. Both providers send the same HTML and plain-text invitation.
 
 Signed-in owners can open a synced custom list, choose **List options → Share list**, and enter an email address. Invitations expire after seven days. The personal link can be redeemed once by a signed-in account. Anyone who receives a forwarded, unredeemed link can claim it. Accepted lists appear under **Shared with me** with a people icon. Changes go to the owner’s list. The owner can cancel an invitation or remove access in the same dialog. Deleting a list also removes its invitations and grants.
+
+## Telemetry rollout
+
+Dashboard access, browser reporting and OTLP export default to off.
+The shared Caddy remains the public ingress. The telemetry profile publishes
+no service ports. The YouDo cookie is checked against Postgres on every
+dashboard request. Every granted admin can read both sanitized data sources.
+
+Before release on `shell.betaporter.dev`, record the running app digest,
+migration and sync mode, shared Caddy mount, Docker subnets and available
+resources. Confirm that all five new private subnets are free. Back up Postgres
+with a restricted `pg_dump -Fc` and verify an isolated restore. Save the live
+Compose, environment and shared Caddy files in the protected backup directory.
+Pin the running app digest and set `YOUDO_WATCHTOWER=false`. Verify its label
+before publishing a build that applies migration 0008. Coordinate the window
+and first administrator with the operator.
+
+1. Stage the CI bundle from the verified SHA in a private directory.
+   Run `shasum -a 256 -c youdo-telemetry-<SHA>.tgz.sha256`, extract, then run
+   `shasum -a 256 -c SHA256SUMS` there. Compare `release.txt` against the
+   intended image and review changes against `/opt/youdo`.
+2. Install the Compose file and `telemetry/` in `/opt/youdo`. Preserve the
+   project and database volume. Keep the prior files for rollback. Merge the
+   new settings into the protected environment. Create a random Grafana key
+   using `openssl rand -hex 32` in a root-only directory and set
+   `YOUDO_GRAFANA_KEY_FILE` to its absolute path. Grant the container UID 472
+   read access to the file or use a read-only bind mount with mode 0444 and
+   restrict access to its host parent directory.
+3. From `/opt/youdo` run `sudo docker compose --profile telemetry config --quiet`.
+   Pull and start `collector prometheus tempo grafana dashboard-gate` with
+   `sudo docker compose --profile telemetry up -d --wait`. Check Grafana
+   privately from the gate, and check Tempo, Prometheus and Collector from the
+   Prometheus container. Confirm the gate denies access while the private
+   authorization listener is off.
+4. Set `YOUDO_IMAGE` to the verified SHA and `YOUDO_OTEL_ENABLED=1`.
+   Pull and recreate only `app` via `sudo docker compose up -d --no-deps --wait app`.
+   Compare the running container's `org.opencontainers.image.revision`
+   label and `YOUDO_REVISION` to `release.txt`. Verify migration 0008, the
+   existing sync mode, `/ready` and private signal arrival. Enable
+   `YOUDO_DASHBOARD_ENABLED` and `YOUDO_BROWSER_TELEMETRY`, then recreate the
+   app and recheck anonymous gate denial.
+5. Change only the getyoudo.com stanza in the actual shared Caddyfile.
+   Validate a candidate against the running Caddy version and environment.
+   Update the mounted file in place, confirm the container sees the reviewed
+   bytes, then run `sudo docker exec shared-caddy-1 caddy validate --config /etc/caddy/Caddyfile`
+   and `sudo docker exec shared-caddy-1 caddy reload --config /etc/caddy/Caddyfile`.
+   Restore the previous contents if validation or reload fails.
+6. Check site, assets, health, readiness and the provider list. Confirm
+   fresh correlation IDs on backend responses, an anonymous landing redirect,
+   a normal user's denial and a designated admin's Viewer access. Find an
+   actual request in Grafana. Revoke the test admin and repeat a data query.
+   Record revisions, digests, migration, sync mode, signals, roles and timing
+   in the restricted release record before restoring the prior app update policy.
+
+### Grant or revoke access
+
+Verify the operator-approved account ID and provider through a trusted
+channel. Open `sudo docker compose exec db psql -X -v ON_ERROR_STOP=1 -U youdo -d youdo`
+in `/opt/youdo`.
+
+```sql
+\prompt 'Verified account ID: ' account_id
+BEGIN;
+SELECT id, provider, admin FROM accounts
+WHERE id = :'account_id'::bigint FOR UPDATE;
+UPDATE accounts SET admin = true
+WHERE id = :'account_id'::bigint
+  AND provider IN ('apple','google','microsoft')
+RETURNING id, provider, admin;
+```
+
+Review exactly one expected row before `COMMIT`. Use `ROLLBACK` on any
+mismatch. To revoke, set `admin = false` by ID and repeat the prior dashboard
+request with the same cookie. The next request should receive 403. Record
+approver, operator, environment, time, account ID and action outside telemetry.
+
+### Measurement and recovery
+
+HTTP operations are completed application attempts, including failures,
+polls and replays. Browser attempts reach Prometheus in batches. Timing ends
+at Axum response headers. Correlation IDs are available only for responses
+that make it back from Axum. Body sizes measure the application representation,
+including legacy full snapshots. An exact size may describe a planned body
+even if delivery fails. Custom v1 edit labels are browser estimates.
+
+The SMTP2GO panel counts provider attempts, accepted messages, failures, and
+resends. A resend reissues an expired invitation and counts toward total
+attempts. Success records provider acceptance before the invitation
+transaction commits. Both providers export the same counters with separate
+provider labels.
+
+Tempo keeps traces for 24 hours. Prometheus keeps up to seven days or about
+1 GB. Budget 3 GiB for Tempo including transient storage. Use a dedicated
+quota where available. Monitor free disk independently and stop trace ingestion
+before free space falls below 5 GiB. Resume after capacity recovers. The outage
+creates a telemetry gap. Record CPU, disk slope, peak RSS, exporter loss and
+app p95 in a soak on the VM before enabling the profile for users. Keep
+available memory above 768 MiB and p95 overhead within 10% or 5 ms, whichever
+is larger.
+
+For an authorization failure close the dashboard handle in shared Caddy and
+stop the gate. For exporter load or resource problems disable browser
+reporting and OTel and recreate only the app. For deployment rollback,
+restore the prior reviewed configuration. Verify whether the previous binary
+accepts an already applied migration 0008. Use a compatible previous build
+with 0008 when needed. Preserve volumes, migration history and signup totals.

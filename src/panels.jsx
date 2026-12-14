@@ -1,3 +1,4 @@
+import { browserOp, serverError, siteFetch } from './telemetry.js';
 import { afterEdit } from './edit-result.js';
 import { appPath } from './app-path.js';
 import { useEffect, useRef, useState } from 'react';
@@ -116,10 +117,24 @@ export function Modal({ title, close, children, drawer = false }) {
   </dialog>;
 }
 
-export function ConfirmDialog({ title, action, close, confirm, error, busy = false, children }) {
+export function RequestDetails({ id }) {
+  const [copy, setCopy] = useState(null);
+  if (!id) { return null; }
+  return <details className="request-details"><summary>Request details</summary>
+    <p>Request ID <code>{id}</code></p>
+    <button type="button" className="button secondary" onClick={async () => {
+      try { await navigator.clipboard.writeText(id); setCopy({ id, message: 'Copied' }); }
+      catch { setCopy({ id, message: 'Copy unavailable' }); }
+    }}>Copy request ID</button>
+    {copy?.id === id && <span role="status">{copy.message}</span>}
+  </details>;
+}
+
+export function ConfirmDialog({ title, action, close, confirm, error, requestId, busy = false, children }) {
   return <Modal title={title} close={close}>
     <p>{children}</p>
     {error && <p className="error" role="alert">{error}</p>}
+    <RequestDetails id={requestId} />
     <div className="dialog-actions">
       <button type="button" className="button secondary" onClick={close} data-initial-focus>Cancel</button>
       <button type="button" className="button destructive" disabled={busy} onClick={confirm}>{action}</button>
@@ -468,6 +483,8 @@ export function DataDialog({ close, data, session, sync, error, importWorkspace,
   return <Modal title="Data settings" close={close}>
     <div className="form-stack">
       <p role="status">{status.message ?? syncMessages[status.kind]}</p>
+      {session.account && session.admin === true && session.dashboardEnabled === true &&
+        <a className="button secondary" href={appPath('/admin/telemetry/')}>Telemetry</a>}
       {session.account && <button type="button" className="button secondary" disabled={signingOut} onClick={onSignOut}>Sign Out</button>}
       {signOutError && <p className="error" role="alert">{signOutError}</p>}
       {session.account && session.moveLegacy && <details open>
@@ -481,17 +498,17 @@ export function DataDialog({ close, data, session, sync, error, importWorkspace,
               setNotice({ text: 'Workspace moved to your account.' });
               return;
             }
-            const response = await fetch(appPath('/api/workspace/claim'), {
+            const response = await siteFetch(browserOp.CLAIM, appPath('/api/workspace/claim'), {
               method: 'POST', headers: { 'Content-Type': 'application/json', 'X-YouDo-Account': session.account.id },
               body: JSON.stringify({ key: accessKey.trim() }),
             });
             if (response.status === 401) { session.onExpired(); return; }
-            if (response.status === 409) throw new Error('This workspace was already moved, or your account already has synced tasks.');
-            if (response.status === 403) throw new Error('The previous access key was rejected.');
-            if (!response.ok) throw new Error('The existing workspace could not be moved.');
+            if (response.status === 409) throw serverError(response, 'This workspace was already moved, or your account already has synced tasks.');
+            if (response.status === 403) throw serverError(response, 'The previous access key was rejected.');
+            if (!response.ok) throw serverError(response, 'The existing workspace could not be moved.');
             setNotice({ text: 'Workspace moved to your account.' });
             void sync.retry();
-          } catch (cause) { setNotice({ error: true, text: cause.message }); }
+          } catch (cause) { setNotice({ error: true, text: cause.message, requestId: cause.requestId }); }
         }}>
           <label>Previous access key
             <input type="password" value={accessKey} autoComplete="off" onChange={event => setAccessKey(event.target.value)} />
@@ -515,6 +532,9 @@ export function DataDialog({ close, data, session, sync, error, importWorkspace,
         onClick={() => sync.retry()}>Try saving again</button>}
       <button type="button" className="button secondary" onClick={download}>Export workspace</button>
       <label>Import workspace<input type="file" accept=".json,application/json" onChange={importFile} /></label>
+      <RequestDetails id={status.requestId ?? status.conflict?.requestId} />
+      <RequestDetails id={notice?.requestId} />
+      {session.browserTelemetry === true && <p className="muted">YouDo measures how often site requests run and how they end.</p>}
       {notice && <p className={notice.error ? 'error' : 'muted'} role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="dialog-actions"><button className="button primary" onClick={close}>Done</button></div>

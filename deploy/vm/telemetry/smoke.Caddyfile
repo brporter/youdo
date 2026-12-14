@@ -1,0 +1,16 @@
+{
+	admin off
+	auto_https disable_redirects
+}
+
+https://localhost:{$SMOKE_PORT} {
+	tls /tls/site.crt /tls/site.key
+
+	@telemetry path /admin/telemetry /admin/telemetry/*
+	handle @telemetry {
+		reverse_proxy youdo-dashboard-gate:8080
+	}
+	handle {
+		reverse_proxy youdo:8080
+	}
+}

@@ -95,31 +95,57 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
         send(&s, &outsider, "a@example.com").await,
         Err(StatusCode::NOT_FOUND)
     );
-    assert_eq!(
-        send(
-            &Sharing {
-                mailer: Some({
-                    let mut mailer = s.mailer.clone().unwrap();
-                    mailer.endpoint = format!("{host}/fail");
-                    mailer
-                }),
-                ..s.clone()
-            },
-            &owner,
-            "a@example.com"
-        )
-        .await,
-        Err(StatusCode::BAD_GATEWAY)
-    );
-    assert_eq!(
-        send(&s, &owner, " A@example.com ").await,
-        Ok(StatusCode::CREATED)
-    );
-    assert_eq!(
-        send(&s, &owner, "a@example.com").await,
-        Err(StatusCode::CONFLICT)
-    );
+    let failing = Sharing {
+        mailer: Some({
+            let mut mailer = s.mailer.clone().unwrap();
+            mailer.endpoint = format!("{host}/fail");
+            mailer
+        }),
+        ..s.clone()
+    };
+    let counts = telemetry::mail_counts(Box::pin(async {
+        assert_eq!(
+            send(&failing, &owner, "a@example.com").await,
+            Err(StatusCode::BAD_GATEWAY)
+        );
+        assert_eq!(
+            send(&s, &owner, " A@example.com ").await,
+            Ok(StatusCode::CREATED)
+        );
+        assert_eq!(
+            send(&s, &owner, "a@example.com").await,
+            Err(StatusCode::CONFLICT)
+        );
+
+        sqlx::query("UPDATE list_shares SET expires_at=now() WHERE owner_id=$1")
+            .bind(owner.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            send(&failing, &owner, "a@example.com").await,
+            Err(StatusCode::BAD_GATEWAY)
+        );
+        assert_eq!(
+            send(&s, &owner, "a@example.com").await,
+            Ok(StatusCode::CREATED)
+        );
+        assert_eq!(
+            send(&s, &owner, "a@example.com").await,
+            Err(StatusCode::CONFLICT)
+        );
+    }))
+    .await;
+    for kind in ["initial", "resend", "success", "failure"] {
+        assert_eq!(counts[&("smtp2go".into(), kind.into())], 2);
+    }
+    for outcome in ["success", "failure"] {
+        assert_eq!(counts[&("resend".into(), outcome.into())], 0);
+    }
+
+    let original = mailbox.recv().await.unwrap();
     let email = mailbox.recv().await.unwrap();
+    assert_ne!(original["text_body"], email["text_body"]);
     assert_eq!(email["to"], json!(["a@example.com"]));
     let token = email["text_body"]
         .as_str()

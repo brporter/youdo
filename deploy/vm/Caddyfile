@@ -1,5 +1,11 @@
 getyoudo.com {
-	reverse_proxy youdo:8080
+	@telemetry path /admin/telemetry /admin/telemetry/*
+	handle @telemetry {
+		reverse_proxy youdo-dashboard-gate:8080
+	}
+	handle {
+		reverse_proxy youdo:8080
+	}
 }
 
 www.getyoudo.com {

@@ -1,0 +1,60 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: ${env:INGEST_IP}:4318
+        max_request_body_size: 4194304
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 120
+    spike_limit_mib: 24
+  transform:
+    error_mode: propagate
+    trace_statements:
+      - keep_keys(resource.attributes, ["service.name", "service.version", "deployment.environment.name"])
+      - keep_keys(span.attributes, ["http.request.method", "http.route", "http.response.status_code", "error.type", "youdo.outcome", "youdo.operation", "youdo.protocol", "youdo.operation_source", "http.request.body.size", "http.response.body.size", "youdo.request_size_source", "youdo.response_size_source"])
+    metric_statements:
+      - keep_keys(resource.attributes, ["service.name", "service.version", "deployment.environment.name"])
+      - keep_keys(datapoint.attributes, ["traffic", "route", "method", "status", "phase", "operation", "outcome", "protocol", "result", "direction", "reason", "provider", "kind"])
+  batch:
+    timeout: 1s
+    send_batch_size: 256
+    send_batch_max_size: 512
+exporters:
+  prometheus:
+    endpoint: ${env:SIGNALS_IP}:8889
+    metric_expiration: 2m
+    translation_strategy: UnderscoreEscapingWithSuffixes
+    resource_to_telemetry_conversion:
+      enabled: false
+  otlp_grpc/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+    timeout: 3s
+    sending_queue:
+      queue_size: 32
+      num_consumers: 1
+    retry_on_failure:
+      initial_interval: 1s
+      max_interval: 5s
+      max_elapsed_time: 20s
+service:
+  telemetry:
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: ${env:SIGNALS_IP}
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform, batch]
+      exporters: [otlp_grpc/tempo]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, transform, batch]
+      exporters: [prometheus]

@@ -1,0 +1,441 @@
+use super::*;
+use axum::{
+    Router,
+    body::{Body, Bytes, to_bytes},
+    http::{Request, StatusCode},
+    routing::{get, post},
+};
+use opentelemetry::{Value, trace::SpanId};
+use opentelemetry_sdk::{
+    metrics::{InMemoryMetricExporter, data::AggregatedMetrics},
+    trace::{InMemorySpanExporter, SpanData},
+};
+use std::sync::Arc;
+use tokio::sync::Barrier;
+use tower::ServiceExt;
+
+fn signals() -> (
+    Telemetry,
+    SdkTracerProvider,
+    InMemorySpanExporter,
+    SdkMeterProvider,
+    InMemoryMetricExporter,
+) {
+    let spans = InMemorySpanExporter::default();
+    let traces = SdkTracerProvider::builder()
+        .with_simple_exporter(spans.clone())
+        .build();
+    let exported = InMemoryMetricExporter::default();
+    let meters = SdkMeterProvider::builder()
+        .with_reader(
+            PeriodicReader::builder(exported.clone())
+                .with_interval(Duration::from_secs(600))
+                .build(),
+        )
+        .build();
+    let telemetry = Telemetry::new(
+        traces.tracer("test"),
+        metrics::Metrics::new(&meters, Arc::default()),
+    );
+    (telemetry, traces, spans, meters, exported)
+}
+
+fn attr<'a>(span: &'a SpanData, name: &str) -> Option<&'a Value> {
+    span.attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == name)
+        .map(|kv| &kv.value)
+}
+
+fn request(method: &str, path: &str, body: impl Into<Body>) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header(
+            "traceparent",
+            "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01",
+        )
+        .header("tracestate", "provider=canary-tracestate")
+        .header("baggage", "secret=canary-baggage")
+        .header("x-request-id", "canary-request-id")
+        .body(body.into())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn overlapping_roots_keep_their_own_children() {
+    let (telemetry, _provider, exporter, meters, metric_export) = signals();
+    let barrier = Arc::new(Barrier::new(2));
+    let handler = post(move |body: Bytes| {
+        let barrier = barrier.clone();
+        async move {
+            internal("sync.write", async {
+                barrier.wait().await;
+                client("db.begin", async { Ok::<_, ()>(()) }).await?;
+                outcome("created");
+                Ok::<_, ()>(local("workspace.validate", || body))
+            })
+            .await
+            .unwrap()
+        }
+    });
+    let router = crate::wrap(
+        Router::new()
+            .route("/api/v2/tasks/{id}", handler)
+            .route(
+                "/api/panic",
+                get(async || -> StatusCode { panic!("synthetic panic text") }),
+            )
+            .route("/file", get(|| async { "asset" })),
+        telemetry,
+    );
+    let text = "Café 🎉";
+    let a = router.clone().oneshot(request(
+        "POST",
+        "/api/v2/tasks/synthetic-a?text=canary",
+        text,
+    ));
+    let b = router
+        .clone()
+        .oneshot(request("POST", "/api/v2/tasks/synthetic-b", text));
+    let (a, b) = tokio::join!(a, b);
+    let mut ids = Vec::new();
+    for reply in [a.unwrap(), b.unwrap()] {
+        ids.push(reply.headers()["x-request-id"].to_str().unwrap().to_owned());
+        assert_eq!(to_bytes(reply.into_body(), 128).await.unwrap(), text);
+    }
+    let panic = router
+        .clone()
+        .oneshot(request("GET", "/api/panic", ""))
+        .await
+        .unwrap();
+    assert_eq!(panic.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(panic.headers()["x-content-type-options"], "nosniff");
+    let panic_id = panic.headers()["x-request-id"].to_str().unwrap().to_owned();
+    assert!(to_bytes(panic.into_body(), 128).await.unwrap().is_empty());
+    for (method, path) in [
+        ("CUSTOM", "/missing"),
+        ("GET", "/file"),
+        ("OPTIONS", "/api/v2/tasks/id"),
+        ("HEAD", "/file"),
+    ] {
+        router
+            .clone()
+            .oneshot(request(method, path, ""))
+            .await
+            .unwrap();
+    }
+
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_ne!(ids[0], ids[1]);
+    for id in ids {
+        let tree: Vec<_> = spans
+            .iter()
+            .filter(|span| span.span_context.trace_id().to_string() == id)
+            .collect();
+        let root = tree
+            .iter()
+            .find(|span| span.parent_span_id == SpanId::INVALID)
+            .unwrap();
+        let parent = tree.iter().find(|span| span.name == "sync.write").unwrap();
+        assert_eq!(tree.len(), 4);
+        assert_eq!(root.name, "POST /api/v2/tasks/{id}");
+        assert_eq!(
+            attr(root, "http.request.body.size"),
+            Some(&Value::I64(text.len() as i64))
+        );
+        assert_eq!(
+            attr(root, "http.response.body.size"),
+            Some(&Value::I64(text.len() as i64))
+        );
+        assert_eq!(parent.parent_span_id, root.span_context.span_id());
+        assert!(
+            tree.iter()
+                .filter(|child| matches!(child.name.as_ref(), "db.begin" | "workspace.validate"))
+                .all(|child| child.parent_span_id == parent.span_context.span_id())
+        );
+    }
+    let panic = spans
+        .iter()
+        .find(|span| span.span_context.trace_id().to_string() == panic_id)
+        .unwrap();
+    assert_eq!(
+        attr(panic, "http.response.status_code"),
+        Some(&Value::I64(500))
+    );
+    assert!(!format!("{spans:?}").contains("canary"));
+    assert!(!format!("{spans:?}").contains("synthetic panic text"));
+
+    meters.force_flush().unwrap();
+    let reports = metric_export.get_finished_metrics().unwrap();
+    let metric = reports
+        .iter()
+        .flat_map(|r| r.scope_metrics())
+        .flat_map(|s| s.metrics())
+        .find(|m| m.name() == "youdo_http_request_body")
+        .unwrap();
+    assert_eq!(metric.unit(), "By");
+    assert!(matches!(metric.data(), AggregatedMetrics::U64(_)));
+}
+
+#[tokio::test]
+async fn cancellation_records_no_status() {
+    let (telemetry, _provider, exporter, _, _) = signals();
+    let router = crate::wrap(
+        Router::new().route("/api/slow", get(|| std::future::pending::<StatusCode>())),
+        telemetry,
+    );
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(5),
+            router.oneshot(request("GET", "/api/slow", ""))
+        )
+        .await
+        .is_err()
+    );
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(attr(&spans[0], "http.response.status_code"), None);
+    assert_eq!(
+        attr(&spans[0], "error.type"),
+        Some(&Value::from("cancelled"))
+    );
+}
+
+#[tokio::test]
+async fn browser_limits_apply_before_any_increment() {
+    let (telemetry, _provider, _, _, _) = signals();
+    let router = crate::wrap(
+        browser::routes(telemetry.clone(), "https://example.test".into(), true),
+        telemetry.clone(),
+    );
+    let disabled = crate::wrap(
+        browser::routes(telemetry.clone(), "https://example.test".into(), false),
+        telemetry,
+    );
+    let valid = r#"{"version":1,"rows":[{"operation":"session","outcome":"started","count":1},{"operation":"sync_write","outcome":"ok","count":2}]}"#;
+    let send =
+        |router: Router, origin: &str, content: &str, body: String, extra: Option<(&str, &str)>| {
+            let mut request = Request::post(http::BROWSER_ROUTE)
+                .header("origin", origin)
+                .header("content-type", content);
+            if let Some((name, value)) = extra {
+                request = request.header(name, value);
+            }
+            router.oneshot(request.body(Body::from(body)).unwrap())
+        };
+    for (origin,content,body,extra,status) in [
+        ("https://example.test","application/json",valid.to_owned(),None,204),
+        ("https://evil.test","application/json",valid.to_owned(),None,403),
+        ("https://example.test","application/json",valid.to_owned(),Some(("sec-fetch-site","cross-site")),403),
+        ("https://example.test","application/json",valid.to_owned(),Some(("authorization","Bearer test")),403),
+        ("https://example.test","text/plain",valid.to_owned(),None,415),
+        ("https://example.test","application/json","a".repeat(8193),None,413),
+        ("https://example.test","application/json",valid.replace("\"version\":1","\"version\":1,\"version\":1"),None,400),
+        ("https://example.test","application/json",valid.replace("\"version\":1","\"version\":2"),None,400),
+        ("https://example.test","application/json",valid.replace("\"version\":1","\"version\":1,\"extra\":false"),None,400),
+        ("https://example.test","application/json",valid.replace("\"count\":1","\"count\":0"),None,400),
+        ("https://example.test","application/json",valid.replace("\"count\":1","\"count\":1.5"),None,400),
+        ("https://example.test","application/json",valid.replace("\"count\":1","\"count\":-1"),None,400),
+        ("https://example.test","application/json",valid.replace("sync_write","session").replace("\"ok\"","\"started\""),None,400),
+        ("https://example.test","application/json","{\"version\":1,\"rows\":[]}".into(),None,400),
+        ("https://example.test","application/json",r#"{"version":1,"rows":[{"operation":"session","outcome":"started","count":1000},{"operation":"sync_read","outcome":"ok","count":999},{"operation":"sync_write","outcome":"ok","count":2}]}"#.into(),None,400),
+    ] {
+        let response = send(router.clone(),origin,content,body,extra).await.unwrap();
+        assert_eq!(response.status(),status);
+        assert!(response.headers().contains_key("x-request-id"));
+    }
+
+    let response = send(
+        disabled,
+        "https://example.test",
+        "application/json",
+        valid.into(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), 404);
+    let mut throttled = false;
+    for _ in 0..100 {
+        let response = send(
+            router.clone(),
+            "https://example.test",
+            "application/json",
+            valid.into(),
+            None,
+        )
+        .await
+        .unwrap();
+        if response.status() == 429 {
+            assert_eq!(response.headers()["retry-after"], "1");
+            throttled = true;
+            break;
+        }
+    }
+    assert!(throttled);
+}
+
+#[tokio::test]
+async fn refinements_and_unknown_bodies_reach_trace() {
+    struct Unread;
+    impl http_body::Body for Unread {
+        type Data = Bytes;
+        type Error = std::io::Error;
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+            panic!("telemetry must not drain a body")
+        }
+    }
+    let (telemetry, _provider, exporter, _, _) = signals();
+    let routes = Router::new()
+        .route(
+            "/api/v2/commands",
+            post(async || {
+                refine_command(Operation::TaskMove);
+                for result in [Ok(()), Err("synthetic failure")] {
+                    let _ = internal("sync.command", async move { result }).await;
+                }
+                for phase in [
+                    "db.workspace.lock",
+                    "db.receipt_lock",
+                    "db.commit",
+                    "mail.send",
+                    "sync.apply",
+                ] {
+                    client(phase, async { Ok::<_, ()>(()) }).await.unwrap();
+                }
+                let _ = client("oidc.exchange", async { Err::<(), _>("private response") }).await;
+                (StatusCode::SEE_OTHER, Body::new(Unread))
+            }),
+        )
+        .route("/api/empty", get(async || StatusCode::RESET_CONTENT));
+    let disabled = crate::wrap(routes.clone(), Telemetry::default());
+    let response = disabled
+        .oneshot(request("POST", "/api/v2/commands", Body::empty()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 303);
+    let router = crate::wrap(routes, telemetry);
+    let response = router
+        .clone()
+        .oneshot(request("POST", "/api/v2/commands", Body::new(Unread)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 303);
+    drop(response);
+    let response = router
+        .clone()
+        .oneshot(request("HEAD", "/api/empty", Body::empty()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 205);
+    let response = router
+        .clone()
+        .oneshot(request("GET", "/api/empty", Body::empty()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 205);
+    let spans = exporter.get_finished_spans().unwrap();
+    let root = spans
+        .iter()
+        .find(|span| span.name == "POST /api/v2/commands")
+        .unwrap();
+    assert_eq!(
+        attr(root, "youdo.operation"),
+        Some(&Value::from("task_move"))
+    );
+    assert_eq!(
+        attr(root, "youdo.request_size_source"),
+        Some(&Value::from("unknown"))
+    );
+    assert_eq!(
+        attr(root, "youdo.response_size_source"),
+        Some(&Value::from("unknown"))
+    );
+    let head = spans
+        .iter()
+        .find(|span| span.name == "HEAD /api/empty")
+        .unwrap();
+    assert_eq!(attr(head, "http.response.body.size"), Some(&Value::I64(0)));
+    assert!(!format!("{spans:?}").contains("private response"));
+}
+
+#[test]
+fn sdk_warning_omits_event_fields_and_is_rate_limited() {
+    let subscriber = tracing_subscriber::fmt()
+        .event_format(SdkWarning::default())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::warn!(target:"other-module", "ignored");
+        tracing::warn!(target:"opentelemetry_sdk::fixture", "private fields");
+        tracing::warn!(target:"opentelemetry_sdk::fixture", "second event");
+    });
+}
+
+#[test]
+fn export_defaults_have_a_local_endpoint_and_unknown_revision() {
+    assert_eq!(otlp_origin(None), "http://127.0.0.1:4318");
+    assert_eq!(
+        resource(None).get(&opentelemetry::Key::new("service.version")),
+        Some(Value::from("unknown"))
+    );
+}
+
+#[test]
+fn synchronous_phases_preserve_results_with_and_without_export() {
+    fn work() -> u32 {
+        7
+    }
+    assert_eq!(local("workspace.validate", work), 7);
+    let (telemetry, _provider, _, _, _) = signals();
+    let _scope = opentelemetry::Context::new()
+        .with_value(telemetry.export.unwrap())
+        .attach();
+    assert_eq!(local("workspace.validate", work), 7);
+}
+
+pub(crate) async fn mail_counts(
+    work: std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>,
+) -> std::collections::BTreeMap<(String, String), u64> {
+    use opentelemetry::{Context, trace::FutureExt};
+    use opentelemetry_sdk::metrics::data::MetricData;
+
+    let (telemetry, _provider, _, meters, exporter) = signals();
+    work.with_context(Context::new().with_value(telemetry.export.unwrap()))
+        .await;
+    meters.force_flush().unwrap();
+
+    let reports = exporter.get_finished_metrics().unwrap();
+    reports
+        .iter()
+        .flat_map(|report| report.scope_metrics())
+        .flat_map(|scope| scope.metrics())
+        .filter_map(|metric| match (metric.name(), metric.data()) {
+            (
+                "youdo_mail_attempts" | "youdo_mail_results",
+                AggregatedMetrics::U64(MetricData::Sum(sum)),
+            ) => Some(sum),
+            _ => None,
+        })
+        .flat_map(|sum| sum.data_points())
+        .map(|point| {
+            let provider = point
+                .attributes()
+                .find(|attr| attr.key.as_str() == "provider")
+                .unwrap()
+                .value
+                .to_string();
+            let category = point
+                .attributes()
+                .find(|attr| matches!(attr.key.as_str(), "kind" | "outcome"))
+                .unwrap()
+                .value
+                .to_string();
+            assert_eq!(point.attributes().count(), 2);
+            ((provider, category), point.value())
+        })
+        .collect()
+}

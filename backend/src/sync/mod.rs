@@ -1,3 +1,4 @@
+use crate::telemetry;
 mod access;
 mod cleanup;
 mod commands;
@@ -50,9 +51,12 @@ pub(crate) async fn assemble(
     db: &mut PgConnection,
     owner: i64,
 ) -> std::result::Result<Value, StatusCode> {
-    repository::assemble(db, owner)
-        .await
-        .map_err(|error| error.status)
+    telemetry::internal("sync.assemble", async {
+        repository::assemble(db, owner)
+            .await
+            .map_err(|error| error.status)
+    })
+    .await
 }
 
 pub(crate) async fn replace(
@@ -61,9 +65,12 @@ pub(crate) async fn replace(
     document: &Value,
     collaborator: bool,
 ) -> std::result::Result<i64, StatusCode> {
-    conversion::replace(db, owner, document, collaborator)
-        .await
-        .map_err(|error| error.status)
+    telemetry::internal("sync.replace", async {
+        conversion::replace(db, owner, document, collaborator)
+            .await
+            .map_err(|error| error.status)
+    })
+    .await
 }
 
 pub(crate) fn routes(auth: Auth) -> Router {
@@ -274,17 +281,20 @@ async fn start_upload(
     headers: HeaderMap,
     body: std::result::Result<Bytes, BytesRejection>,
 ) -> Result<Response> {
-    let body = bounded_body(body)?;
-    let value = protocol::parse(&body)?;
-    write::WriteRequest {
-        actor: account.id,
-        share: None,
-        method: Method::POST,
-        headers: &headers,
-        body: &body,
-    }
-    .run(&pool, "uploads", move |db, access, _| {
-        Box::pin(uploads::start(db, access, account.id, value))
+    telemetry::internal("upload.start", async {
+        let body = bounded_body(body)?;
+        let value = protocol::parse(&body)?;
+        write::WriteRequest {
+            actor: account.id,
+            share: None,
+            method: Method::POST,
+            headers: &headers,
+            body: &body,
+        }
+        .run(&pool, "uploads", move |db, access, _| {
+            Box::pin(uploads::start(db, access, account.id, value))
+        })
+        .await
     })
     .await
 }
@@ -296,35 +306,40 @@ async fn upload_part(
     Path((upload, index)): Path<(uuid::Uuid, String)>,
     body: std::result::Result<Bytes, BytesRejection>,
 ) -> Result<Response> {
-    if headers
-        .get(header::CONTENT_TYPE)
-        .is_none_or(|value| value != "application/octet-stream")
-    {
-        return Err(ApiError::invalid());
-    }
-    let index = protocol::counter(&index)
-        .filter(|index| *index < 256)
-        .ok_or_else(ApiError::invalid)? as usize;
-    let body = bounded_body(body)?;
-    if body.len() > 1024 * 1024 {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "request_too_large",
-        ));
-    }
-    let data = body.to_vec();
-    write::WriteRequest {
-        actor: account.id,
-        share: None,
-        method: Method::PUT,
-        headers: &headers,
-        body: &body,
-    }
-    .run(
-        &pool,
-        &format!("uploads/{upload}/parts/{index}"),
-        move |db, access, _| Box::pin(uploads::part(db, access, account.id, upload, index, data)),
-    )
+    telemetry::internal("upload.part", async {
+        if headers
+            .get(header::CONTENT_TYPE)
+            .is_none_or(|value| value != "application/octet-stream")
+        {
+            return Err(ApiError::invalid());
+        }
+        let index = protocol::counter(&index)
+            .filter(|index| *index < 256)
+            .ok_or_else(ApiError::invalid)? as usize;
+        let body = bounded_body(body)?;
+        if body.len() > 1024 * 1024 {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request_too_large",
+            ));
+        }
+        let data = body.to_vec();
+        write::WriteRequest {
+            actor: account.id,
+            share: None,
+            method: Method::PUT,
+            headers: &headers,
+            body: &body,
+        }
+        .run(
+            &pool,
+            &format!("uploads/{upload}/parts/{index}"),
+            move |db, access, _| {
+                Box::pin(uploads::part(db, access, account.id, upload, index, data))
+            },
+        )
+        .await
+    })
     .await
 }
 
@@ -335,24 +350,27 @@ async fn commit_upload(
     Path(upload): Path<uuid::Uuid>,
     body: std::result::Result<Bytes, BytesRejection>,
 ) -> Result<Response> {
-    let body = bounded_body(body)?;
-    if protocol::parse(&body)? != json!({}) {
-        return Err(ApiError::invalid());
-    }
-    write::WriteRequest {
-        actor: account.id,
-        share: None,
-        method: Method::POST,
-        headers: &headers,
-        body: &body,
-    }
-    .run(
-        &pool,
-        &format!("uploads/{upload}/commit"),
-        move |db, access, mutation| {
-            Box::pin(uploads::commit(db, access, account.id, upload, mutation))
-        },
-    )
+    telemetry::internal("upload.commit", async {
+        let body = bounded_body(body)?;
+        if protocol::parse(&body)? != json!({}) {
+            return Err(ApiError::invalid());
+        }
+        write::WriteRequest {
+            actor: account.id,
+            share: None,
+            method: Method::POST,
+            headers: &headers,
+            body: &body,
+        }
+        .run(
+            &pool,
+            &format!("uploads/{upload}/commit"),
+            move |db, access, mutation| {
+                Box::pin(uploads::commit(db, access, account.id, upload, mutation))
+            },
+        )
+        .await
+    })
     .await
 }
 

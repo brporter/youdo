@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: YouDo
+    folder: YouDo
+    folderUid: youdo-telemetry
+    type: file
+    allowUiUpdates: false
+    disableDeletion: true
+    options:
+      path: /var/lib/grafana/dashboards

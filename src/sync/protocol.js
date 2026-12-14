@@ -1,3 +1,4 @@
+import { browserOp, requestId, siteFetch } from '../telemetry.js';
 import { appPath } from '../app-path.js';
 
 const entityKinds = ['group', 'list', 'task'];
@@ -65,18 +66,21 @@ export function readReceipt(value, mutationId) {
 }
 
 export class SyncError extends Error {
-  constructor(status, code, retryAfter) {
+  constructor(status, code, retryAfter, id) {
     super(code ?? 'request_failed');
     this.status = status;
     this.code = code;
     this.retryAfter = retryAfter;
+    this.requestId = id;
   }
 }
 
 export function transport(accountId, shareId, signal) {
   const scope = shareId ? '/shares/' + encodeURIComponent(shareId) : '';
   return async function request(path, { method = 'GET', headers = {}, body } = {}) {
-    const response = await fetch(appPath('/api/v2' + scope + path), {
+    const operation = path === '/uploads' || path.startsWith('/uploads/') ? browserOp.SYNC_UPLOAD
+      : path === '/claim' ? browserOp.CLAIM : method === 'GET' ? browserOp.SYNC_READ : browserOp.SYNC_WRITE;
+    const response = await siteFetch(operation, appPath('/api/v2' + scope + path), {
       method, body, redirect: 'error', cache: 'no-store', credentials: 'same-origin',
       headers: { 'X-YouDo-Account': accountId, ...headers },
       signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
@@ -86,7 +90,7 @@ export function transport(accountId, shareId, signal) {
       const payload = await response.json().catch(() => null);
       const header = response.headers.get('Retry-After');
       const delay = /^\d+$/.test(header ?? '') ? Number(header) * 1000 : Date.parse(header) - Date.now();
-      throw new SyncError(response.status, payload?.error?.code, delay);
+      throw new SyncError(response.status, payload?.error?.code, delay, requestId(response));
     }
     return { response, value: await response.json() };
   };

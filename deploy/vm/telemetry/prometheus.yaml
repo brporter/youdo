@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 4s
+scrape_configs:
+  - job_name: youdo
+    static_configs:
+      - targets: ["collector:8889"]
+  - job_name: youdo-collector
+    static_configs:
+      - targets: ["collector:8888"]
+  - job_name: youdo-tempo
+    static_configs:
+      - targets: ["tempo-query:3200"]
+  - job_name: youdo-prometheus
+    static_configs:
+      - targets: ["prometheus:9090"]

@@ -42,8 +42,9 @@ pub(super) async fn handoff(
     challenge: String,
     state: String,
 ) -> ResultStatus<String> {
+    telemetry::internal("native.handoff", async {
     let code = new_session()?;
-    let mut tx = auth.pool.begin().await.map_err(unavailable)?;
+    let mut tx = telemetry::client("db.begin", auth.pool.begin()).await.map_err(unavailable)?;
     let account_id = Auth::ensure_account(&mut tx, provider, issuer, subject).await?;
     sqlx::query("DELETE FROM native_login_codes WHERE expires_at<=now()")
         .execute(&mut *tx)
@@ -52,11 +53,12 @@ pub(super) async fn handoff(
     sqlx::query("INSERT INTO native_login_codes (code_hash, account_id, challenge, expires_at) VALUES ($1,$2,$3,now()+interval '1 minute')")
         .bind(digest(&code).as_slice()).bind(account_id).bind(challenge)
         .execute(&mut *tx).await.map_err(unavailable)?;
-    tx.commit().await.map_err(unavailable)?;
+    telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
     Ok(format!(
         "{}/auth/native/complete?code={code}&state={state}",
         auth.public_base()
     ))
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -80,7 +82,9 @@ pub(super) async fn exchange(
         return Err(StatusCode::BAD_REQUEST);
     }
     let challenge = URL_SAFE_NO_PAD.encode(digest(input.verifier));
-    let mut tx = auth.pool.begin().await.map_err(unavailable)?;
+    let mut tx = telemetry::client("db.begin", auth.pool.begin())
+        .await
+        .map_err(unavailable)?;
     let account: Option<Account> = sqlx::query_as(
         "WITH exchanged AS (
             DELETE FROM native_login_codes WHERE code_hash=$1 AND challenge=$2 AND expires_at>now()
@@ -102,7 +106,9 @@ pub(super) async fn exchange(
         .map_err(unavailable)?;
     sqlx::query("INSERT INTO native_sessions (token_hash,account_id,expires_at) VALUES ($1,$2,now()+interval '7 days')")
         .bind(digest(&token).as_slice()).bind(account.id).execute(&mut *tx).await.map_err(unavailable)?;
-    tx.commit().await.map_err(unavailable)?;
+    telemetry::client("db.commit", tx.commit())
+        .await
+        .map_err(unavailable)?;
     Ok(Json(Credential { token, account }))
 }
 
@@ -121,21 +127,25 @@ pub(crate) async fn authenticate(
     next: Next,
 ) -> ResultStatus<Response> {
     if req.headers().contains_key(header::AUTHORIZATION) {
-        if req.headers().contains_key(header::ORIGIN) || req.headers().contains_key(header::COOKIE)
-        {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        let token = bearer(req.headers()).ok_or(StatusCode::UNAUTHORIZED)?;
-        let account: Account = sqlx::query_as(
+        let headers = req.headers();
+        let account = telemetry::internal("auth.native", async {
+            if headers.contains_key(header::ORIGIN) || headers.contains_key(header::COOKIE) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let token = bearer(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+            let account: Account = telemetry::client("db.session.lookup", sqlx::query_as(
             "SELECT a.id,a.provider FROM native_sessions s JOIN accounts a ON a.id=s.account_id
              WHERE s.token_hash=$1 AND s.expires_at>now()",
         )
         .bind(digest(token).as_slice())
-        .fetch_optional(&auth.pool)
+        .fetch_optional(&auth.pool))
         .await
         .map_err(unavailable)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
-        check_account(req.headers(), &account)?;
+            telemetry::local("auth.account_check", || check_account(headers, &account))?;
+            Ok(account)
+        })
+        .await?;
         req.extensions_mut().insert(account);
         return Ok(next.run(req).await);
     }

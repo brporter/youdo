@@ -148,3 +148,62 @@ conversion rehearsal, HTTP benchmark, rollout switches, and recovery commands.
 The shared completion contract is in `tests/fixtures/sync-v2/completion.json`.
 Browser item sync tests run with `npm run test:ui`. The YouDo Xcode scheme
 includes both the item sync unit tests and the existing workspace UI tests.
+
+## OpenTelemetry and Grafana
+
+Run `./scripts/test-telemetry.sh` with Docker, Node 26 and Playwright Chromium.
+The script builds the release image unless `YOUDO_SMOKE_IMAGE` selects an
+already built fixture. It validates pinned configurations and starts a unique
+Compose project with temporary PostgreSQL 17, local TLS and synthetic browser
+sessions. Only the TLS front proxy publishes a loopback port. It removes the
+project and volumes on exit. The screenshot in `test-results` uses synthetic
+data. Keep this suite separate from the existing coverage commands.
+
+### RustRover with telemetry
+
+Run `./scripts/local-telemetry.sh up` before attaching RustRover. Select
+`.devcontainer/telemetry/devcontainer.json` for the **YouDo + telemetry**
+variant and reuse the `youdo-observe` project. The helper initializes a fresh
+database in row mode. Set `YOUDO_LOCAL_SYNC_MODE=documents` for a fresh
+document-mode fixture. It refuses to convert a populated document database.
+
+Run the existing **YouDo** debug configuration. If attaching to an existing
+container skipped setup, run `npm ci` and
+`cargo fetch --locked --manifest-path backend/Cargo.toml` in workspace first.
+Forward only port 5173 to the same loopback port. Sign in as developer, run
+`./scripts/local-telemetry.sh grant`, reload the site, and open Telemetry from
+Data settings. Copy a task PUT or PATCH response's `X-Request-ID` into Grafana.
+Allow a browser batch plus export and scrape for frontend rates. Local
+Prometheus keeps one day and Tempo keeps four hours.
+
+Run `./scripts/local-telemetry.sh status` to check the app and Grafana, and
+`logs` for service diagnostics. Run `revoke` and confirm the next request
+fails. `stop` stops only `youdo-observe` and retains the volumes. IDE close
+also stops its Compose project. The standard devcontainer and the tunnel
+keep their existing setup.
+
+### Phase 1 local verification
+
+The pinned fixture uses Caddy 2.11.9, Collector Contrib 0.162.0, Prometheus
+3.17.0, Tempo 2.10.11 and Grafana 13.4.0. The release browser fixture checks
+anonymous and normal-user denial, forged headers, same-origin queries,
+Viewer provisioning, revocation and a real Tempo waterfall. The workspace
+rehearsal measured 13 operations with ten 200s, two 401s and one 409. The
+rejected body measured 67 bytes. Chromium separately produced a reported
+network failure without sending a workspace request to Axum.
+
+The SMTP2GO fixture verifies four attempts, two resends, two failures, and
+two acceptances. The dashboard fixture checks the scraped provider labels and
+all four displayed counts.
+
+The RustRover variant was exercised using Chromium through a loopback
+forward to Vite and the real debug backend, including developer login,
+an explicit role grant, task creation, a Tempo lookup and revocation.
+A disposable native benchmark measured 29/147 request/response bytes for
+an edit and 0/907 bytes for the follow-up changes read. Both matched
+their individual traces.
+
+For the local browser fixture, run
+`YOUDO_LOCAL_TEST=1 YOUDO_BASE_URL=http://127.0.0.1:5173 npx playwright test --config tests/telemetry/playwright.config.js`
+while the isolated project and debug launch are running. The fixture changes
+the local developer role and creates one test task.

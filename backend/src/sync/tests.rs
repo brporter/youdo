@@ -18,6 +18,16 @@ async fn seed(pool: &PgPool, document: &Value, revision: i64) -> i64 {
     account
 }
 
+fn assert_replay(
+    mut original: (StatusCode, HeaderMap, Vec<u8>),
+    mut replay: (StatusCode, HeaderMap, Vec<u8>),
+) {
+    let first = original.1.remove("x-request-id").unwrap();
+    let second = replay.1.remove("x-request-id").unwrap();
+    assert_ne!(first, second);
+    assert_eq!(original, replay);
+}
+
 async fn session(pool: &PgPool, account: i64) {
     sqlx::query("INSERT INTO native_sessions VALUES($1,$2,now()+interval '1 hour')")
         .bind(auth::digest(TOKEN).as_slice())
@@ -47,6 +57,7 @@ fn configured_app(pool: PgPool, legacy_key: Option<[u8; 32]>) -> Router {
             providers: Arc::new(Vec::new()),
         },
         ".",
+        crate::SiteOptions::default(),
     )
 }
 
@@ -293,7 +304,7 @@ async fn completion_replay_and_missed_changes(pool: PgPool) {
         &body,
     )
     .await;
-    assert_eq!(completed, replay);
+    assert_replay(completed, replay);
     assert_eq!(
         request(
             &app,
@@ -572,9 +583,9 @@ async fn staged_import_is_atomic_and_legacy_edits_become_deltas(pool: PgPool) {
     }
     let committed = request(&router, owner, "POST", &commit, commit_key, "", "{}").await;
     assert_eq!(committed.0, StatusCode::OK);
-    assert_eq!(
+    assert_replay(
+        committed,
         request(&router, owner, "POST", &commit, commit_key, "", "{}").await,
-        committed
     );
     let legacy = request(&router, owner, "GET", "/api/workspace", "", "", "").await;
     let mut workspace = json_body(&legacy.2)["workspace"].clone();

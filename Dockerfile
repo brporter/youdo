@@ -32,6 +32,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp "target/$target/release/youdo-server" /youdo-server
 
 FROM debian:trixie-slim
+ARG YOUDO_REVISION=unknown
+LABEL org.opencontainers.image.revision=$YOUDO_REVISION
+ENV YOUDO_REVISION=$YOUDO_REVISION
 COPY --from=backend /youdo-server /usr/local/bin/youdo-server
 COPY --from=frontend /build/dist /srv/youdo
 ENV YOUDO_BIND=0.0.0.0:8080 YOUDO_WEB_ROOT=/srv/youdo

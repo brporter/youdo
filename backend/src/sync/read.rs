@@ -1,3 +1,4 @@
+use crate::telemetry;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -186,7 +187,9 @@ impl Traversal {
     }
 
     async fn seal(&mut self, db: &mut PgConnection) -> Result<()> {
-        let bytes = serde_json::to_vec(&self.page).expect("serializable page");
+        let bytes = telemetry::local("sync.serialize_page", || {
+            serde_json::to_vec(&self.page).expect("serializable page")
+        });
         if bytes.len() > PAGE_LIMIT {
             return Err(ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -198,14 +201,14 @@ impl Traversal {
             return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "read_limit"));
         }
         if let Some(token) = &self.current_token {
-            sqlx::query(
+            telemetry::client("sync.stage_page", sqlx::query(
                 "INSERT INTO sync_pages(read_id,page_index,token_hash,payload) VALUES($1,$2,$3,$4)",
             )
             .bind(self.page.read_id)
             .bind(self.page.page_index)
             .bind(auth::digest(token).as_slice())
             .bind(bytes)
-            .execute(db)
+            .execute(db))
             .await?;
         } else {
             self.first = Some(bytes);
@@ -236,30 +239,37 @@ pub(super) async fn pull(
     share: Option<i64>,
     cursor: Option<&str>,
 ) -> Result<Response> {
-    let mut tx = access::transaction(pool, false).await?;
-    let access = access::resolve(&mut tx, actor, share, false).await?;
-    let after = cursor
-        .map(|cursor| Cursor::decode(cursor, actor, share, &access))
-        .transpose()?;
-    let mut traversal = Traversal::new(&access, share, after.is_none())?;
-    if after != Some(access.through) {
-        let mut reader = Reader {
-            db: &mut tx,
-            traversal: &mut traversal,
-            actor,
-            share,
-            access: &access,
-        };
-        reader.metadata(after.unwrap_or(-1)).await?;
-        if let Some(after) = after {
-            reader.delta(after).await?;
-        } else {
-            reader.snapshot().await?;
+    telemetry::internal("sync.pull", async {
+        let mut tx = access::transaction(pool, false).await?;
+        let access = access::resolve(&mut tx, actor, share, false).await?;
+        let after = cursor
+            .map(|cursor| Cursor::decode(cursor, actor, share, &access))
+            .transpose()?;
+        let mut traversal = Traversal::new(&access, share, after.is_none())?;
+        if after != Some(access.through) {
+            let mut reader = Reader {
+                db: &mut tx,
+                traversal: &mut traversal,
+                actor,
+                share,
+                access: &access,
+            };
+            telemetry::internal("sync.read_rows", async {
+                reader.metadata(after.unwrap_or(-1)).await?;
+                if let Some(after) = after {
+                    reader.delta(after).await?;
+                } else {
+                    reader.snapshot().await?;
+                }
+                Ok::<_, ApiError>(())
+            })
+            .await?;
         }
-    }
-    let bytes = traversal.finish(&mut tx, actor, share, &access).await?;
-    tx.commit().await?;
-    Ok(encoded(bytes))
+        let bytes = traversal.finish(&mut tx, actor, share, &access).await?;
+        telemetry::client("db.commit", tx.commit()).await?;
+        Ok(encoded(bytes))
+    })
+    .await
 }
 
 struct Reader<'a> {
@@ -518,7 +528,7 @@ pub(super) async fn page(
     {
         return Err(expired());
     }
-    tx.commit().await?;
+    telemetry::client("db.commit", tx.commit()).await?;
     Ok(encoded(bytes))
 }
 

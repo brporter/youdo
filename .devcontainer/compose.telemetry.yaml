@@ -1,0 +1,130 @@
+name: youdo-observe
+services:
+  workspace:
+    env_file:
+      - path: ./telemetry/state/rollout.env
+        required: false
+    environment:
+      YOUDO_BASE_URL: http://127.0.0.1:5173
+      YOUDO_BIND: 127.0.0.1:8080
+      YOUDO_DEV_LOGIN: "1"
+      YOUDO_OTEL_ENABLED: "1"
+      YOUDO_OTEL_ENVIRONMENT: development
+      YOUDO_BROWSER_TELEMETRY: "1"
+      YOUDO_DASHBOARD_ENABLED: "1"
+      YOUDO_DASHBOARD_AUTH_BIND: 172.31.241.66:8081
+      YOUDO_LOCAL_DASHBOARD: "1"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
+      OTEL_BSP_SCHEDULE_DELAY: "1000"
+  db:
+    command: postgres -p 5433 -c listen_addresses=127.0.0.1
+    ports: !reset []
+    networks:
+      default: {}
+      ingest: {}
+      authcheck:
+        aliases: [youdo-auth]
+        ipv4_address: 172.31.241.66
+  collector:
+    extends:
+      file: ../deploy/vm/telemetry/compose.yaml
+      service: collector
+    environment:
+      INGEST_IP: 172.31.241.2
+      SIGNALS_IP: 172.31.241.18
+    networks:
+      ingest:
+        ipv4_address: 172.31.241.2
+      signals:
+        ipv4_address: 172.31.241.18
+  prometheus:
+    extends:
+      file: ../deploy/vm/telemetry/compose.yaml
+      service: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=1d
+      - --storage.tsdb.retention.size=1GB
+      - --query.timeout=15s
+      - --query.max-concurrency=4
+      - --query.max-samples=2000000
+    volumes:
+      - ./telemetry/state/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+  tempo:
+    extends:
+      file: ../deploy/vm/telemetry/compose.yaml
+      service: tempo
+    environment:
+      QUERY_IP: 172.31.241.34
+      SIGNALS_IP: 172.31.241.19
+      TRACE_RETENTION: 4h
+    networks:
+      queries:
+        ipv4_address: 172.31.241.34
+      signals:
+        ipv4_address: 172.31.241.19
+  grafana:
+    extends:
+      file: ../deploy/vm/telemetry/compose.yaml
+      service: grafana
+    environment:
+      GF_SERVER_HTTP_ADDR: 172.31.241.51
+      GF_SERVER_ROOT_URL: http://127.0.0.1:5173/admin/telemetry/
+      GF_AUTH_PROXY_WHITELIST: 172.31.241.50/32
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 5s
+      YOUDO_SCRAPE_INTERVAL: 5s
+    volumes:
+      - ./telemetry/state/grafana.key:/run/secrets/grafana_key:ro
+      - ./telemetry/state/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      dashboard:
+        ipv4_address: 172.31.241.51
+  dashboard-gate:
+    extends:
+      file: ../deploy/vm/telemetry/compose.yaml
+      service: dashboard-gate
+    environment:
+      YOUDO_GATE_HOST: 127.0.0.1
+      YOUDO_GATE_SCHEME: http
+      YOUDO_GATE_UPSTREAM_HOST: 127.0.0.1:5173
+    networks:
+      dashboard:
+        ipv4_address: 172.31.241.50
+volumes:
+  grafana-data:
+  prometheus-data:
+  tempo-data:
+networks:
+  ingest:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.241.0/28
+          ip_range: 172.31.241.8/29
+  signals:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.241.16/28
+          ip_range: 172.31.241.24/29
+  queries:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.241.32/28
+          ip_range: 172.31.241.40/29
+  dashboard:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.241.48/28
+          ip_range: 172.31.241.56/29
+  authcheck:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.241.64/28
+          ip_range: 172.31.241.72/29
