@@ -356,7 +356,7 @@ async function runnerFixture(options = {}) {
   let runner;
   try {
     if (options.beforeOpen) await options.beforeOpen(store);
-    runner = await createRunner({ account, shareId: options.shareId, legacy: options.legacy,
+    runner = await createRunner({ account, shareId: options.shareId, legacy: options.legacy, backoffHiddenReads: options.backoffHiddenReads,
       signal: controller.signal, onChange: event => events.push(event), onExpired: options.onExpired, onRevoked:options.onRevoked });
   } catch (error) {
     controller.abort(); db.close(); fetch.mockRestore();
@@ -375,6 +375,44 @@ const editHint = { type:'edit', kind:'task', id:'t7' };
 const transferHint = { type:'transfer' };
 
 describe('durable item sync reactions', () => {
+  it('backs off only unchanged scheduled hidden reads in a synced personal workspace', async () => {
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    await withRunner({backoffHiddenReads: true}, async ({ runner, state }) => {
+      await runner.wake();
+      await runner.wake('hidden');
+      now += 10_000;
+      await runner.wake('hidden');
+      expect(state.requests).toHaveLength(2);
+      now += 50_000;
+      await runner.wake('hidden');
+      expect(state.requests).toHaveLength(3);
+      await runner.wake('visible');
+      expect(state.requests).toHaveLength(4);
+      await runner.wake('hidden');
+      const action = await runner.enqueue(editHint, base, edited({title:'Edit while hidden'}));
+      expect(action).toBeTruthy();
+      await runner.wake('hidden');
+      expect(state.requests.some(({init})=>init.method==='PATCH')).toBe(true);
+    });
+  });
+
+  it('keeps checking shared workspaces for revocation while hidden', async () => {
+    const onRevoked = vi.fn();
+    let revoked = false;
+    await withRunner({backoffHiddenReads: true, shareId:'31', onRevoked, fetch() {
+      if (revoked) return fail(404, 'workspace_not_found');
+    }}, async ({ runner, state }) => {
+      await runner.wake();
+      await runner.wake('hidden');
+      revoked = true;
+      await runner.wake('hidden');
+      expect(state.requests).toHaveLength(3);
+      expect(onRevoked).toHaveBeenCalledOnce();
+    });
+  });
+
   it('counts visible and hidden scheduled wakes, actual reads and empty changes', async () => {
     const interaction = vi.spyOn(telemetry, 'interaction');
     await withRunner({}, async ({ runner, state }) => {

@@ -5,6 +5,7 @@ COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY index.html ./
 COPY src ./src
+ARG VITE_YOUDO_HIDDEN_SYNC_BACKOFF=0
 RUN npm run build
 
 FROM --platform=$BUILDPLATFORM rust:1.99-slim-trixie AS backend

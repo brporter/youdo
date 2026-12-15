@@ -11,6 +11,8 @@ const encoder = new TextEncoder();
 const partSize = 1048576;
 const emptyView = { entities: [], metadata: [], actions: [] };
 const temporary = error => !error.status || error.status === 429 || error.status >= 500;
+const hiddenReadDelay = 50_000;
+const hiddenReadJitter = 10_000;
 const scheduledWakeEvents = new Map([
   ['visible', { wake: 'syncVisibleWake', read: 'syncVisibleRead', empty: 'syncVisibleEmpty' }],
   ['hidden', { wake: 'syncHiddenWake', read: 'syncHiddenRead', empty: 'syncHiddenEmpty' }],
@@ -61,7 +63,7 @@ async function upload(request, action, saveUpload) {
   return commit(id);
 }
 
-export async function createRunner({ account, shareId, legacy, signal, onChange, onExpired, onRevoked }) {
+export async function createRunner({ account, shareId, legacy, signal, onChange, onExpired, onRevoked, backoffHiddenReads }) {
   const scope = shareId ? account + '/share/' + shareId : account + '/personal';
   const db = await openStore();
   if (signal.aborted) { db.close(); throw signal.reason; }
@@ -75,6 +77,7 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
   let running = false;
   let rerun = false;
   let blocked = false;
+  let readAgainAt = 0;
   let timer;
   let activeStatus = { kind: 'checking' };
   const rejected = new Map();
@@ -150,7 +153,7 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
       }
       if (!page.changes.length && !page.metadata.length && !page.nextPage && page.cursor === previous && page.mode === 'changes' && !incorporate && !view.actions.some(action => action.receipt)) {
         if (scheduled) interaction(scheduled.empty);
-        return;
+        return true;
       }
       await store.startTraversal(fence);
       do {
@@ -285,7 +288,15 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
 
   async function cycle(fence, scheduled) {
     await reload();
-    await pull(fence, false, false, scheduled);
+    const canBackOff = backoffHiddenReads && !shareId && scheduled === scheduledWakeEvents.get('hidden')
+      && activeStatus.kind === 'synced' && view.baseline?.cursor && !view.actions.length
+      && !legacy?.pendingTransfer();
+    if (canBackOff && performance.now() < readAgainAt) return;
+    readAgainAt = 0;
+    const empty = await pull(fence, false, false, scheduled);
+    if (canBackOff && empty) {
+      readAgainAt = performance.now() + hiddenReadDelay + Math.random() * hiddenReadJitter;
+    }
     await queueGuestTransfer(fence);
     for (let count = 0; count < 16 && !signal.aborted; count++) {
       const action = nextAction();

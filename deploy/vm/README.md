@@ -168,6 +168,14 @@ counts include the pages fetched by each scheduled cycle, and empty counts
 record successful unchanged reads. The regular sync request counts remain
 available. The browser records these events only with telemetry enabled.
 
+A staging image can enable the hidden-tab backoff with
+`--build-arg VITE_YOUDO_HIDDEN_SYNC_BACKOFF=1`. An unchanged read backs off
+subsequent scheduled reads in a clean, hidden personal workspace for up to
+60 seconds. Shared lists continue checking for revocation at the usual
+cadence. Visibility, focus, reconnect, and queued changes can wake sync
+immediately. Keep the build argument at its default of `0` until the
+production measurements and revocation timing review are complete.
+
 The **Container resources** row tracks CPU, charged memory and working set,
 network traffic, and block-device reads and writes by Compose service. It
 includes YouDo, PostgreSQL, Grafana, and the rest of the telemetry stack.

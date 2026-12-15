@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRunner } from './runner.js';
 
+const backoffHiddenReads = import.meta.env.VITE_YOUDO_HIDDEN_SYNC_BACKOFF === '1';
+
 export function useItemSync(account, shareId, legacy, onExpired, onRevoked) {
   const ref = useRef(null);
   const [state, setState] = useState(null);
@@ -11,6 +13,7 @@ export function useItemSync(account, shareId, legacy, onExpired, onRevoked) {
     let settled = false;
     createRunner({
       account, shareId, legacy, signal: controller.signal, onChange: setState, onExpired, onRevoked,
+      backoffHiddenReads,
     }).then(runner => {
       if (!controller.signal.aborted) {
         ref.current = runner;
@@ -27,6 +30,8 @@ export function useItemSync(account, shareId, legacy, onExpired, onRevoked) {
     }, 10_000);
     window.addEventListener('online', wake);
     window.addEventListener('focus', wake);
+    const visible = () => { if (!document.hidden) wake(); };
+    document.addEventListener('visibilitychange', visible);
     const olderTab = event => {
       if (event.key === legacy?.key && settled) {
         setState(previous => ({ ...previous, status: {
@@ -41,6 +46,7 @@ export function useItemSync(account, shareId, legacy, onExpired, onRevoked) {
       clearInterval(timer);
       window.removeEventListener('online', wake);
       window.removeEventListener('focus', wake);
+      document.removeEventListener('visibilitychange', visible);
       window.removeEventListener('storage', olderTab);
     };
   }, [account, shareId, legacy, onExpired, onRevoked]);

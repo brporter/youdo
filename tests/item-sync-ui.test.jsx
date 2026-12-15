@@ -232,6 +232,12 @@ test('scheduled item sync reports document visibility on each tick',async()=>{
     hide.mockReturnValue(true);
     tick();
     expect(runner.wake).toHaveBeenLastCalledWith('hidden');
+    const count=runner.wake.mock.calls.length;
+    fireEvent(document,new Event('visibilitychange'));
+    expect(runner.wake).toHaveBeenCalledTimes(count);
+    hide.mockReturnValue(false);
+    fireEvent(document,new Event('visibilitychange'));
+    expect(runner.wake).toHaveBeenLastCalledWith();
   } finally {
     unmount();
     timer.mockRestore();
