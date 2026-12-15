@@ -158,6 +158,10 @@ and first administrator with the operator.
 
 ### Container resources
 
+Prometheus scrapes the app and container exporter every 15 seconds. It
+scrapes the Collector, Tempo, and Prometheus self-metrics every 60 seconds.
+Use at least four minutes for rates and increases from those three jobs.
+
 The **Container resources** row tracks CPU, charged memory and working set,
 network traffic, and block-device reads and writes by Compose service. It
 includes YouDo, PostgreSQL, Grafana, and the rest of the telemetry stack.

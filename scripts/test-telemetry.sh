@@ -45,7 +45,7 @@ trap 'exit 143' TERM
 
 openssl rand -hex 32 > "$YOUDO_GRAFANA_KEY_FILE"
 chmod 0444 "$YOUDO_GRAFANA_KEY_FILE"
-sed 's/scrape_interval: 15s/scrape_interval: 5s/' deploy/vm/telemetry/prometheus.yaml > "$YOUDO_PROMETHEUS_CONFIG"
+sed -E 's/scrape_interval: (15|60)s/scrape_interval: 5s/' deploy/vm/telemetry/prometheus.yaml > "$YOUDO_PROMETHEUS_CONFIG"
 chmod 0644 "$YOUDO_PROMETHEUS_CONFIG"
 install -d -m 0755 "$YOUDO_CONTAINER_METRICS_DIR"
 cp deploy/vm/telemetry/smoke.Caddyfile "$fixture/front.Caddyfile"
@@ -75,6 +75,8 @@ production_compose() {
 production_compose config --quiet
 check_memory_limits 402653184 1073741824 production_compose
 check_memory_limits 402653184 1073741824 compose
+YOUDO_PROMETHEUS_CONFIG="$PWD/deploy/vm/telemetry/prometheus.yaml" \
+  compose run --no-deps --rm --entrypoint promtool prometheus check config /etc/prometheus/prometheus.yml
 compose run --no-deps --rm dashboard-gate caddy adapt --config /etc/caddy/Caddyfile --validate > "$fixture/gate.json"
 compose run --no-deps --rm collector validate --config=/etc/otelcol-contrib/config.yaml
 compose run --no-deps --rm tempo -config.file=/etc/tempo.yaml -config.expand-env=true -reporting.enabled=false -config.verify=true

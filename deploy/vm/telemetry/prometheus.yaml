@@ -6,12 +6,15 @@ scrape_configs:
     static_configs:
       - targets: ["collector:8889"]
   - job_name: youdo-collector
+    scrape_interval: 60s
     static_configs:
       - targets: ["collector:8888"]
   - job_name: youdo-tempo
+    scrape_interval: 60s
     static_configs:
       - targets: ["tempo-query:3200"]
   - job_name: youdo-prometheus
+    scrape_interval: 60s
     static_configs:
       - targets: ["prometheus:9090"]
   - job_name: youdo-container-metrics

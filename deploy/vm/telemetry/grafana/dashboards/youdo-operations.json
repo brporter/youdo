@@ -1640,7 +1640,7 @@
     {
       "id": 20,
       "title": "Telemetry delivery",
-      "description": "Collector counters estimate refusals, failed sends and queue drops over the selected range. Failed sends may be retried. Queue occupancy is a percent. Gaps mean the signal was unavailable.",
+      "description": "Collector counters estimate refusals, failed sends and queue drops over the last four minutes of the selected range. Failed sends may be retried. Queue occupancy is a percent. Gaps mean the signal was unavailable.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -1679,7 +1679,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "sum(increase(otelcol_receiver_refused_spans{job=\"youdo-collector\"}[$__range]))",
+          "expr": "sum(increase(otelcol_receiver_refused_spans{job=\"youdo-collector\"}[4m]))",
           "format": "time_series",
           "instant": true,
           "range": false,
@@ -1691,7 +1691,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "sum(increase(otelcol_exporter_send_failed_spans{job=\"youdo-collector\"}[$__range]))",
+          "expr": "sum(increase(otelcol_exporter_send_failed_spans{job=\"youdo-collector\"}[4m]))",
           "format": "time_series",
           "instant": true,
           "range": false,
@@ -1703,7 +1703,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "sum(increase(otelcol_exporter_enqueue_failed_spans{job=\"youdo-collector\"}[$__range]))",
+          "expr": "sum(increase(otelcol_exporter_enqueue_failed_spans{job=\"youdo-collector\"}[4m]))",
           "format": "time_series",
           "instant": true,
           "range": false,
@@ -1715,7 +1715,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "sum(increase(otelcol_receiver_refused_metric_points{job=\"youdo-collector\"}[$__range]))",
+          "expr": "sum(increase(otelcol_receiver_refused_metric_points{job=\"youdo-collector\"}[4m]))",
           "format": "time_series",
           "instant": true,
           "range": false,
@@ -1727,7 +1727,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "sum(increase(otelcol_exporter_send_failed_metric_points{job=\"youdo-collector\"}[$__range]))",
+          "expr": "sum(increase(otelcol_exporter_send_failed_metric_points{job=\"youdo-collector\"}[4m]))",
           "format": "time_series",
           "instant": true,
           "range": false,
