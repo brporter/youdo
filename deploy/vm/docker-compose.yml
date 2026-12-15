@@ -62,7 +62,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U youdo -d youdo"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U youdo -d youdo"]
       interval: 30s
       timeout: 3s
       retries: 12
