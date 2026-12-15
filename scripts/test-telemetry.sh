@@ -17,6 +17,7 @@ export YOUDO_OTEL_ENABLED=1 YOUDO_DASHBOARD_ENABLED=1 YOUDO_BROWSER_TELEMETRY=1
 export POSTGRES_PASSWORD=$(openssl rand -hex 24)
 export YOUDO_GRAFANA_KEY_FILE="$fixture/grafana.key"
 export YOUDO_PROMETHEUS_CONFIG="$fixture/prometheus.yaml"
+export YOUDO_CONTAINER_METRICS_DIR="$fixture/container-stats"
 export YOUDO_SCRAPE_INTERVAL=5s
 export YOUDO_SMOKE_PROJECT="$project"
 export YOUDO_SMOKE_COMPOSE_ROOT="$PWD"
@@ -28,6 +29,10 @@ compose() {
   docker compose --env-file "$YOUDO_SMOKE_ENV_FILE" -p "$project" -f deploy/vm/docker-compose.yml -f deploy/vm/telemetry/smoke.compose.yaml --profile telemetry "$@"
 }
 cleanup() {
+  if [[ -n ${resource_sampler:-} ]]; then
+    kill "$resource_sampler" 2>/dev/null || true
+    wait "$resource_sampler" 2>/dev/null || true
+  fi
   compose down --volumes --remove-orphans >/dev/null 2>&1 || true
   if [[ "$YOUDO_SMOKE_IMAGE" == "$project:local" ]]; then
     docker image rm "$YOUDO_SMOKE_IMAGE" >/dev/null 2>&1 || true
@@ -42,6 +47,7 @@ openssl rand -hex 32 > "$YOUDO_GRAFANA_KEY_FILE"
 chmod 0444 "$YOUDO_GRAFANA_KEY_FILE"
 sed 's/scrape_interval: 15s/scrape_interval: 5s/' deploy/vm/telemetry/prometheus.yaml > "$YOUDO_PROMETHEUS_CONFIG"
 chmod 0644 "$YOUDO_PROMETHEUS_CONFIG"
+install -d -m 0755 "$YOUDO_CONTAINER_METRICS_DIR"
 cp deploy/vm/telemetry/smoke.Caddyfile "$fixture/front.Caddyfile"
 mkdir "$fixture/tls"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost   -addext subjectAltName=DNS:localhost -keyout "$fixture/tls/site.key"   -out "$fixture/tls/site.crt" 2>"$fixture/openssl.log"
@@ -58,7 +64,7 @@ compose run --no-deps --rm collector validate --config=/etc/otelcol-contrib/conf
 compose run --no-deps --rm tempo -config.file=/etc/tempo.yaml -config.expand-env=true -reporting.enabled=false -config.verify=true
 compose run --no-deps --rm --entrypoint promtool prometheus check config /etc/prometheus/prometheus.yml
 compose up -d --wait
-for service in app db dashboard-gate grafana collector prometheus tempo; do
+for service in app db dashboard-gate grafana collector prometheus tempo container-metrics; do
   container=$(compose ps -q "$service")
   [[ -n "$container" && -z "$(docker port "$container")" ]] || {
     printf 'Unexpected published port for %s\n' "$service" >&2
@@ -85,6 +91,13 @@ wait_ready app curl -fsS --cacert "$NODE_EXTRA_CA_CERTS" "$YOUDO_BASE_URL/ready"
 wait_ready grafana probe "http://grafana:3000/admin/telemetry/api/health"
 wait_ready tempo compose exec -T prometheus wget -qO- http://tempo-query:3200/ready
 wait_ready prometheus compose exec -T prometheus wget -qO- http://localhost:9090/-/ready
+
+# Sample the real smoke containers from the Docker host.
+endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
+[[ "$endpoint" == unix://* ]] || { printf 'Resource sampling requires a local Docker socket.\n' >&2; exit 1; }
+python3 deploy/vm/telemetry/sample-containers.py --project "$project" --socket "${endpoint#unix://}" \
+  --interval 5 "$YOUDO_CONTAINER_METRICS_DIR" &
+resource_sampler=$!
 
 # Only the disposable DB receives these expiring session fixtures.
 export YOUDO_SMOKE_ADMIN="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"

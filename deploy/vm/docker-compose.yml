@@ -63,6 +63,11 @@ services:
       file: telemetry/compose.yaml
       service: collector
     profiles: [telemetry]
+  container-metrics:
+    extends:
+      file: telemetry/compose.yaml
+      service: container-metrics
+    profiles: [telemetry]
   prometheus:
     extends:
       file: telemetry/compose.yaml

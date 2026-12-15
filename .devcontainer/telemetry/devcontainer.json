@@ -28,6 +28,7 @@
     "db",
     "workspace",
     "collector",
+    "container-metrics",
     "prometheus",
     "tempo",
     "grafana",

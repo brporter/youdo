@@ -27,6 +27,7 @@ case "${1:-}" in
     [[ "$mode" == rows || "$mode" == documents ]]
     umask 077
     mkdir -p "$state/dashboards"
+    install -d -m 0755 "$state/container-stats"
     if [[ ! -f "$state/grafana.key" ]]; then
       openssl rand -hex 32 > "$state/grafana.key"
     fi
@@ -80,6 +81,12 @@ JS
     [[ -n "$changed" ]] || { printf 'Sign in as developer before changing access.\n' >&2; exit 1; }
     printf '%s\n' "$changed"
     ;;
+  resources)
+    endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
+    [[ "$endpoint" == unix://* ]] || { printf 'Resource sampling requires a local Docker socket.\n' >&2; exit 1; }
+    exec python3 deploy/vm/telemetry/sample-containers.py --project "$project" \
+      --socket "${endpoint#unix://}" --interval 5 "$state/container-stats"
+    ;;
   status)
     compose ps
     compose exec -T workspace curl -fsS http://127.0.0.1:8080/ready >/dev/null && printf 'Backend ready\n'
@@ -92,7 +99,7 @@ JS
     compose stop
     ;;
   *)
-    printf 'Usage: %s up|status|grant|revoke|logs|stop\n' "$0" >&2
+    printf 'Usage: %s up|status|resources|grant|revoke|logs|stop\n' "$0" >&2
     exit 2
     ;;
 esac

@@ -39,6 +39,12 @@ services:
         ipv4_address: 172.31.241.2
       signals:
         ipv4_address: 172.31.241.18
+  container-metrics:
+    extends:
+      file: ../deploy/vm/telemetry/compose.yaml
+      service: container-metrics
+    volumes:
+      - ./telemetry/state/container-stats:/metrics:ro
   prometheus:
     extends:
       file: ../deploy/vm/telemetry/compose.yaml

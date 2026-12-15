@@ -124,7 +124,7 @@ and first administrator with the operator.
    read access to the file or use a read-only bind mount with mode 0444 and
    restrict access to its host parent directory.
 3. From `/opt/youdo` run `sudo docker compose --profile telemetry config --quiet`.
-   Pull and start `collector prometheus tempo grafana dashboard-gate` with
+   Pull and start `collector prometheus tempo grafana dashboard-gate container-metrics` with
    `sudo docker compose --profile telemetry up -d --wait`. Check Grafana
    privately from the gate, and check Tempo, Prometheus and Collector from the
    Prometheus container. Confirm the gate denies access while the private
@@ -148,6 +148,33 @@ and first administrator with the operator.
    actual request in Grafana. Revoke the test admin and repeat a data query.
    Record revisions, digests, migration, sync mode, signals, roles and timing
    in the restricted release record before restoring the prior app update policy.
+
+### Container resources
+
+The **Container resources** row tracks CPU, charged memory and working set,
+network traffic, and block-device reads and writes by Compose service. It
+includes YouDo, PostgreSQL, Grafana, and the rest of the telemetry stack.
+CPU is relative to one core. The sample age panel shows when collection last
+worked. Network traffic is counted once when containers share a namespace.
+
+Install the timer on the Docker host after staging the telemetry files.
+The sampler reads Docker statistics on the host for the `youdo` Compose
+project. The exporter container serves only the resulting metric file to
+Prometheus on the private signals network.
+
+```sh
+cd /opt/youdo
+sudo install -d -m 0755 telemetry/container-stats
+sudo install -m 0644 telemetry/youdo-container-metrics.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now youdo-container-metrics.timer
+sudo systemctl start youdo-container-metrics.service
+```
+
+For an existing stack, start `container-metrics` with the telemetry profile
+and reload Prometheus after updating its config. If the dashboard shows no
+samples, check `systemctl status youdo-container-metrics.service` and the
+`youdo-container-metrics` scrape target.
 
 ### Grant or revoke access
 

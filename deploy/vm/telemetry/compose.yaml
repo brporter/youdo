@@ -24,6 +24,21 @@ services:
         ipv4_address: ${YOUDO_TELEMETRY_NET:-172.31.240}.2
       signals:
         ipv4_address: ${YOUDO_TELEMETRY_NET:-172.31.240}.18
+  container-metrics:
+    <<: *observability
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    mem_limit: 48m
+    cpus: 0.10
+    command:
+      - --collector.disable-defaults
+      - --collector.textfile
+      - --collector.textfile.directory=/metrics
+    volumes:
+      - ${YOUDO_CONTAINER_METRICS_DIR:-./container-stats}:/metrics:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [signals]
   prometheus:
     <<: *observability
     image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c

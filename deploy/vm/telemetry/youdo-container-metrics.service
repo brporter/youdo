@@ -1,0 +1,11 @@
+[Unit]
+Description=Sample YouDo container resource usage
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/youdo/telemetry/sample-containers.py --project youdo /opt/youdo/telemetry/container-stats
+TimeoutStartSec=20
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/youdo/telemetry/container-stats

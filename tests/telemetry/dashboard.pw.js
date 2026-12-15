@@ -130,7 +130,7 @@ test('admin dashboard through the release proxy and real data sources', async ({
   const definition = await request(dashboardApi, { headers: cookie(admin) });
   expect(definition.status).toBe(200);
   const { dashboard: saved } = await definition.json();
-  expect(saved.panels.map(panel => panel.id)).toEqual(Array.from({ length: 27 }, (_, idx) => idx + 1));
+  expect(saved.panels.map(panel => panel.id)).toEqual(fixture.panels.map(panel => panel.id));
   expect(saved.panels[20].datasource.uid).toBe('youdo-tempo');
 
   await context.addCookies([{ name: '__Host-youdo-session', value: admin, url: origin, secure: true, httpOnly: true }]);
@@ -242,8 +242,26 @@ test('admin dashboard through the release proxy and real data sources', async ({
     - sample(browserBaseline, 'youdo_browser_results_total', { operation: 'workspace_read', outcome: 'network' }), { timeout: 15_000 }).toBe(1);
   expect(sample(metrics(), workspaceMetric, work)).toBe(sample(browserBaseline, workspaceMetric, work));
 
+  // Discover the real containers through Grafana's provisioned Prometheus source.
+  const resourceNames = ['cpu_seconds_total', 'memory_bytes', 'memory_limit_bytes',
+    'network_receive_bytes_total', 'network_transmit_bytes_total', 'disk_read_bytes_total', 'disk_write_bytes_total'];
+  const resources = resourceNames.map((name, index) => ({
+    refId: String(index), datasource: prom, expr: 'youdo_container_' + name, instant: true, range: false,
+  }));
+  await expect.poll(async () => {
+    const response = await dsQuery(resources);
+    if (!response.ok) { return []; }
+    const { results } = await response.json();
+    return resources.map(({ refId }) => (results[refId]?.frames ?? []).flatMap(frame =>
+      frame.schema.fields.map(field => field.labels?.service).filter(Boolean)).sort());
+  }, { timeout: 30_000 }).toEqual(resourceNames.map(() =>
+    ['app', 'collector', 'container-metrics', 'dashboard-gate', 'db', 'grafana', 'prometheus', 'tempo']));
+  const cpu = page.getByRole('region', { name: 'CPU utilization', exact: true });
+  await cpu.scrollIntoViewIfNeeded();
+  await expect(cpu).toBeVisible();
+
   for (const panel of fixture.panels) {
-    const queries = panel.targets.filter(target => target.expr).map(target => ({
+    const queries = (panel.targets ?? []).filter(target => target.expr).map(target => ({
       ...target,
       expr: target.expr.replaceAll('$__rate_interval','1m').replaceAll('$__range','5m')
         .replaceAll('$protocol','.*').replaceAll('$operation','.*').replaceAll('$result','success'),
@@ -332,4 +350,11 @@ test('a telemetry outage leaves the app serving and fails dashboard authorizatio
   } finally {
     compose('up', '-d', '--wait', 'app');
   }
+});
+
+test('telemetry devcontainer restarts the container metrics exporter', () => {
+  const config = new URL('../../.devcontainer/telemetry/devcontainer.json', import.meta.url);
+  const { runServices } = JSON.parse(readFileSync(config));
+
+  expect(runServices).toContain('container-metrics');
 });

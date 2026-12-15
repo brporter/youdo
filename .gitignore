@@ -14,3 +14,4 @@ xcuserdata/
 .devcontainer/telemetry/state/
 deploy/vm/telemetry/grafana.key
 /youdo-telemetry-*.tgz*
+deploy/vm/telemetry/container-stats/

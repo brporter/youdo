@@ -947,7 +947,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "up{job=~\"youdo|youdo-collector|youdo-tempo|youdo-prometheus\"}",
+          "expr": "up{job=~\"youdo|youdo-collector|youdo-tempo|youdo-prometheus|youdo-container-metrics\"}",
           "format": "table",
           "instant": true,
           "range": false,
@@ -1597,6 +1597,277 @@
           "values": false
         }
       }
+    },
+    {
+      "id": 28,
+      "title": "Container resources",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 118,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 29,
+      "title": "CPU utilization",
+      "description": "100% equals one full CPU core. Values sum all processes and replicas for each service.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 119,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "100 * sum by (service) (rate(youdo_container_cpu_seconds_total{job=\"youdo-container-metrics\"}[$__rate_interval]) and on (service, container_id) (time() - youdo_container_sample_timestamp_seconds{job=\"youdo-container-metrics\"} < 60))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "title": "Memory usage",
+      "description": "Charged memory includes filesystem cache. Working set excludes inactive file cache.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 119,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (service) (youdo_container_memory_bytes{job=\"youdo-container-metrics\"} and on (service, container_id) (time() - youdo_container_sample_timestamp_seconds{job=\"youdo-container-metrics\"} < 60))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}} charged"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (service) (youdo_container_memory_working_set_bytes{job=\"youdo-container-metrics\"} and on (service, container_id) (time() - youdo_container_sample_timestamp_seconds{job=\"youdo-container-metrics\"} < 60))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}} working set"
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "title": "Network in and out",
+      "description": "Rates sum container network interfaces. A shared network namespace is counted under its owning container.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 127,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (service) (rate(youdo_container_network_receive_bytes_total{job=\"youdo-container-metrics\"}[$__rate_interval]) and on (service, container_id) (time() - youdo_container_sample_timestamp_seconds{job=\"youdo-container-metrics\"} < 60))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}} in"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (service) (rate(youdo_container_network_transmit_bytes_total{job=\"youdo-container-metrics\"}[$__rate_interval]) and on (service, container_id) (time() - youdo_container_sample_timestamp_seconds{job=\"youdo-container-metrics\"} < 60))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}} out"
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "title": "Disk read and write",
+      "description": "Block-device throughput by service. Cached reads may not reach the block device.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 127,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (service) (rate(youdo_container_disk_read_bytes_total{job=\"youdo-container-metrics\"}[$__rate_interval]) and on (service, container_id) (time() - youdo_container_sample_timestamp_seconds{job=\"youdo-container-metrics\"} < 60))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}} read"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum by (service) (rate(youdo_container_disk_write_bytes_total{job=\"youdo-container-metrics\"}[$__rate_interval]) and on (service, container_id) (time() - youdo_container_sample_timestamp_seconds{job=\"youdo-container-metrics\"} < 60))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}} write"
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "title": "Memory utilization",
+      "description": "Charged memory as a share of the effective container limit. Uncapped containers are measured against host RAM.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 135,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "100 * sum by (service) (youdo_container_memory_bytes{job=\"youdo-container-metrics\"} and on (service, container_id) (time() - youdo_container_sample_timestamp_seconds{job=\"youdo-container-metrics\"} < 60)) / sum by (service) (youdo_container_memory_limit_bytes{job=\"youdo-container-metrics\"} and on (service, container_id) (time() - youdo_container_sample_timestamp_seconds{job=\"youdo-container-metrics\"} < 60))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "title": "Container sample age",
+      "description": "Samples older than 60 seconds are omitted from the resource panels.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 135,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "max by (service) (time() - youdo_container_sample_timestamp_seconds{job=\"youdo-container-metrics\"})",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}}"
+        }
+      ]
     }
   ]
 }

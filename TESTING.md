@@ -176,6 +176,9 @@ Data settings. Copy a task PUT or PATCH response's `X-Request-ID` into Grafana.
 Allow a browser batch plus export and scrape for frontend rates. Local
 Prometheus keeps one day and Tempo keeps four hours.
 
+Run `./scripts/local-telemetry.sh resources` on the host to populate the
+**Container resources** row. The sampler runs until you stop the command.
+
 Run `./scripts/local-telemetry.sh status` to check the app and Grafana, and
 `logs` for service diagnostics. Run `revoke` and confirm the next request
 fails. `stop` stops only `youdo-observe` and retains the volumes. IDE close
