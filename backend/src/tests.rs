@@ -151,52 +151,14 @@ async fn response_request_ids() {
 }
 
 #[tokio::test]
-async fn both_listeners_stop_after_shutdown_signal() {
-    use tokio::net::TcpListener;
-    let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = gate.local_addr().unwrap();
-    let pool = PgPoolOptions::new()
-        .connect_lazy("postgres://unused@localhost/unused")
-        .unwrap();
-    let auth = auth::Auth {
-        pool,
-        origin: "https://youdo.example".into(),
-        base_path: String::new(),
-        development_login: false,
-        legacy_key: None,
-        providers: Arc::default(),
-    };
+async fn listener_stops_after_shutdown_signal() {
+    let app = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let server = tokio::spawn(serve(
-        app,
-        Router::new(),
-        (
-            Some(gate),
-            auth.clone(),
-            false,
-            telemetry::Telemetry::default(),
-        ),
-        stopped,
-    ));
-    let response = reqwest::get(format!("http://{addr}/internal/dashboard-auth"))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 403);
+    let server = tokio::spawn(serve_listener(app, Router::new(), stopped));
     stop.send(true).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), server)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (_, stopped) = tokio::sync::watch::channel(true);
-    serve(
-        app,
-        Router::new(),
-        (None, auth, false, telemetry::Telemetry::default()),
-        stopped,
-    )
-    .await
-    .unwrap();
 }

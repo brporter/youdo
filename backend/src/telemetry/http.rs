@@ -23,7 +23,6 @@ use super::{
 
 const OPERATION_HEADER: &str = "x-youdo-operation";
 pub(super) const BROWSER_ROUTE: &str = "/api/telemetry/browser";
-pub(crate) const AUTH_ROUTE: &str = "/internal/dashboard-auth";
 
 macro_rules! operations {
     ($($variant:ident => $label:literal),+ $(,)?) => {
@@ -159,7 +158,7 @@ fn normalize_method(method: &Method) -> &'static str {
 fn classify<'a>(route: Option<&'a str>, path: &str) -> (&'static str, &'a str) {
     let route = route.filter(|value| !value.contains("{*"));
     match route {
-        Some(route @ (BROWSER_ROUTE | AUTH_ROUTE)) => ("telemetry", route),
+        Some(route @ BROWSER_ROUTE) => ("telemetry", route),
         Some(route @ ("/ready" | "/health")) => ("system", route),
         Some(route @ ("/" | "/.well-known/apple-app-site-association")) => ("static", route),
         Some(route) if route.starts_with("/api/") || route.starts_with("/auth/") => ("app", route),

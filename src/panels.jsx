@@ -483,8 +483,6 @@ export function DataDialog({ close, data, session, sync, error, importWorkspace,
   return <Modal title="Data settings" close={close}>
     <div className="form-stack">
       <p role="status">{status.message ?? syncMessages[status.kind]}</p>
-      {session.account && session.admin === true && session.dashboardEnabled === true &&
-        <a className="button secondary" href={appPath('/admin/telemetry/')}>Telemetry</a>}
       {session.account && <button type="button" className="button secondary" disabled={signingOut} onClick={onSignOut}>Sign Out</button>}
       {signOutError && <p className="error" role="alert">{signOutError}</p>}
       {session.account && session.moveLegacy && <details open>

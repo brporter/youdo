@@ -182,15 +182,6 @@ test('request IDs are selectable and copyable', async () => {
   expect(writeText).toHaveBeenCalledWith(id);
 });
 
-test('dashboard landing opens the provider dialog after a remembered guest choice', async () => {
-  localStorage.setItem('youdo.continue-as-guest', 'yes');
-  history.replaceState(null, '', '/?adminSignIn=1');
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ account: null, providers: ['google'] })));
-  render(<Root />);
-  await screen.findByRole('link', { name: /Google/ });
-  expect(location.search).toBe('');
-});
-
 test('a saved offline identity cannot carry dashboard authority', async () => {
   sessionStorage.setItem('youdo.offline-account', JSON.stringify({
     account: { id: '41' }, providers: [], itemSync: true, admin: true, dashboardEnabled: true,

@@ -61,23 +61,11 @@ jobs:
           context: .
           platforms: linux/amd64
           load: true
-          tags: youdo:telemetry-ci
+          tags: youdo:release
           build-args: YOUDO_REVISION=${{ github.sha }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-      - name: Verify the release image and telemetry stack
-        env:
-          YOUDO_SMOKE_IMAGE: youdo:telemetry-ci
-        run: ./scripts/test-telemetry.sh
-      - name: Package the matching configuration
-        run: ./scripts/package-telemetry.sh "$GITHUB_SHA"
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: youdo-telemetry-config
-          path: |
-            youdo-telemetry-*.tgz
-            youdo-telemetry-*.tgz.sha256
-            test-results/**/youdo-operations.png
-          if-no-files-found: error
+      - name: Verify the packaged application
+        run: docker run --rm --entrypoint sh youdo:release -ec 'test -x /usr/local/bin/youdo-server && test -s /srv/youdo/index.html'
       - uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
@@ -87,10 +75,10 @@ jobs:
         env:
           PUBLISH_LATEST: ${{ github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.publish_latest) }}
         run: |
-          docker tag youdo:telemetry-ci "$IMAGE:$GITHUB_SHA"
+          docker tag youdo:release "$IMAGE:$GITHUB_SHA"
           docker push "$IMAGE:$GITHUB_SHA"
           if [ "$PUBLISH_LATEST" = true ]; then
-            docker tag youdo:telemetry-ci "$IMAGE:latest"
+            docker tag youdo:release "$IMAGE:latest"
             docker push "$IMAGE:latest"
           fi
       - name: Export the published image

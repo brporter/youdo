@@ -135,7 +135,7 @@ function App({ storage, session }) {
   const searchInput = useRef(null);
   const [pane, setPane] = useState(null);
   const [drawer, setDrawer] = useState(false);
-  const [dialog, setDialog] = useState(() => session.moveLegacy ? { kind: 'data' } : session.adminSignIn && !session.account ? { kind: 'signin' } : null);
+  const [dialog, setDialog] = useState(() => session.moveLegacy ? { kind: 'data' } : null);
   const [clock, setClock] = useState(Date.now);
   const [completedOpen, setCompletedOpen] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -698,7 +698,6 @@ export function Root() {
   const [guestChoice, setGuestChoice] = useState(() => {
     try { return localStorage.getItem(guestChoiceKey) === 'yes'; } catch { return false; }
   });
-  const [adminSignIn] = useState(() => new URLSearchParams(window.location.search).get('adminSignIn') === '1');
   const [moveLegacy] = useState(() => window.location.hash === '#move-data');
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [identity, setIdentity] = useState({ account: null, providers: [], loading: true });
@@ -724,10 +723,6 @@ export function Root() {
     try { sessionStorage.removeItem(appStorageKey('youdo.sync-access-key')); } catch { /* Storage may be blocked. */ }
     const url = new URL(window.location.href);
     const outcome = url.searchParams.get('auth');
-    if (adminSignIn) {
-      url.searchParams.delete('adminSignIn');
-      window.history.replaceState(null, '', url);
-    }
     if (outcome === 'failed') {
       try { sessionStorage.removeItem(pendingSignInKey); } catch { /* Storage may be blocked. */ }
       url.searchParams.delete('auth');
@@ -775,7 +770,7 @@ export function Root() {
       }
     });
     return () => { reports.stop(); controller.abort(); };
-  }, [sessionAttempt, adminSignIn]);
+  }, [sessionAttempt]);
 
   async function signOut() {
     const response = await siteFetch(browserOp.LOGOUT, appPath('/auth/logout'), { method: 'POST', headers: { 'X-YouDo-Account': identity.account.id } });
@@ -801,5 +796,5 @@ export function Root() {
       }}>Try again</button>
     </div>
   </main>;
-  return <App key={storage.key} storage={storage} session={{ ...identity, adminSignIn, guestChoice, continueAsGuest, startSignIn, moveLegacy: moveLegacy && Boolean(identity.account), authError, signOut, onExpired }} />;
+  return <App key={storage.key} storage={storage} session={{ ...identity, guestChoice, continueAsGuest, startSignIn, moveLegacy: moveLegacy && Boolean(identity.account), authError, signOut, onExpired }} />;
 }

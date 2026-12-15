@@ -499,3 +499,11 @@ async fn activity_follows_commit() {
         );
     }
 }
+
+#[test]
+fn deployment_names_are_bounded() {
+    assert_eq!(environment(None), "development");
+    assert_eq!(environment(Some("arbitrary")), "development");
+    assert_eq!(environment(Some("test")), "test");
+    assert_eq!(environment(Some("production")), "production");
+}

@@ -1,6 +1,4 @@
-mod dashboard;
 mod deletion;
-pub(crate) use dashboard::{gate_listener, gate_routes, local_dashboard};
 pub(crate) mod native;
 
 use std::sync::Arc;
@@ -54,26 +52,13 @@ struct SessionResponse {
     providers: Vec<&'static str>,
     #[serde(rename = "developmentLogin")]
     development_login: bool,
-    admin: bool,
-    #[serde(rename = "dashboardEnabled")]
-    dashboard_enabled: bool,
     #[serde(rename = "browserTelemetry")]
     browser_telemetry: bool,
 }
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SiteFlags {
-    pub(crate) dashboard: bool,
     pub(crate) browser: bool,
-    pub(crate) local: bool,
-}
-
-#[derive(sqlx::FromRow)]
-struct BrowserAccount {
-    #[sqlx(flatten)]
-    account: Account,
-    admin: bool,
-    local_identity: bool,
 }
 
 type ResultStatus<T> = Result<T, StatusCode>;
@@ -119,20 +104,12 @@ impl Auth {
     }
 
     async fn account(&self, jar: &CookieJar) -> ResultStatus<Option<Account>> {
-        Ok(self
-            .browser_account(jar)
-            .await?
-            .map(|session| session.account))
-    }
-
-    async fn browser_account(&self, jar: &CookieJar) -> ResultStatus<Option<BrowserAccount>> {
         crate::telemetry::internal("auth.session", async {
             let Some(token) = jar.get(SESSION).map(Cookie::value).filter(|token| token.len() == 43) else {
                 return Ok(None);
             };
             crate::telemetry::client("db.session.lookup", sqlx::query_as(
-                "SELECT a.id, a.provider, a.admin,
-                 (a.provider='development' AND a.issuer='youdo-local' AND a.subject='developer') AS local_identity
+                "SELECT a.id, a.provider
                  FROM sessions s JOIN accounts a ON a.id = s.account_id
                  WHERE s.token_hash = $1 AND s.expires_at > now() AND (a.provider <> 'development' OR $2)",
             )
@@ -250,16 +227,10 @@ async fn session_info(
     Extension(flags): Extension<SiteFlags>,
     jar: CookieJar,
 ) -> ResultStatus<Json<SessionResponse>> {
-    let session = auth.browser_account(&jar).await?;
-    let admin = session
-        .as_ref()
-        .is_some_and(|session| dashboard::eligible(&auth, session, flags.local));
     Ok(Json(SessionResponse {
         sharing: true,
         item_sync: std::env::var("YOUDO_SYNC_V2_WEB").as_deref() == Ok("1"),
-        account: session.map(|session| session.account),
-        admin,
-        dashboard_enabled: flags.dashboard,
+        account: auth.account(&jar).await?,
         browser_telemetry: flags.browser,
         development_login: cfg!(debug_assertions) && auth.development_login,
         providers: auth

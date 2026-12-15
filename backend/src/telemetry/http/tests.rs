@@ -72,10 +72,6 @@ fn templates_keep_labels_finite() {
         assert_eq!(classify(None, path), expected);
         assert_eq!(classify(Some("/{*fallback}"), path), expected);
     }
-    assert_eq!(
-        classify(Some(AUTH_ROUTE), AUTH_ROUTE),
-        ("telemetry", AUTH_ROUTE)
-    );
     assert_eq!(classify(Some("/health"), "/health"), ("system", "/health"));
     assert_eq!(classify(Some("/"), "/"), ("static", "/"));
 }

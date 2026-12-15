@@ -604,47 +604,30 @@ async fn serving_exports_otlp_and_survives_exporter_outage(pool: sqlx::PgPool) {
 #[cfg(unix)]
 #[sqlx::test]
 #[ignore = "requires a disposable PostgreSQL database"]
-async fn configuration_errors_keep_the_site_and_close_the_gate(pool: sqlx::PgPool) {
+async fn export_failure_keeps_the_site_available(pool: sqlx::PgPool) {
     use sqlx::ConnectOptions;
     let database = pool.connect_options().to_url_lossy();
     let (mut child, _, addr) =
-        start_telemetry_server(database.as_str(), "http://[", "1", "production").await;
+        start_telemetry_server(database.as_str(), "ftp://localhost", "1", "production").await;
     let response = reqwest::get(format!("{addr}/api/session")).await.unwrap();
     assert_eq!(response.headers()["x-request-id"].len(), 32);
     let body: serde_json::Value = response.json().await.unwrap();
     assert_eq!(body["browserTelemetry"], false);
-    assert_eq!(body["dashboardEnabled"], false);
+    assert!(body.get("dashboardEnabled").is_none());
+    assert!(body.get("admin").is_none());
     stop_child(&mut child, "TERM").await;
-
-    let denied = server()
-        .env("DATABASE_URL", database.as_str())
-        .env("YOUDO_BIND", "127.0.0.1:0")
-        .env("YOUDO_LOCAL_DASHBOARD", "1")
-        .output()
+    let (mut child, _, addr) =
+        start_telemetry_server(database.as_str(), "http://127.0.0.1:1", "1", "production").await;
+    let body: serde_json::Value = reqwest::get(format!("{addr}/api/session"))
+        .await
+        .unwrap()
+        .json()
         .await
         .unwrap();
-    assert!(String::from_utf8_lossy(&denied.stderr).contains("isolated loopback development"));
-
-    #[cfg(debug_assertions)]
-    {
-        let mut development = server()
-            .env("DATABASE_URL", database.as_str())
-            .env("YOUDO_BIND", "127.0.0.1:0")
-            .env("YOUDO_LOCAL_DASHBOARD", "1")
-            .env("YOUDO_DEV_LOGIN", "1")
-            .env("YOUDO_BASE_URL", "http://127.0.0.1:5173")
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut lines = BufReader::new(development.stderr.take().unwrap()).lines();
-        let line = timeout(Duration::from_secs(15), lines.next_line())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert!(line.starts_with("YouDo listening"));
-        stop_child(&mut development, "TERM").await;
-    }
+    assert_eq!(body["browserTelemetry"], true);
+    assert!(body.get("admin").is_none());
+    assert!(body.get("dashboardEnabled").is_none());
+    stop_child(&mut child, "TERM").await;
 }
 
 #[cfg(unix)]
@@ -663,8 +646,6 @@ async fn start_telemetry_server(
         .env("YOUDO_BIND", "127.0.0.1:0")
         .env("YOUDO_OTEL_ENABLED", enabled)
         .env("YOUDO_BROWSER_TELEMETRY", "1")
-        .env("YOUDO_DASHBOARD_ENABLED", "1")
-        .env("YOUDO_DASHBOARD_AUTH_BIND", "127.0.0.1:8081")
         .env("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
         .env("YOUDO_OTEL_ENVIRONMENT", environment)
         .env("OTEL_METRIC_EXPORT_INTERVAL", "50")

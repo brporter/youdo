@@ -416,8 +416,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         development_login,
         providers: Arc::new(providers),
     };
-    let local = auth::local_dashboard(&auth, addr)?;
-    let gate = auth::gate_listener().await;
     let (telemetry, providers) = telemetry::Telemetry::start(pool).await;
     let app = app_router(
         auth.clone(),
@@ -426,8 +424,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             flags: auth::SiteFlags {
                 browser: telemetry.enabled()
                     && env::var("YOUDO_BROWSER_TELEMETRY").as_deref() == Ok("1"),
-                dashboard: gate.is_some(),
-                local,
             },
             apple_app: env::var("YOUDO_IOS_APP_ID")
                 .ok()
@@ -436,52 +432,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     );
 
-    let gate = (gate, auth, local, telemetry);
     eprintln!("YouDo listening on {}", listener.local_addr()?);
     let (stop, stopped) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         shutdown().await;
         let _ = stop.send(true);
     });
-    let served = serve(listener, app, gate, stopped).await;
+    let served = serve_listener(listener, app, stopped).await;
     if let Some(providers) = providers {
         providers.shutdown().await;
     }
     served?;
     sync::flush_metrics();
     Ok(())
-}
-
-async fn serve(
-    listener: tokio::net::TcpListener,
-    app: Router,
-    (gate, auth, local, telemetry): (
-        Option<tokio::net::TcpListener>,
-        auth::Auth,
-        bool,
-        telemetry::Telemetry,
-    ),
-    stopped: tokio::sync::watch::Receiver<bool>,
-) -> std::io::Result<()> {
-    let (app, dashboard) = tokio::join!(
-        serve_listener(listener, app, stopped.clone()),
-        serve_gate(gate, auth, local, telemetry, stopped),
-    );
-    app.and(dashboard)
-}
-
-async fn serve_gate(
-    listener: Option<tokio::net::TcpListener>,
-    auth: auth::Auth,
-    local: bool,
-    telemetry: telemetry::Telemetry,
-    stopped: tokio::sync::watch::Receiver<bool>,
-) -> std::io::Result<()> {
-    let Some(listener) = listener else {
-        return Ok(());
-    };
-    let router = wrap(auth::gate_routes(auth, local), telemetry);
-    serve_listener(listener, router, stopped).await
 }
 
 async fn serve_listener(

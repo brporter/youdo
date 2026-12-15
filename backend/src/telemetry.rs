@@ -7,7 +7,7 @@ mod mail;
 mod metrics;
 mod spans;
 
-pub(crate) use http::{AUTH_ROUTE, Operation, allow_legacy_hint, measure, refine_command};
+pub(crate) use http::{Operation, allow_legacy_hint, measure, refine_command};
 pub(crate) use mail::{MailKind, RESEND, SMTP2GO, mail_attempt};
 pub(crate) use spans::{client, internal, local, outcome};
 
@@ -52,10 +52,10 @@ fn setting(name: &str, default: u64, limit: u64) -> Duration {
     )
 }
 
-pub(crate) fn environment() -> &'static str {
-    match env::var("YOUDO_OTEL_ENVIRONMENT").as_deref() {
-        Ok("production") => "production",
-        Ok("test") => "test",
+fn environment(value: Option<&str>) -> &'static str {
+    match value {
+        Some("production") => "production",
+        Some("test") => "test",
         _ => "development",
     }
 }
@@ -70,7 +70,10 @@ fn resource(revision: Option<String>) -> Resource {
                 "service.version",
                 revision.unwrap_or_else(|| "unknown".into()),
             ),
-            opentelemetry::KeyValue::new("deployment.environment.name", environment()),
+            opentelemetry::KeyValue::new(
+                "deployment.environment.name",
+                environment(env::var("YOUDO_OTEL_ENVIRONMENT").ok().as_deref()),
+            ),
         ])
         .build()
 }
@@ -106,7 +109,7 @@ impl
         let now = Instant::now();
         if last.is_none_or(|last| now.duration_since(last) >= Duration::from_secs(30)) {
             *last = Some(now);
-            writeln!(writer, "Telemetry SDK queue or export failure")?;
+            return writeln!(writer, "Telemetry SDK queue or export failure");
         }
         Ok(())
     }

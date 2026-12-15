@@ -15,9 +15,7 @@ services:
       YOUDO_OTEL_ENABLED: ${YOUDO_OTEL_ENABLED:-0}
       YOUDO_OTEL_ENVIRONMENT: production
       YOUDO_BROWSER_TELEMETRY: ${YOUDO_BROWSER_TELEMETRY:-0}
-      YOUDO_DASHBOARD_ENABLED: ${YOUDO_DASHBOARD_ENABLED:-0}
-      YOUDO_DASHBOARD_AUTH_BIND: ${YOUDO_TELEMETRY_NET:-172.31.240}.66:8081
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://shell-collector:4318
       OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
       DATABASE_URL: postgres://youdo:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/youdo
       YOUDO_BASE_URL: ${YOUDO_BASE_URL:-https://getyoudo.com}
@@ -47,9 +45,6 @@ services:
       web:
         aliases: [youdo]
       ingest: {}
-      authcheck:
-        aliases: [youdo-auth]
-        ipv4_address: ${YOUDO_TELEMETRY_NET:-172.31.240}.66
   db:
     logging: *bounded
     image: postgres:17
@@ -68,74 +63,11 @@ services:
       retries: 12
       start_period: 30s
       start_interval: 5s
-  collector:
-    extends:
-      file: telemetry/compose.yaml
-      service: collector
-    profiles: [telemetry]
-  container-metrics:
-    extends:
-      file: telemetry/compose.yaml
-      service: container-metrics
-    profiles: [telemetry]
-  prometheus:
-    extends:
-      file: telemetry/compose.yaml
-      service: prometheus
-    profiles: [telemetry]
-  tempo:
-    extends:
-      file: telemetry/compose.yaml
-      service: tempo
-    profiles: [telemetry]
-  grafana:
-    extends:
-      file: telemetry/compose.yaml
-      service: grafana
-    profiles: [telemetry]
-  dashboard-gate:
-    extends:
-      file: telemetry/compose.yaml
-      service: dashboard-gate
-    profiles: [telemetry]
-    networks:
-      web:
-        aliases: [youdo-dashboard-gate]
 volumes:
   pgdata:
-  grafana-data:
-  prometheus-data:
-  tempo-data:
 networks:
   web:
     external: true
   ingest:
-    internal: true
-    ipam:
-      config:
-        - subnet: ${YOUDO_TELEMETRY_NET:-172.31.240}.0/28
-          ip_range: ${YOUDO_TELEMETRY_NET:-172.31.240}.8/29
-  signals:
-    internal: true
-    ipam:
-      config:
-        - subnet: ${YOUDO_TELEMETRY_NET:-172.31.240}.16/28
-          ip_range: ${YOUDO_TELEMETRY_NET:-172.31.240}.24/29
-  queries:
-    internal: true
-    ipam:
-      config:
-        - subnet: ${YOUDO_TELEMETRY_NET:-172.31.240}.32/28
-          ip_range: ${YOUDO_TELEMETRY_NET:-172.31.240}.40/29
-  dashboard:
-    internal: true
-    ipam:
-      config:
-        - subnet: ${YOUDO_TELEMETRY_NET:-172.31.240}.48/28
-          ip_range: ${YOUDO_TELEMETRY_NET:-172.31.240}.56/29
-  authcheck:
-    internal: true
-    ipam:
-      config:
-        - subnet: ${YOUDO_TELEMETRY_NET:-172.31.240}.64/28
-          ip_range: ${YOUDO_TELEMETRY_NET:-172.31.240}.72/29
+    external: true
+    name: shell-youdo
