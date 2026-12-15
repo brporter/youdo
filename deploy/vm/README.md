@@ -8,10 +8,12 @@ The **Build and publish YouDo** workflow tests the frontend and backend and
 publishes the combined Linux amd64 image to `ghcr.io/brporter/youdo` on pushes to
 `main`. Main pushes publish a commit SHA tag and `latest`. Manual builds publish the SHA tag by default.
 
-Production pins `YOUDO_IMAGE` to the verified registry digest for the release
-and sets `YOUDO_WATCHTOWER=false` in `/opt/youdo/.env`. Keep this setting
-when changing revisions. Use the image revision label to match the digest
-to the release commit. Each workflow run also provides
+CI publishes image candidates to GHCR. Copy the digest from the successful
+workflow summary into `youdo.app` in [shared/images.json](https://github.com/brporter/shared/blob/main/images.json).
+Merge a separate PR there to deploy. Publishing a tag leaves production unchanged.
+[Shared](https://github.com/brporter/shared) owns production Compose files, routes and rollback.
+
+Each workflow run also provides
 a Docker archive for seven days. From a machine with access to the repository:
 
 ```sh
@@ -37,7 +39,7 @@ ssh shell.betaporter.dev 'sudo -n docker image load' < artifacts/youdo-linux-amd
 
 ## Start a new stack
 
-Copy `deploy/vm/docker-compose.yml` and `deploy/vm/.env.example` to `/opt/youdo` on the VM. Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials and account migration.
+Render the stack from shared. Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials and account migration.
 
 - `POSTGRES_PASSWORD` is used by the database and the app.
 - `YOUDO_ACCESS_KEY` is optional and only used to assign the pre-account workspace to its owner during migration.
@@ -50,13 +52,11 @@ sudo docker compose ps
 sudo docker compose logs --tail=50 app
 ```
 
-The Rust service applies its embedded database migrations on startup. With a
-manually loaded image, set `YOUDO_IMAGE` to the loaded tag and
-`YOUDO_WATCHTOWER=false`, then run Compose with `--pull never`.
+The Rust service applies its embedded database migrations on startup.
 
-## Add the site to Caddy
+## Shared Caddy
 
-The supplied Caddy stanza assumes `getyoudo.com`. The Azure DNS apex A record is an alias to the VM’s `shell-ip` public IP resource. The shared Caddyfile tracks the [YouDo stanza](Caddyfile). Use HTTPS for the browser and API. The public health routes return status codes only.
+The Azure DNS apex A record is an alias to the VM’s `shell-ip` public IP resource. The shared Caddyfile owns the YouDo routes. Use HTTPS for the browser and API. The public health routes return status codes only.
 
 ```sh
 sudo docker exec shared-caddy-1 caddy validate --config /etc/caddy/Caddyfile
