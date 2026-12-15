@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_latest:
+        description: Update latest from main during an approved release window
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,7 +19,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -42,7 +47,7 @@ jobs:
       - run: npm run test:ui
       - name: Test Rust backend
         env:
-          DATABASE_URL: postgres://postgres:test-only@localhost:${{ job.services.postgres.ports[5432] }}/postgres
+          DATABASE_URL: postgres://postgres:test-only@localhost:${{ job.services.postgres.ports['5432'] }}/postgres
         run: |
           rustup toolchain install 1.99.1 --profile minimal --component llvm-tools-preview,rustfmt
           cargo +1.99.1 fmt --manifest-path backend/Cargo.toml --check
@@ -79,11 +84,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish the verified image
+        env:
+          PUBLISH_LATEST: ${{ github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.publish_latest) }}
         run: |
           docker tag youdo:telemetry-ci "$IMAGE:$GITHUB_SHA"
           docker push "$IMAGE:$GITHUB_SHA"
-          docker tag youdo:telemetry-ci "$IMAGE:latest"
-          docker push "$IMAGE:latest"
+          if [ "$PUBLISH_LATEST" = true ]; then
+            docker tag youdo:telemetry-ci "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
       - name: Export the published image
         run: |
           image="$IMAGE:$GITHUB_SHA"
