@@ -6,16 +6,12 @@ The `linux/amd64` image `youdo:vm` serves the React app and its Rust API on port
 
 The **Build and publish YouDo** workflow tests the frontend and backend and
 publishes the combined Linux amd64 image to `ghcr.io/brporter/youdo` on pushes to
-`main`. Each build receives the Git commit SHA and `latest` tags.
+`main`. Main pushes publish a commit SHA tag and `latest`. Manual builds publish the SHA tag by default.
 
-Production uses `ghcr.io/brporter/youdo:latest` with the Watchtower opt-in label.
-Once the VM can pull the package, Watchtower checks for updates about every five
-minutes and recreates the app when the image changes. PostgreSQL stays on its
-own named volume. A public GHCR package supports anonymous pulls. A private
-package requires a read-only registry credential available to Watchtower.
-
-For a pinned deployment, set `YOUDO_IMAGE` to a commit SHA tag and
-`YOUDO_WATCHTOWER=false` in `/opt/youdo/.env`. Each workflow run also provides
+Production pins `YOUDO_IMAGE` to the verified registry digest for the release
+and sets `YOUDO_WATCHTOWER=false` in `/opt/youdo/.env`. Keep this setting
+when changing revisions. Use the image revision label to match the digest
+to the telemetry bundle. Each workflow run also provides
 a Docker archive for seven days. From a machine with access to the repository:
 
 ```sh
@@ -39,7 +35,7 @@ If using the supplied archive, load it with:
 ssh shell.betaporter.dev 'sudo -n docker image load' < artifacts/youdo-linux-amd64.tar.gz
 ```
 
-## Start the stack
+## Start a new stack
 
 Copy `deploy/vm/docker-compose.yml` and `deploy/vm/.env.example` to `/opt/youdo` on the VM. Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials and account migration.
 
@@ -48,7 +44,8 @@ Copy `deploy/vm/docker-compose.yml` and `deploy/vm/.env.example` to `/opt/youdo`
 
 ```sh
 cd /opt/youdo
-sudo docker compose up -d --wait
+sudo docker compose up -d --no-deps --wait db
+sudo docker compose up -d --no-deps --wait app
 sudo docker compose ps
 sudo docker compose logs --tail=50 app
 ```
@@ -78,9 +75,14 @@ YouDo saves edits locally first. It syncs shortly after edits and checks the ser
 
 ## Updates and backups
 
-Watchtower applies published updates. To apply the current image immediately,
-run `sudo docker compose pull app` and `sudo docker compose up -d app` from
-`/opt/youdo`. Back up the database before production updates and on a regular schedule. For example, run this on the VM from `/opt/youdo`:
+Use the host release lock and change only the intended service. For an app
+update from `/opt/youdo`, verify the digest, revision and matching telemetry
+archive, then set the digest in `.env`. Run
+`sudo docker compose --profile telemetry pull app` followed by
+`sudo docker compose --profile telemetry up -d --no-deps --wait app`.
+Check `/ready`, session access and telemetry before continuing.
+
+Back up the database before production updates and on a regular schedule. For example, run this on the VM from `/opt/youdo`:
 
 ```sh
 sudo docker compose exec -T db pg_dump -U youdo -d youdo -Fc > youdo.dump
@@ -122,7 +124,7 @@ and first administrator with the operator.
    `/etc/systemd/system`.
 2. Install the Compose file and `telemetry/` in `/opt/youdo`. Preserve the
    project and database volume. Keep the prior files for rollback. Merge the
-   new settings into the protected environment. Create a random Grafana key
+   new settings into the protected environment. For a new installation only, create a random Grafana key
    using `openssl rand -hex 32` in a root-only directory and set
    `YOUDO_GRAFANA_KEY_FILE` to its absolute path. Grant the container UID 472
    read access to the file or use a read-only bind mount with mode 0444 and
