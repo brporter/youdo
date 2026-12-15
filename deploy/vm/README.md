@@ -128,16 +128,20 @@ and first administrator with the operator.
    read access to the file or use a read-only bind mount with mode 0444 and
    restrict access to its host parent directory.
 3. From `/opt/youdo` run `sudo docker compose --profile telemetry config --quiet`.
-   Pull and start `collector prometheus tempo grafana dashboard-gate container-metrics` with
-   `sudo docker compose --profile telemetry up -d --wait`. Check Grafana
+   For a new stack, bring up each of `collector`, `prometheus`, `tempo`, `grafana`,
+   `dashboard-gate` and `container-metrics` individually. On an existing stack,
+   select only the changed service. For example, run
+   `sudo docker compose --profile telemetry up -d --no-deps --wait prometheus`
+   for the new scrape schedule and rules. Verify each service before proceeding.
+   Preserve the existing Grafana key on upgrades. Check Grafana
    privately from the gate, and check Tempo, Prometheus and Collector from the
    Prometheus container. Confirm the gate denies access while the private
    authorization listener is off. The production Collector and Grafana limits
    are 384 MiB and 1 GiB. After a targeted rollout, inspect only
    `HostConfig.Memory` for their current Compose container IDs. Expect
    `402653184` and `1073741824` bytes, respectively.
-4. Set `YOUDO_IMAGE` to the verified SHA and `YOUDO_OTEL_ENABLED=1`.
-   Pull and recreate only `app` via `sudo docker compose up -d --no-deps --wait app`.
+4. Set `YOUDO_IMAGE` to the verified image digest for this SHA and `YOUDO_OTEL_ENABLED=1`.
+   Pull and recreate only `app` via `sudo docker compose --profile telemetry up -d --no-deps --wait app`.
    Compare the running container's `org.opencontainers.image.revision`
    label and `YOUDO_REVISION` to `release.txt`. Verify migration 0008, the
    existing sync mode, `/ready` and private signal arrival. Enable
