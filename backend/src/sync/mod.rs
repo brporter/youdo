@@ -1,5 +1,6 @@
 use crate::telemetry;
 mod access;
+mod activity;
 mod cleanup;
 mod commands;
 mod conversion;

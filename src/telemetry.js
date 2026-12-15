@@ -12,6 +12,8 @@ const reportPath = appPath('/api/telemetry/browser');
 const flushAt = 100;
 const rowLimit = 1000;
 const batchLimit = 2000;
+const sampleLimit = 64;
+const maxMillis = 0xffffffff;
 const offlineLimit = 60_000;
 let active;
 
@@ -58,7 +60,17 @@ export function siteFetch(operation, input, init) {
   }
 }
 
+// Compact, bounded samples share the existing opt-in and offline expiry.
+export function interaction(event, millis = 0) {
+  if (!active?.enabled || !Number.isFinite(millis) || active.samples.length >= sampleLimit) { return; }
+  active.samples.push([event, Math.min(maxMillis, Math.max(0, Math.round(millis)))]);
+  active.total++;
+  if (navigator.onLine === false) { holdOffline(active); }
+  if (active.samples.length === sampleLimit) { flush(active); }
+}
+
 function clear(reporter) {
+  reporter.samples = [];
   reporter.rows = new Map();
   reporter.total = 0;
   clearTimeout(reporter.expiry);
@@ -86,7 +98,7 @@ function flush(reporter, keepalive = false) {
   if (!reporter.enabled || !reporter.total || reporter.inFlight || (keepalive && reporter.finalSent)) { return; }
   if (navigator.onLine === false) { holdOffline(reporter); return; }
   if (keepalive) { reporter.finalSent = true; }
-  const body = JSON.stringify({ version: 1, rows: [...reporter.rows.values()] });
+  const body = JSON.stringify({ version: 1, rows: [...reporter.rows.values()], samples: reporter.samples.length ? reporter.samples : undefined });
   clear(reporter);
   reporter.inFlight = true;
   // Delivery can be ambiguous. Each swapped batch is sent once.
@@ -104,7 +116,7 @@ function flush(reporter, keepalive = false) {
 }
 
 export function startBrowserReports() {
-  const reporter = { rows: new Map(), total: 0, enabled: false, inFlight: false };
+  const reporter = { samples: [], rows: new Map(), total: 0, enabled: false, inFlight: false };
   active = reporter;
   const hide = () => { reporter.hidden = true; flush(reporter, true); };
   const visibility = () => {

@@ -144,6 +144,7 @@ pub(super) async fn start(
         response: json!({"uploadId":id,"expiresAt":expiry}),
         tag: None,
         status: StatusCode::CREATED,
+        changed: 0,
         staging_upload: Some(id),
     })
 }
@@ -174,6 +175,7 @@ pub(super) async fn part(
     .execute(db)
     .await?;
     Ok(Effect {
+        changed: 0,
         response: json!({"index":index,"sha256":hex}),
         tag: None,
         status: StatusCode::OK,
@@ -253,6 +255,10 @@ pub(super) async fn commit(
     let payload = protocol::parse(&data)?;
     let result = match manifest.operation {
         Operation::MergeBackup | Operation::MergeGuest => {
+            crate::telemetry::action(match manifest.operation {
+                Operation::MergeGuest => "guest_merge",
+                _ => "workspace_import",
+            });
             if !manifest.matches(&payload) {
                 return Err(ApiError::invalid());
             }
@@ -282,10 +288,13 @@ pub(super) async fn commit(
             {
                 return Err(ApiError::invalid());
             }
-            let command = serde_json::from_value(payload).map_err(|_| ApiError::invalid())?;
+            let command: commands::Command =
+                serde_json::from_value(payload).map_err(|_| ApiError::invalid())?;
+            command.observe();
             commands::apply(db, access, mutation, command).await?
         }
         Operation::RestoreSelection => {
+            crate::telemetry::action("selection_restore");
             restore_selection(db, access, mutation, payload, &manifest).await?
         }
     };

@@ -1,4 +1,4 @@
-import { browserOp, siteFetch, startBrowserReports } from './telemetry.js';
+import { interaction, browserOp, siteFetch, startBrowserReports } from './telemetry.js';
 import { afterEdit } from './edit-result.js';
 import { appStorageKey, appPath } from './app-path.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -178,6 +178,7 @@ function App({ storage, session }) {
   const contextError = location => failure?.location === location ? failure.message : '';
 
   function commit(transform, message, { undoable = false, location = 'main', intent } = {}) {
+    const started = performance.now();
     function fail(error) {
       setFailure({ location, message: error instanceof StepConflict ? error.message : saveError });
       return false;
@@ -187,6 +188,8 @@ function App({ storage, session }) {
       const after = transform(before);
       if (after === before) return false;
       function finish(action) {
+        interaction(intent?.type ?? 'edit');
+        requestAnimationFrame(() => interaction('render', performance.now() - started));
         setFailure(null);
         setUndoEntry(undoable ? (session.itemSync ? { action } : { before, after }) : null);
         setFeedback(message ? { message } : null);
@@ -210,6 +213,7 @@ function App({ storage, session }) {
 
   async function undo() {
     if (!undoEntry) return;
+    interaction('undo');
     try {
       if (session.itemSync) {
         if (!itemRunner.current) return;
@@ -293,6 +297,7 @@ function App({ storage, session }) {
   });
 
   function navigate(id, closeDrawer = true) {
+    if (id !== view) { interaction(views.some(item => item.id === id) ? 'filter' : 'navigate'); }
     setView(id);
     setPane(null);
     setFailure(null);
@@ -417,7 +422,12 @@ function App({ storage, session }) {
   const empty = view === 'search' ? (query.trim() ? ['No matching tasks', 'Try another title, step, note, or hashtag.'] : ['Search your tasks', 'Enter a title, step, note, or hashtag.'])
     : emptyMessages[activeView?.id] ?? ['This list is empty', 'Add a task to get started.'];
   const shareTarget = dialog?.kind === 'share' && data.lists.find(list => list.id === dialog.id);
-  const sidebarProps = { data, canShare: session.sharing && session.account, shares: sharing.shares, view, navigate, openDialog, query, setQuery, openSearch: () => {
+  function search(value) {
+    if (!query && value) { interaction('search'); }
+    setQuery(value);
+  }
+
+  const sidebarProps = { data, canShare: session.sharing && session.account, shares: sharing.shares, view, navigate, openDialog, query, setQuery: search, openSearch: () => {
     navigate('search', drawer);
     if (drawer) afterRender.current = () => searchInput.current?.focus();
   }, syncStatus: sync.status.kind };
@@ -521,7 +531,7 @@ function App({ storage, session }) {
           </div>}
           {view === 'search' && <div className="content-search search"><Icon name="search" size={18} />
             <input ref={searchInput} aria-label="Search all tasks" value={query} placeholder="Search titles, notes, steps, and hashtags"
-              onChange={event => setQuery(event.target.value)} />
+              onChange={event => search(event.target.value)} />
             {query && <IconButton icon="close" label="Clear search" onClick={() => setQuery('')} />}
           </div>}
           {view !== 'completed' && view !== 'search' &&

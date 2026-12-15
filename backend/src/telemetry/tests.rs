@@ -226,6 +226,8 @@ async fn browser_limits_apply_before_any_increment() {
         };
     for (origin,content,body,extra,status) in [
         ("https://example.test","application/json",valid.to_owned(),None,204),
+        ("https://example.test","application/json",r#"{"version":1,"rows":[],"samples":[["edit",0],["network",40]]}"#.into(),None,204),
+        ("https://example.test","application/json",r#"{"version":1,"rows":[],"samples":[["private",0]]}"#.into(),None,400),
         ("https://evil.test","application/json",valid.to_owned(),None,403),
         ("https://example.test","application/json",valid.to_owned(),Some(("sec-fetch-site","cross-site")),403),
         ("https://example.test","application/json",valid.to_owned(),Some(("authorization","Bearer test")),403),
@@ -438,4 +440,61 @@ pub(crate) async fn mail_counts(
             ((provider, category), point.value())
         })
         .collect()
+}
+
+#[tokio::test]
+async fn activity_follows_commit() {
+    let (telemetry, _provider, exporter, meters, metric_export) = signals();
+    let routes = Router::new()
+        .route(
+            "/api/v2/shares/{share}/commands",
+            post(async || {
+                local("sync.validate", || action("task_reorder"));
+                client("db.commit", async { Ok::<_, ()>(()) })
+                    .await
+                    .unwrap();
+                committed(4);
+                StatusCode::OK
+            }),
+        )
+        .route(
+            "/api/v2/commands",
+            post(async || {
+                action("task_reorder");
+                replay();
+                StatusCode::OK
+            }),
+        );
+    let router = crate::wrap(routes, telemetry);
+    for path in ["/api/v2/shares/17/commands", "/api/v2/commands"] {
+        router
+            .clone()
+            .oneshot(request("POST", path, Body::empty()))
+            .await
+            .unwrap();
+    }
+    meters.force_flush().unwrap();
+    let spans = exporter.get_finished_spans().unwrap();
+    assert!(
+        spans
+            .iter()
+            .any(|span| attr(span, "youdo.action") == Some(&Value::from("task_reorder")))
+    );
+    let reports = metric_export.get_finished_metrics().unwrap();
+    for name in [
+        "youdo_operations",
+        "youdo_mutations_committed",
+        "youdo_operation_items",
+        "youdo_operation_duration",
+        "youdo_operation_phase_duration",
+    ] {
+        assert!(
+            reports
+                .iter()
+                .flat_map(|r| r.scope_metrics())
+                .flat_map(|s| s.metrics())
+                .any(|m| m.name() == name),
+            "{name}"
+        );
+    }
 }

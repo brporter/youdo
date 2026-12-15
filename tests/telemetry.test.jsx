@@ -2,7 +2,7 @@
 import './dialog-environment.js';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
-import { browserOp, legacyHint, requestId, siteFetch, startBrowserReports } from '../src/telemetry.js';
+import { interaction, browserOp, legacyHint, requestId, siteFetch, startBrowserReports } from '../src/telemetry.js';
 import { RequestDetails } from '../src/panels.jsx';
 import { Root } from '../src/main.jsx';
 import { sameValue } from '../src/sync.js';
@@ -199,4 +199,19 @@ test('a saved offline identity cannot carry dashboard authority', async () => {
   render(<Root />);
   await waitFor(() => expect(screen.queryByText('Loading workspace…')).toBeNull());
   expect(screen.queryByRole('link', { name: 'Telemetry' })).toBeNull();
+});
+
+test('activity samples are bounded, opt-in and separate from fetch attempts', () => {
+  const fetcher = activate();
+  interaction('edit');
+  reports.decide(true);
+  interaction('reorder');
+  interaction('render', 12.7);
+  interaction('queue', Number.NaN);
+  interaction('queue', -100);
+  interaction('confirmation', 1234);
+  window.dispatchEvent(new Event('pagehide'));
+  expect(JSON.parse(batches(fetcher)[0][1].body)).toEqual({
+    version: 1, rows: [], samples: [['reorder', 0], ['render', 13], ['queue', 0], ['confirmation', 1234]],
+  });
 });

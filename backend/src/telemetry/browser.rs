@@ -19,6 +19,7 @@ const BODY_LIMIT: usize = 8 * 1024;
 const REPORT_RATE: f64 = 20.;
 const REPORT_BURST: f64 = 40.;
 const OUTCOME_COUNT: usize = 9;
+const SAMPLE_LIMIT: usize = 64;
 const ROW_LIMIT: usize = 90;
 const COUNT_LIMIT: u16 = 1000;
 const BATCH_LIMIT: u16 = 2000;
@@ -61,6 +62,12 @@ labels!(Operation {
     WorkspaceWrite => "workspace_write", Shares => "shares", ShareCatalog => "share_catalog",
     SyncRead => "sync_read", SyncWrite => "sync_write", SyncUpload => "sync_upload",
 });
+labels!(Interaction {
+    Navigate => "navigate", Search => "search", Filter => "filter", Edit => "edit",
+    Reorder => "reorder", Completion => "completion", Transfer => "transfer", Undo => "undo",
+    RemoveList => "removeList", RemoveGroup => "removeGroup", Retry => "retry", Conflict => "conflict",
+    Queue => "queue", Network => "network", Confirmation => "confirmation", Render => "render",
+});
 labels!(Outcome {
     Started => "started", Ok => "ok", Redirect => "redirect", ClientError => "client_error",
     ServerError => "server_error", Network => "network", Timeout => "timeout", Aborted => "aborted", Other => "other",
@@ -79,11 +86,17 @@ struct Row {
 struct Batch {
     version: u8,
     rows: Vec<Row>,
+    #[serde(default)]
+    samples: Vec<(Interaction, u32)>,
 }
 
 impl Batch {
     fn valid(&self) -> bool {
-        if self.version != 1 || self.rows.is_empty() || self.rows.len() > ROW_LIMIT {
+        if self.version != 1
+            || (self.rows.is_empty() && self.samples.is_empty())
+            || self.rows.len() > ROW_LIMIT
+            || self.samples.len() > SAMPLE_LIMIT
+        {
             return false;
         }
 
@@ -160,6 +173,26 @@ async fn report(State(state): State<Browser>, req: Request) -> Response {
         }
         _ => return state.result("invalid", StatusCode::BAD_REQUEST),
     };
+    for (event, millis) in batch.samples {
+        let label = KeyValue::new("phase", event.label());
+        if matches!(
+            event,
+            Interaction::Queue
+                | Interaction::Network
+                | Interaction::Confirmation
+                | Interaction::Render
+        ) {
+            export
+                .metrics
+                .experience
+                .record(f64::from(millis) / 1000., &[label]);
+        } else {
+            export
+                .metrics
+                .interactions
+                .add(1, &[KeyValue::new("operation", event.label())]);
+        }
+    }
     for row in batch.rows {
         let operation = KeyValue::new("operation", row.operation.label());
         if matches!(row.outcome, Outcome::Started) {

@@ -148,6 +148,7 @@ pub(super) struct Effect {
     pub(super) response: Value,
     pub(super) tag: Option<String>,
     pub(super) status: StatusCode,
+    pub(super) changed: usize,
     pub(super) staging_upload: Option<Uuid>,
 }
 
@@ -182,6 +183,7 @@ impl WriteRequest<'_> {
         if let Some(existing) = telemetry::client("db.receipt_lookup", receipt(&mut tx, self.actor, mutation.id)).await? {
             let response = existing.respond(&mutation);
             telemetry::outcome(if response.is_ok() { "replayed" } else { "conflict" });
+            if response.is_ok() { telemetry::replay(); }
             return response;
         }
         let result = telemetry::internal("sync.apply", operation(&mut tx, &access, mutation.id)).await?;
@@ -191,6 +193,9 @@ impl WriteRequest<'_> {
             .bind(mutation.generation).bind(result.status.as_u16() as i16).bind(&result.response)
             .bind(&result.tag).bind(result.staging_upload).execute(&mut *tx)).await?;
         telemetry::client("db.commit", tx.commit()).await?;
+        if result.staging_upload.is_none() {
+            telemetry::committed(result.changed);
+        }
         Ok(protocol::json_response(
             result.status,
             result.response,
@@ -203,7 +208,7 @@ impl WriteRequest<'_> {
         let command: super::commands::Command = telemetry::local("sync.validate", || {
             serde_json::from_value(protocol::parse(self.body)?).map_err(|_| ApiError::invalid())
         })?;
-        telemetry::refine_command(command.operation());
+        command.observe();
         self.run(pool, "commands", move |db, access, mutation| {
             Box::pin(telemetry::internal(
                 "sync.command",
@@ -240,6 +245,8 @@ impl WriteRequest<'_> {
                 let Value::Object(fields) = protocol::parse(self.body)? else {
                     return Err(ApiError::invalid());
                 };
+                // Stale versions and receipt replays return before loading the original item.
+                telemetry::action(super::activity::edit(kind, &fields, &Value::Null));
                 ItemAction::Patch(fields, expected)
             }
             Method::DELETE if kind == Kind::Task && self.body.is_empty() => {
@@ -667,6 +674,7 @@ pub(super) fn acknowledgment(
         response["moreAffected"] = json!(true);
     }
     Effect {
+        changed: count,
         response,
         tag: tag.map(protocol::etag),
         status,
@@ -695,23 +703,34 @@ async fn apply_item(
                     "invalid_recurrence",
                 ));
             }
-            validate(db, access, kind, id, &input.value).await?;
+            telemetry::internal(
+                "sync.validate",
+                validate(db, access, kind, id, &input.value),
+            )
+            .await?;
             available(db, access, kind, id).await?;
             let position = insertion(db, access, kind, &input.after_id).await?;
             (None, Some((input.value, position)))
         }
         ItemAction::Patch(fields, expected) => {
             let before = checked_record(db, access, kind, id, expected).await?;
-            let value = patch(kind, &before.value, fields)?;
-            validate(db, access, kind, id, &value).await?;
+            telemetry::action(super::activity::edit(kind, &fields, &before.value));
+            let value = telemetry::internal("sync.validate", async {
+                let value = patch(kind, &before.value, fields)?;
+                validate(db, access, kind, id, &value).await?;
+                Ok::<_, ApiError>(value)
+            })
+            .await?;
             if value == before.value {
-                return Ok(acknowledgment(
+                let mut unchanged = acknowledgment(
                     mutation,
                     access.through,
                     vec![affected(kind, id, before.version, false)],
                     Some(before.version),
                     status,
-                ));
+                );
+                unchanged.changed = 0;
+                return Ok(unchanged);
             }
             let position = before.position;
             (Some(before), Some((value, position)))
@@ -722,14 +741,17 @@ async fn apply_item(
         ),
     };
     let version = repository::bump_head(db, access.owner).await?;
-    repository::persist(
-        db,
-        access.owner,
-        kind,
-        id,
-        version,
-        before.as_ref(),
-        after.as_ref().map(|(value, position)| (value, *position)),
+    telemetry::internal(
+        "sync.persist",
+        repository::persist(
+            db,
+            access.owner,
+            kind,
+            id,
+            version,
+            before.as_ref(),
+            after.as_ref().map(|(value, position)| (value, *position)),
+        ),
     )
     .await?;
     Ok(acknowledgment(

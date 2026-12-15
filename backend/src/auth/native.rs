@@ -109,6 +109,7 @@ pub(super) async fn exchange(
     telemetry::client("db.commit", tx.commit())
         .await
         .map_err(unavailable)?;
+    telemetry::action("sign_in");
     Ok(Json(Credential { token, account }))
 }
 

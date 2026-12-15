@@ -131,7 +131,7 @@ test('admin dashboard through the release proxy and real data sources', async ({
   expect(definition.status).toBe(200);
   const { dashboard: saved } = await definition.json();
   expect(saved.panels.map(panel => panel.id)).toEqual(fixture.panels.map(panel => panel.id));
-  expect(saved.panels[20].datasource.uid).toBe('youdo-tempo');
+  expect(saved.panels.find(panel => panel.id === 21).datasource.uid).toBe('youdo-tempo');
 
   await context.addCookies([{ name: '__Host-youdo-session', value: admin, url: origin, secure: true, httpOnly: true }]);
   const denied = new Set();
@@ -162,7 +162,7 @@ test('admin dashboard through the release proxy and real data sources', async ({
       page.goto(dashboard),
     ]);
     expect(annotationRead.status()).toBe(constants.HTTP_STATUS_OK);
-    await expect(page.getByRole('heading', { name: 'Backend RPS', exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('heading', { name: 'Task activity', exact: true })).toBeVisible({ timeout: 30_000 });
     const field = page.getByRole('textbox', { name: 'Request ID' });
     await field.fill(id);
     await field.press('Enter');
@@ -234,6 +234,8 @@ test('admin dashboard through the release proxy and real data sources', async ({
   const attempt = foreground.waitForEvent('requestfailed', request => request.url().endsWith('/api/workspace'));
   await foreground.goto(origin);
   await attempt;
+  await foreground.getByRole('button', { name: 'Inbox', exact: true }).click();
+  await expect(foreground.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
   const batch = foreground.waitForResponse(response => response.url().endsWith('/api/telemetry/browser'));
   await foreground.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
   expect((await batch).status()).toBe(204);
@@ -241,6 +243,8 @@ test('admin dashboard through the release proxy and real data sources', async ({
   await expect.poll(() => sample(metrics(), 'youdo_browser_results_total', { operation: 'workspace_read', outcome: 'network' })
     - sample(browserBaseline, 'youdo_browser_results_total', { operation: 'workspace_read', outcome: 'network' }), { timeout: 15_000 }).toBe(1);
   expect(sample(metrics(), workspaceMetric, work)).toBe(sample(browserBaseline, workspaceMetric, work));
+  const filters = text => sample(text, 'youdo_browser_interactions_total', { operation: 'filter' });
+  expect(filters(metrics()) - filters(browserBaseline)).toBe(1);
 
   // Discover the real containers through Grafana's provisioned Prometheus source.
   const resourceNames = ['cpu_seconds_total', 'memory_bytes', 'memory_limit_bytes',
@@ -264,7 +268,7 @@ test('admin dashboard through the release proxy and real data sources', async ({
     const queries = (panel.targets ?? []).filter(target => target.expr).map(target => ({
       ...target,
       expr: target.expr.replaceAll('$__rate_interval','1m').replaceAll('$__range','5m')
-        .replaceAll('$protocol','.*').replaceAll('$operation','.*').replaceAll('$result','success'),
+        .replaceAll('$action','.*').replaceAll('$protocol','.*').replaceAll('$operation','.*').replaceAll('$result','success'),
       instant: true, range: false,
     }));
     if (!queries.length) { continue; }
@@ -294,6 +298,80 @@ test('admin dashboard through the release proxy and real data sources', async ({
     "UPDATE accounts SET admin=false WHERE subject='telemetry-admin'");
   expect((await request(dashboardApi, { headers: cookie(admin) })).status).toBe(403);
   expect((await request(tracePath, { headers: cookie(admin) })).status).toBe(403);
+});
+
+test('committed activity counts unique writes and times each action', async ({ page, context }, testInfo) => {
+  test.setTimeout(60_000);
+  const sql = statement => compose('exec', '-T', 'db', 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
+    '-U', 'youdo', '-d', 'youdo', '-c', statement).trim();
+  const [account, generation] = sql(`UPDATE account_workspaces SET storage_version=2
+    WHERE account_id=(SELECT id FROM accounts WHERE subject='telemetry-member')
+    RETURNING account_id,generation`).split('|');
+  const send = async (method, path, value, status, headers = {}, key = crypto.randomUUID()) => {
+    const response = await request('/api/v2/' + path, {
+      method, body: JSON.stringify(value), headers: {
+        ...cookie(member), ...queryHeaders, 'X-YouDo-Account': account, 'X-YouDo-Generation': generation,
+        'Idempotency-Key': key, ...headers,
+      },
+    });
+    const result = await response.json();
+    expect(response.status, JSON.stringify(result)).toBe(status);
+    return result;
+  };
+  const create = (path, value, key) => send('PUT', path, { value }, constants.HTTP_STATUS_CREATED, { 'If-None-Match': '*' }, key);
+  sql("UPDATE sync_deployment SET mode='rows'");
+  try {
+    await create('lists/work', { id: 'work', name: 'Work', groupId: '', sort: 'manual' });
+    const task = id => ({ id, title: 'synthetic-private-value', listId: 'work', priority: false,
+      due: '', repeat: '', selectedDate: '', reminder: null, reminderDelivered: false, completedAt: null,
+      steps: [], notes: '', anchorDay: null, successorId: null });
+    const key = crypto.randomUUID();
+    const first = await create('tasks/first', task('first'), key);
+    await create('tasks/first', task('first'), key);
+    const last = await create('tasks/last', task('last'));
+    const patch = (version, status) => send('PATCH', 'tasks/first', { title: 'Edited' }, status, { 'If-Match': '"' + version + '"' });
+    const edited = await patch(first.committedThrough, constants.HTTP_STATUS_OK);
+    await patch(edited.committedThrough, constants.HTTP_STATUS_OK);
+    await patch(first.committedThrough, constants.HTTP_STATUS_PRECONDITION_FAILED);
+    const orderVersion = sql("SELECT version FROM order_scopes WHERE scope_id='work' AND section='open'");
+    await send('POST', 'commands', { type: 'moveBefore', kind: 'task', id: 'last', beforeId: 'first',
+      listId: 'work', section: 'open', expectedVersion: last.committedThrough, orderVersion }, constants.HTTP_STATUS_OK);
+    const committed = 'youdo_mutations_committed_total';
+    const duration = 'youdo_operation_duration_seconds_count';
+    const attempts = 'youdo_operations_total';
+    await expect.poll(() => {
+      const text = metrics();
+      const count = (name, operation, outcome) => sample(text, name,
+        { operation, scope: 'personal', protocol: 'v2', ...(outcome ? { outcome } : {}) });
+      return [
+        ...['task_create', 'task_rename', 'task_reorder'].flatMap(action =>
+          [count(committed, action), count(duration, action)]),
+        count(attempts, 'task_create', 'replayed'), count(attempts, 'task_rename', 'noop'),
+        count(attempts, 'task_rename', 'conflict'),
+        sample(text, 'youdo_operation_items_total', { operation: 'task_reorder' }),
+        sample(text, 'youdo_operation_phase_duration_seconds_count', { operation: 'task_reorder', phase: 'db.commit' }),
+      ];
+    }, { timeout: 20_000 }).toEqual([2, 2, 1, 1, 1, 1, 1, 1, 1, 2, 1]);
+    expect(metrics()).not.toContain('synthetic-private-value');
+    sql("UPDATE accounts SET admin=true WHERE subject='telemetry-admin'");
+    await context.addCookies([{ name: '__Host-youdo-session', value: admin, url: origin, secure: true, httpOnly: true }]);
+
+    // The first occurrence of a sparse action should have a latency estimate.
+    const latency = fixture.panels.find(panel => panel.title === 'Task processing time · p95');
+    const queries = latency.targets.map(target => ({
+      ...target, expr: target.expr.replaceAll('$__rate_interval', '5m'), instant: true, range: false,
+    }));
+    await expect.poll(async () => {
+      const { results } = await (await dsQuery(queries)).json();
+      return queries.every(({ refId }) => results?.[refId]?.frames?.[0]?.data?.values?.[1]?.[0] > 0);
+    }, { timeout: 20_000 }).toBe(true);
+    await page.goto(dashboard);
+    const performance = page.getByRole('region', { name: 'Operation performance' });
+    await expect(performance.getByText('task_reorder', { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+    await page.screenshot({ path: testInfo.outputPath('activity.png') });
+  } finally {
+    sql("UPDATE sync_deployment SET mode='documents'");
+  }
 });
 
 test('a telemetry outage leaves the app serving and fails dashboard authorization closed', async () => {

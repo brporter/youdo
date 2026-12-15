@@ -58,7 +58,7 @@ test('debug Vite path records an item and checks the local role live', async ({ 
       }
     });
     await other.goto(dashboard);
-    await expect(other.getByRole('heading', { name: 'Backend RPS', exact: true })).toBeVisible({
+    await expect(other.getByRole('heading', { name: 'Task activity', exact: true })).toBeVisible({
       timeout: 12_000,
     }).catch(error => { console.log('Local dashboard response failures', [...failures]); throw error; });
     const trace = other.getByRole('region', { name: 'Find a request' });
@@ -79,7 +79,7 @@ test('debug Vite path records an item and checks the local role live', async ({ 
     expect((await report).status()).toBe(204);
     await other.screenshot({ path: testInfo.outputPath('youdo-local.png') });
     await other.reload();
-    await expect(other.getByRole('heading', { name: 'Backend RPS', exact: true })).toBeVisible();
+    await expect(other.getByRole('heading', { name: 'Task activity', exact: true })).toBeVisible();
   } finally {
     role('revoke');
   }

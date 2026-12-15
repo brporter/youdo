@@ -15,6 +15,7 @@ use opentelemetry::{
 };
 use opentelemetry_sdk::trace::{IdGenerator, RandomIdGenerator};
 
+use super::activity::Activity;
 use super::{
     Export, Telemetry,
     body::{self, RequestSize, Size},
@@ -230,7 +231,8 @@ pub(crate) async fn measure(
         let slot = Slot(Arc::new(Mutex::new((op, "server"))));
         let parent = Context::new()
             .with_value(export.clone())
-            .with_value(slot.clone());
+            .with_value(slot.clone())
+            .with_value(Activity::start(op.label()));
         let mut builder = export
             .tracer
             .span_builder(format!("{method} {route}"))
@@ -277,6 +279,12 @@ pub(crate) async fn measure(
         ];
         export.metrics.requests.add(1, &request_labels);
         export.metrics.duration.record(ms, &labels);
+        context
+            .get::<Mutex<Activity>>()
+            .expect("activity")
+            .lock()
+            .expect("activity")
+            .record(&export.metrics, &context, route, protocol, status, ms);
         context.span().set_attribute(KeyValue::new(
             "http.response.status_code",
             i64::from(status.as_u16()),

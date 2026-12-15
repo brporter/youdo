@@ -87,11 +87,11 @@ pub(super) async fn resolve(
             .execute(&mut *db)
             .await?;
     }
-    let head = sqlx::query_as::<_, (Uuid, i64, i64)>(if writing {
+    let head = telemetry::client(if writing { "db.workspace.lock" } else { "db.workspace.read" }, sqlx::query_as::<_, (Uuid, i64, i64)>(if writing {
         "SELECT generation,revision,floor_revision FROM account_workspaces WHERE account_id=$1 AND storage_version=2 FOR UPDATE"
     } else {
         "SELECT generation,revision,floor_revision FROM account_workspaces WHERE account_id=$1 AND storage_version=2"
-    }).bind(owner).fetch_optional(&mut *db).await?.ok_or_else(ApiError::unavailable)?;
+    }).bind(owner).fetch_optional(&mut *db)).await?.ok_or_else(ApiError::unavailable)?;
     if let Some(share) = share {
         let sql = "SELECT l.id,l.incarnation,l.content_version,l.floor_revision FROM list_shares s \
             JOIN workspace_lists l ON (l.owner_id,l.id)=(s.owner_id,s.list_id) \

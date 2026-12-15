@@ -200,6 +200,25 @@ approver, operator, environment, time, account ID and action outside telemetry.
 
 ### Measurement and recovery
 
+**Task activity** estimates committed V2 changes over the selected period.
+A reorder counts once even when it moves many records. Imports, undo of a
+selection and automatic reminder delivery have separate actions. A recurring
+completion includes the generated successor. Mixed edits count once under
+`task_update`, with completion and list moves taking precedence.
+
+**Operation performance** groups attempts by server action. Replayed receipts,
+no-ops and failed writes are excluded from committed counts and latency.
+Percentiles cover request entry through response headers. Phase times can
+overlap and include database round trips. Use **Phase action** to focus on
+one action. Legacy whole-workspace writes have request-level timing only.
+Counts depend on successful scrapes and can be fractional or miss activity
+during restarts or telemetry outages.
+
+**Browser latency** measures time to the next animation frame after local
+acceptance, initial queue delay, successful send through receipt parsing,
+and time from enqueue to acknowledgment including retries. Browser reports
+are best effort and include local activity. They omit search terms and IDs.
+
 HTTP operations are completed application attempts, including failures,
 polls and replays. Browser attempts reach Prometheus in batches. Timing ends
 at Axum response headers. Correlation IDs are available only for responses

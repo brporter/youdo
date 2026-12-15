@@ -79,10 +79,655 @@
           "text": "All",
           "value": "$__all"
         }
+      },
+      {
+        "name": "action",
+        "label": "Phase action",
+        "type": "custom",
+        "includeAll": true,
+        "allValue": ".*",
+        "query": "task_create,task_reorder,task_rename,task_update,task_complete,task_reopen,task_delete,task_move_list,task_due,task_prioritize,task_notes,task_complete_recurring,list_create,list_reorder,group_reorder,workspace_import,task_restore,task_reopen_recurring,task_recurrence,task_unprioritize,today_add,today_remove,reminder_set,reminder_dismiss,reminder_delivered,step_add,step_remove,step_edit,step_complete,step_reopen,step_reorder,list_sort,list_move_group,list_rename,list_remove_move,list_remove_delete,group_create,group_rename,group_remove,selection_restore,guest_merge,list_share,share_accept,share_revoke,sign_in,workspace_write,shared_list_write",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
       }
     ]
   },
   "panels": [
+    {
+      "id": 35,
+      "title": "Task activity",
+      "description": "Estimated committed actions over the selected interval, including shared lists. Edits include moves between lists, steps, scheduling and priority. Recurring completions count once. Imports, replays, no-ops and automatic reminders are excluded.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "h": 4,
+        "w": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(youdo_mutations_committed_total{job=\"youdo\",operation=~\"task_create\"}[$__range])) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Created"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(youdo_mutations_committed_total{job=\"youdo\",operation=~\"task_(update|rename|notes|due|recurrence|prioritize|unprioritize|move_list)|step_.*|today_.*|reminder_(set|dismiss)\"}[$__range])) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Edited"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(youdo_mutations_committed_total{job=\"youdo\",operation=~\"task_reorder\"}[$__range])) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Reordered"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(youdo_mutations_committed_total{job=\"youdo\",operation=~\"task_complete(_recurring)?\"}[$__range])) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Completed"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(youdo_mutations_committed_total{job=\"youdo\",operation=~\"task_reopen(_recurring)?\"}[$__range])) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Reopened"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(youdo_mutations_committed_total{job=\"youdo\",operation=~\"task_delete\"}[$__range])) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Deleted"
+        },
+        {
+          "refId": "G",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "sum(increase(youdo_mutations_committed_total{job=\"youdo\",operation=~\"task_restore\"}[$__range])) and on() ((time() - max(youdo_telemetry_heartbeat_seconds{job=\"youdo\"}) < 60) and on() (max(up{job=\"youdo\"}) == 1))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Restored"
+        }
+      ],
+      "options": {
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 36,
+      "title": "Operation performance",
+      "description": "Estimated totals over the selected interval. Server time runs from request entry to response headers for successful actions. Failed attempts include conflicts and rejected writes. A reorder can change many records. Generic task_update includes mixed edits and patches rejected before classification. Sign-ins count issued sessions. Legacy saves count as workspace or shared-list requests.",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "h": 11,
+        "w": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "—",
+          "custom": {
+            "width": 100
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Operation"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 185
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(Attempts|Committed|Failures|Conflicts|Replays|No change|Records changed)$/"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Records changed"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "round(sum by (operation) (increase(youdo_operations_total{job=\"youdo\"}[$__range]))) > 0",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Attempts"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "round(sum by (operation) (increase(youdo_mutations_committed_total{job=\"youdo\"}[$__range]))) > 0",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Committed"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "1000 * histogram_quantile(0.5, sum by (operation, le) (((youdo_operation_duration_seconds_bucket{job=\"youdo\"} unless youdo_operation_duration_seconds_bucket{job=\"youdo\"} offset $__range) or increase(youdo_operation_duration_seconds_bucket{job=\"youdo\"}[$__range]))))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Median (ms)"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "1000 * histogram_quantile(0.95, sum by (operation, le) (((youdo_operation_duration_seconds_bucket{job=\"youdo\"} unless youdo_operation_duration_seconds_bucket{job=\"youdo\"} offset $__range) or increase(youdo_operation_duration_seconds_bucket{job=\"youdo\"}[$__range]))))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "p95 (ms)"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "1000 * histogram_quantile(0.99, sum by (operation, le) (((youdo_operation_duration_seconds_bucket{job=\"youdo\"} unless youdo_operation_duration_seconds_bucket{job=\"youdo\"} offset $__range) or increase(youdo_operation_duration_seconds_bucket{job=\"youdo\"}[$__range]))))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "p99 (ms)"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "round(sum by (operation) (increase(youdo_operations_total{job=\"youdo\",outcome=~\"rejected|error|conflict\"}[$__range]))) > 0",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Failures"
+        },
+        {
+          "refId": "G",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "100 * sum by (operation) (increase(youdo_operations_total{job=\"youdo\",outcome=~\"rejected|error|conflict\"}[$__range])) / (sum by (operation) (increase(youdo_operations_total{job=\"youdo\"}[$__range])) > 0)",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Failure %"
+        },
+        {
+          "refId": "H",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "round(sum by (operation) (increase(youdo_operations_total{job=\"youdo\",outcome=\"conflict\"}[$__range]))) > 0",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Conflicts"
+        },
+        {
+          "refId": "I",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "round(sum by (operation) (increase(youdo_operations_total{job=\"youdo\",outcome=\"replayed\"}[$__range]))) > 0",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Replays"
+        },
+        {
+          "refId": "J",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "round(sum by (operation) (increase(youdo_operations_total{job=\"youdo\",outcome=\"noop\"}[$__range]))) > 0",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "No change"
+        },
+        {
+          "refId": "K",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "round(sum by (operation) (increase(youdo_operation_items_total{job=\"youdo\"}[$__range]))) > 0",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Records changed"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "operation",
+            "mode": "outerTabular"
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "operation",
+                "Value #A",
+                "Value #B",
+                "Value #C",
+                "Value #D",
+                "Value #E",
+                "Value #F",
+                "Value #G",
+                "Value #H",
+                "Value #I",
+                "Value #J",
+                "Value #K"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "operation": "Operation",
+              "Value #A": "Attempts",
+              "Value #B": "Committed",
+              "Value #C": "Median (ms)",
+              "Value #D": "p95 (ms)",
+              "Value #E": "p99 (ms)",
+              "Value #F": "Failures",
+              "Value #G": "Failure %",
+              "Value #H": "Conflicts",
+              "Value #I": "Replays",
+              "Value #J": "No change",
+              "Value #K": "Records changed"
+            }
+          }
+        }
+      ],
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "Attempts",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 37,
+      "title": "Committed actions per minute",
+      "description": "Each successful mutation counts once. Personal and shared activity are shown separately.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "60 * sum by (operation, scope) (rate(youdo_mutations_committed_total{job=\"youdo\",operation!=\"reminder_delivered\"}[$__rate_interval])) > 0",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{operation}} · {{scope}}"
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "title": "Task processing time · p95",
+      "description": "Server time to response headers for successful creations, edits and reorders. Edits use the same categories as Task activity. The table breaks edits down by action.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 15,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (((youdo_operation_duration_seconds_bucket{job=\"youdo\",operation=~\"task_create\"} unless youdo_operation_duration_seconds_bucket{job=\"youdo\",operation=~\"task_create\"} offset $__rate_interval) or increase(youdo_operation_duration_seconds_bucket{job=\"youdo\",operation=~\"task_create\"}[$__rate_interval]))))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Create"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (((youdo_operation_duration_seconds_bucket{job=\"youdo\",operation=~\"task_(update|rename|notes|due|recurrence|prioritize|unprioritize|move_list)|step_.*|today_.*|reminder_(set|dismiss)\"} unless youdo_operation_duration_seconds_bucket{job=\"youdo\",operation=~\"task_(update|rename|notes|due|recurrence|prioritize|unprioritize|move_list)|step_.*|today_.*|reminder_(set|dismiss)\"} offset $__rate_interval) or increase(youdo_operation_duration_seconds_bucket{job=\"youdo\",operation=~\"task_(update|rename|notes|due|recurrence|prioritize|unprioritize|move_list)|step_.*|today_.*|reminder_(set|dismiss)\"}[$__rate_interval]))))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Edit"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (((youdo_operation_duration_seconds_bucket{job=\"youdo\",operation=~\"task_reorder\"} unless youdo_operation_duration_seconds_bucket{job=\"youdo\",operation=~\"task_reorder\"} offset $__rate_interval) or increase(youdo_operation_duration_seconds_bucket{job=\"youdo\",operation=~\"task_reorder\"}[$__rate_interval]))))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Reorder"
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "title": "Processing phases · p95",
+      "description": "Phases may overlap. The workspace lock includes the database round trip. Apply includes persistence.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "histogram_quantile(0.95, sum by (operation, phase, le) (((youdo_operation_phase_duration_seconds_bucket{job=\"youdo\",operation=~\"$action\"} unless youdo_operation_phase_duration_seconds_bucket{job=\"youdo\",operation=~\"$action\"} offset $__rate_interval) or increase(youdo_operation_phase_duration_seconds_bucket{job=\"youdo\",operation=~\"$action\"}[$__rate_interval]))))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{operation}} · {{phase}}"
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "title": "Browser latency · p95",
+      "description": "Render measures time from save initiation to the next animation frame after local acceptance. Queue covers time before first send. Network covers a successful send through receipt parsing. Confirmation includes queue time and retries. Best-effort browser reports.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 23,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "histogram_quantile(0.95, sum by (phase, le) (((youdo_browser_duration_seconds_bucket{job=\"youdo\"} unless youdo_browser_duration_seconds_bucket{job=\"youdo\"} offset $__rate_interval) or increase(youdo_browser_duration_seconds_bucket{job=\"youdo\"}[$__rate_interval]))))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{phase}}"
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "title": "Browser interactions per minute",
+      "description": "Best-effort reports include local changes, navigation, search starts and sync retries. A local edit can be saved offline.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "60 * sum by (operation) (rate(youdo_browser_interactions_total{job=\"youdo\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{operation}}"
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "title": "Sign-ins and sharing per minute",
+      "description": "Successful session creation, invitations, acceptances and revocations.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "youdo-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 31,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "youdo-prom"
+          },
+          "expr": "60 * sum by (operation) (rate(youdo_operations_total{job=\"youdo\",operation=~\"sign_in|list_share|share_accept|share_revoke\",outcome=\"success\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{operation}}"
+        }
+      ]
+    },
+    {
+      "id": 43,
+      "title": "HTTP and service health",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 39,
+        "h": 1,
+        "w": 24
+      },
+      "panels": []
+    },
     {
       "id": 1,
       "title": "Backend RPS",
@@ -94,7 +739,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 0,
+        "y": 40,
         "w": 4,
         "h": 4
       },
@@ -146,7 +791,7 @@
       },
       "gridPos": {
         "x": 4,
-        "y": 0,
+        "y": 40,
         "w": 4,
         "h": 4
       },
@@ -198,7 +843,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 0,
+        "y": 40,
         "w": 4,
         "h": 4
       },
@@ -250,7 +895,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 0,
+        "y": 40,
         "w": 4,
         "h": 4
       },
@@ -302,7 +947,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 0,
+        "y": 40,
         "w": 4,
         "h": 4
       },
@@ -354,7 +999,7 @@
       },
       "gridPos": {
         "x": 20,
-        "y": 0,
+        "y": 40,
         "w": 4,
         "h": 4
       },
@@ -406,7 +1051,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 11,
+        "y": 51,
         "w": 12,
         "h": 8
       },
@@ -443,7 +1088,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 11,
+        "y": 51,
         "w": 12,
         "h": 8
       },
@@ -480,7 +1125,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 19,
+        "y": 59,
         "w": 12,
         "h": 8
       },
@@ -554,7 +1199,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 19,
+        "y": 59,
         "w": 12,
         "h": 8
       },
@@ -591,7 +1236,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 27,
+        "y": 67,
         "w": 12,
         "h": 8
       },
@@ -652,7 +1297,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 27,
+        "y": 67,
         "w": 12,
         "h": 8
       },
@@ -689,7 +1334,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 59,
+        "y": 99,
         "w": 24,
         "h": 9
       },
@@ -726,7 +1371,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 35,
+        "y": 75,
         "w": 12,
         "h": 8
       },
@@ -748,7 +1393,7 @@
           "format": "table",
           "instant": true,
           "range": false,
-          "legendFormat": "{{route}} \u00b7 {{status}}"
+          "legendFormat": "{{route}} · {{status}}"
         }
       ]
     },
@@ -763,7 +1408,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 35,
+        "y": 75,
         "w": 12,
         "h": 8
       },
@@ -800,7 +1445,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 43,
+        "y": 83,
         "w": 12,
         "h": 8
       },
@@ -837,7 +1482,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 4,
+        "y": 44,
         "w": 24,
         "h": 3
       },
@@ -929,7 +1574,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 43,
+        "y": 83,
         "w": 12,
         "h": 8
       },
@@ -966,7 +1611,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 51,
+        "y": 91,
         "w": 12,
         "h": 8
       },
@@ -1003,7 +1648,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 51,
+        "y": 91,
         "w": 12,
         "h": 8
       },
@@ -1113,7 +1758,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 68,
+        "y": 108,
         "w": 24,
         "h": 15
       },
@@ -1147,7 +1792,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 83,
+        "y": 123,
         "w": 24,
         "h": 8
       },
@@ -1201,7 +1846,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 91,
+        "y": 131,
         "w": 24,
         "h": 11
       },
@@ -1232,7 +1877,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" · \", \"protocol\", \"operation\")",
           "format": "table",
           "instant": true,
           "range": false,
@@ -1244,7 +1889,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) / (sum by (protocol,operation) (increase(youdo_http_request_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) > 0), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) / (sum by (protocol,operation) (increase(youdo_http_request_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) > 0), \"body_key\", \" · \", \"protocol\", \"operation\")",
           "format": "table",
           "instant": true,
           "range": false,
@@ -1256,7 +1901,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "label_join(histogram_quantile(0.95, sum by (le,protocol,operation) (increase(youdo_http_request_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range]))), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "expr": "label_join(histogram_quantile(0.95, sum by (le,protocol,operation) (increase(youdo_http_request_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range]))), \"body_key\", \" · \", \"protocol\", \"operation\")",
           "format": "table",
           "instant": true,
           "range": false,
@@ -1268,7 +1913,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" · \", \"protocol\", \"operation\")",
           "format": "table",
           "instant": true,
           "range": false,
@@ -1280,7 +1925,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" · \", \"protocol\", \"operation\")",
           "format": "table",
           "instant": true,
           "range": false,
@@ -1292,7 +1937,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) / (sum by (protocol,operation) (increase(youdo_http_response_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) > 0), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) / (sum by (protocol,operation) (increase(youdo_http_response_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) > 0), \"body_key\", \" · \", \"protocol\", \"operation\")",
           "format": "table",
           "instant": true,
           "range": false,
@@ -1304,7 +1949,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "label_join(histogram_quantile(0.95, sum by (le,protocol,operation) (increase(youdo_http_response_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range]))), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "expr": "label_join(histogram_quantile(0.95, sum by (le,protocol,operation) (increase(youdo_http_response_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range]))), \"body_key\", \" · \", \"protocol\", \"operation\")",
           "format": "table",
           "instant": true,
           "range": false,
@@ -1316,7 +1961,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_sum{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])), \"body_key\", \" · \", \"protocol\", \"operation\")",
           "format": "table",
           "instant": true,
           "range": false,
@@ -1328,7 +1973,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) - sum by (protocol,operation) (increase(youdo_http_request_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\",le=~\"16777216|1[.]6777216e[+]07\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_request_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) - sum by (protocol,operation) (increase(youdo_http_request_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\",le=~\"16777216|1[.]6777216e[+]07\"}[$__range])), \"body_key\", \" · \", \"protocol\", \"operation\")",
           "format": "table",
           "instant": true,
           "range": false,
@@ -1340,7 +1985,7 @@
             "type": "prometheus",
             "uid": "youdo-prom"
           },
-          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) - sum by (protocol,operation) (increase(youdo_http_response_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\",le=~\"16777216|1[.]6777216e[+]07\"}[$__range])), \"body_key\", \" \u00b7 \", \"protocol\", \"operation\")",
+          "expr": "label_join(sum by (protocol,operation) (increase(youdo_http_response_body_bytes_count{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\"}[$__range])) - sum by (protocol,operation) (increase(youdo_http_response_body_bytes_bucket{job=\"youdo\",protocol=~\"$protocol\",result=~\"$result\",le=~\"16777216|1[.]6777216e[+]07\"}[$__range])), \"body_key\", \" · \", \"protocol\", \"operation\")",
           "format": "table",
           "instant": true,
           "range": false,
@@ -1379,7 +2024,7 @@
           "id": "organize",
           "options": {
             "renameByName": {
-              "body_key": "Protocol \u00b7 Operation",
+              "body_key": "Protocol · Operation",
               "Value #A": "Request measured",
               "Value #B": "Request mean bytes",
               "Value #C": "Request p95 bytes",
@@ -1414,7 +2059,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 102,
+        "y": 142,
         "w": 12,
         "h": 8
       },
@@ -1436,7 +2081,7 @@
           "format": "time_series",
           "instant": false,
           "range": true,
-          "legendFormat": "{{protocol}} \u00b7 {{operation}}"
+          "legendFormat": "{{protocol}} · {{operation}}"
         }
       ]
     },
@@ -1451,7 +2096,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 102,
+        "y": 142,
         "w": 12,
         "h": 8
       },
@@ -1473,7 +2118,7 @@
           "format": "time_series",
           "instant": false,
           "range": true,
-          "legendFormat": "{{protocol}} \u00b7 {{operation}}"
+          "legendFormat": "{{protocol}} · {{operation}}"
         }
       ]
     },
@@ -1488,7 +2133,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 110,
+        "y": 150,
         "w": 24,
         "h": 8
       },
@@ -1510,7 +2155,7 @@
           "format": "table",
           "instant": true,
           "range": false,
-          "legendFormat": "{{direction}} \u00b7 {{reason}}"
+          "legendFormat": "{{direction}} · {{reason}}"
         }
       ]
     },
@@ -1525,7 +2170,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 7,
+        "y": 47,
         "w": 24,
         "h": 4
       },
@@ -1605,7 +2250,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 118,
+        "y": 158,
         "w": 24,
         "h": 1
       },
@@ -1622,7 +2267,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 119,
+        "y": 159,
         "w": 12,
         "h": 8
       },
@@ -1659,7 +2304,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 119,
+        "y": 159,
         "w": 12,
         "h": 8
       },
@@ -1708,7 +2353,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 127,
+        "y": 167,
         "w": 12,
         "h": 8
       },
@@ -1757,7 +2402,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 127,
+        "y": 167,
         "w": 12,
         "h": 8
       },
@@ -1806,7 +2451,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 135,
+        "y": 175,
         "w": 12,
         "h": 8
       },
@@ -1843,7 +2488,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 135,
+        "y": 175,
         "w": 12,
         "h": 8
       },

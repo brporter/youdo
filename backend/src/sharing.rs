@@ -143,6 +143,7 @@ async fn invite(
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
+    telemetry::committed(1);
     Ok(StatusCode::CREATED)
     }).await
 }
@@ -177,6 +178,7 @@ async fn accept(
     let id: i64 = sqlx::query_scalar("UPDATE list_shares SET recipient_id=$1,token_hash=NULL WHERE token_hash=$2 AND recipient_id IS NULL AND expires_at>now() AND owner_id<>$1 RETURNING id")
         .bind(account.id).bind(hash.as_slice()).fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or(StatusCode::NOT_FOUND)?;
     telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
+    telemetry::committed(1);
     Ok(Json(json!({"id":id.to_string()})))
     }).await
 }
@@ -206,6 +208,7 @@ async fn revoke(
         telemetry::client("db.commit", tx.commit())
             .await
             .map_err(unavailable)?;
+        telemetry::committed(1);
         Ok(StatusCode::NO_CONTENT)
     })
     .await

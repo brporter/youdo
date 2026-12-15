@@ -1,3 +1,4 @@
+import { interaction } from '../telemetry.js';
 import { emptyWorkspace } from '../tasks.js';
 import { validateWorkspace } from '../validation.js';
 import { mergeGuestWorkspace, sameValue } from '../sync.js';
@@ -206,6 +207,7 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
         return;
       }
       if (frozen.problem) {
+        interaction('conflict');
         await store.update({ ...action, ...frozen }, fence);
         await changed();
         return;
@@ -214,6 +216,9 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
       await store.update(action, fence);
     }
     const { frozen } = action;
+    if (action.attempts || action.rebases) { interaction('retry'); }
+    else { interaction('queue', Date.now() - action.createdAt); }
+    const started = performance.now();
     try {
       let value;
       if (frozen.upload) {
@@ -229,6 +234,8 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
         value = response.value;
       }
       const receipt = readReceipt(value, action.id);
+      interaction('network', performance.now() - started);
+      interaction('confirmation', Date.now() - action.createdAt);
       signal.throwIfAborted();
       if (blocked) return;
       await store.update({ ...action, receipt }, fence);
@@ -236,6 +243,7 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
     } catch (error) {
       signal.throwIfAborted();
       if (blocked) return;
+      if ([409, 412].includes(error.status)) { interaction('conflict'); }
       if (error.status === 412 && ['patch', 'completeRecurring', 'reopenRecurring'].includes(action.operation.type) && (action.rebases ?? 0) < 2) {
         await pull(fence);
         const latest = view.actions.find(item => item.sequence === action.sequence);

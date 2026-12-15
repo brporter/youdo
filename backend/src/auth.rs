@@ -195,6 +195,7 @@ impl Auth {
             .bind(digest(&token).as_slice()).bind(id)
             .execute(&mut *transaction).await.map_err(unavailable)?;
         telemetry::client("db.commit", transaction.commit()).await.map_err(unavailable)?;
+        telemetry::action("sign_in");
         Ok(token)
     }).await
     }

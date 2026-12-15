@@ -65,6 +65,26 @@ pub(super) enum Command {
 }
 
 impl Command {
+    pub(super) fn observe(&self) {
+        crate::telemetry::refine_command(self.operation());
+        crate::telemetry::action(match self {
+            Self::CompleteRecurring { .. } => "task_complete_recurring",
+            Self::ReopenRecurring { .. } => "task_reopen_recurring",
+            Self::RestoreTask { .. } => "task_restore",
+            Self::RemoveList {
+                disposition: Disposition::Move,
+                ..
+            } => "list_remove_move",
+            Self::RemoveList { .. } => "list_remove_delete",
+            Self::RemoveGroup { .. } => "group_remove",
+            Self::MoveBefore { kind, .. } => match kind {
+                Kind::Task => "task_reorder",
+                Kind::List => "list_reorder",
+                Kind::Group => "group_reorder",
+            },
+        });
+    }
+
     pub(super) fn operation(&self) -> crate::telemetry::Operation {
         use crate::telemetry::Operation::*;
         match self {

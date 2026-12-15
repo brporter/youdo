@@ -13,10 +13,10 @@ processors:
     error_mode: propagate
     trace_statements:
       - keep_keys(resource.attributes, ["service.name", "service.version", "deployment.environment.name"])
-      - keep_keys(span.attributes, ["http.request.method", "http.route", "http.response.status_code", "error.type", "youdo.outcome", "youdo.operation", "youdo.protocol", "youdo.operation_source", "http.request.body.size", "http.response.body.size", "youdo.request_size_source", "youdo.response_size_source"])
+      - keep_keys(span.attributes, ["http.request.method", "http.route", "http.response.status_code", "error.type", "youdo.action", "youdo.outcome", "youdo.operation", "youdo.protocol", "youdo.operation_source", "http.request.body.size", "http.response.body.size", "youdo.request_size_source", "youdo.response_size_source"])
     metric_statements:
       - keep_keys(resource.attributes, ["service.name", "service.version", "deployment.environment.name"])
-      - keep_keys(datapoint.attributes, ["traffic", "route", "method", "status", "phase", "operation", "outcome", "protocol", "result", "direction", "reason", "provider", "kind"])
+      - keep_keys(datapoint.attributes, ["scope", "traffic", "route", "method", "status", "phase", "operation", "outcome", "protocol", "result", "direction", "reason", "provider", "kind"])
   batch:
     timeout: 1s
     send_batch_size: 256

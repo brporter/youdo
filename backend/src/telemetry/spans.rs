@@ -32,7 +32,9 @@ pub(crate) fn local<T>(name: &'static str, work: impl FnOnce() -> T) -> T {
             .start_with_context(&export.tracer, &parent),
     );
     let _guard = context.clone().attach();
+    let started = Instant::now();
     let result = work();
+    super::activity::phase(name, started.elapsed().as_secs_f64());
     context.span().end();
     result
 }
@@ -92,6 +94,7 @@ impl Phase {
     }
 
     fn finish(self, result: PhaseResult) {
+        super::activity::phase(self.name, self.started.elapsed().as_secs_f64());
         if matches!(
             self.name,
             "db.begin"

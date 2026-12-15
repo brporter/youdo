@@ -1,3 +1,5 @@
+mod activity;
+pub(crate) use activity::{action, committed, replay};
 mod body;
 pub(crate) mod browser;
 mod http;
