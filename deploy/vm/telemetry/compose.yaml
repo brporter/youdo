@@ -12,7 +12,7 @@ services:
   collector:
     <<: *observability
     image: otel/opentelemetry-collector-contrib:0.162.0@sha256:39923a8e431bd1f57be82411999d389fcfe40857492e4365456d97a4c1f74be6
-    mem_limit: 160m
+    mem_limit: 384m
     cpus: 0.20
     environment:
       INGEST_IP: ${YOUDO_TELEMETRY_NET:-172.31.240}.2
@@ -78,7 +78,7 @@ services:
   grafana:
     <<: *observability
     image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
-    mem_limit: 256m
+    mem_limit: 1g
     cpus: 0.30
     environment:
       GF_SERVER_HTTP_ADDR: ${YOUDO_TELEMETRY_NET:-172.31.240}.51

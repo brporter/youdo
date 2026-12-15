@@ -59,6 +59,22 @@ if [[ "$YOUDO_SMOKE_IMAGE" == "$project:local" ]]; then
 fi
 
 compose config --quiet
+check_memory_limits() {
+  local collector_bytes="$1" grafana_bytes="$2"
+  shift 2
+  "$@" config --format json collector grafana | node -e '
+    const assert = require("node:assert/strict");
+    const { services } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    assert.equal(Number(services.collector.mem_limit), Number(process.argv[1]));
+    assert.equal(Number(services.grafana.mem_limit), Number(process.argv[2]));
+  ' "$collector_bytes" "$grafana_bytes"
+}
+production_compose() {
+  docker compose --env-file "$YOUDO_SMOKE_ENV_FILE" -f deploy/vm/docker-compose.yml --profile telemetry "$@"
+}
+production_compose config --quiet
+check_memory_limits 402653184 1073741824 production_compose
+check_memory_limits 402653184 1073741824 compose
 compose run --no-deps --rm dashboard-gate caddy adapt --config /etc/caddy/Caddyfile --validate > "$fixture/gate.json"
 compose run --no-deps --rm collector validate --config=/etc/otelcol-contrib/config.yaml
 compose run --no-deps --rm tempo -config.file=/etc/tempo.yaml -config.expand-env=true -reporting.enabled=false -config.verify=true
@@ -71,6 +87,8 @@ for service in app db dashboard-gate grafana collector prometheus tempo containe
     exit 1
   }
 done
+[[ $(docker inspect --format '{{.HostConfig.Memory}}' "$(compose ps -q collector)") == 402653184 ]]
+[[ $(docker inspect --format '{{.HostConfig.Memory}}' "$(compose ps -q grafana)") == 1073741824 ]]
 
 probe() {
   compose exec -T dashboard-gate wget -qO- "$1"

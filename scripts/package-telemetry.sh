@@ -8,7 +8,9 @@ staged=$(mktemp -d)
 trap 'rm -rf "$staged"' EXIT
 git archive "$revision:deploy/vm" docker-compose.yml telemetry .env.example Caddyfile README.md |
   tar -xf - -C "$staged"
-printf 'revision=%s\nimage=ghcr.io/brporter/youdo:%s\n' "$revision" "$revision" > "$staged/release.txt"
+telemetry_compose_checksum=$(shasum -a 256 "$staged/telemetry/compose.yaml" | awk '{print $1}')
+printf 'revision=%s\nimage=ghcr.io/brporter/youdo:%s\ntelemetry_compose_sha256=%s\n' \
+  "$revision" "$revision" "$telemetry_compose_checksum" > "$staged/release.txt"
 (
   cd "$staged"
   find . -type f ! -name SHA256SUMS -exec shasum -a 256 {} + | LC_ALL=C sort > SHA256SUMS

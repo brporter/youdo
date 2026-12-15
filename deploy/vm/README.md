@@ -115,7 +115,11 @@ and first administrator with the operator.
 1. Stage the CI bundle from the verified SHA in a private directory.
    Run `shasum -a 256 -c youdo-telemetry-<SHA>.tgz.sha256`, extract, then run
    `shasum -a 256 -c SHA256SUMS` there. Compare `release.txt` against the
-   intended image and review changes against `/opt/youdo`.
+   intended image and check `telemetry_compose_sha256` against the staged
+   `telemetry/compose.yaml`. Compare the full telemetry directory against the
+   live deployment. Exclude generated metrics, keys, and persistent data from
+   the comparison. The installed systemd timer and service are under
+   `/etc/systemd/system`.
 2. Install the Compose file and `telemetry/` in `/opt/youdo`. Preserve the
    project and database volume. Keep the prior files for rollback. Merge the
    new settings into the protected environment. Create a random Grafana key
@@ -128,7 +132,10 @@ and first administrator with the operator.
    `sudo docker compose --profile telemetry up -d --wait`. Check Grafana
    privately from the gate, and check Tempo, Prometheus and Collector from the
    Prometheus container. Confirm the gate denies access while the private
-   authorization listener is off.
+   authorization listener is off. The production Collector and Grafana limits
+   are 384 MiB and 1 GiB. After a targeted rollout, inspect only
+   `HostConfig.Memory` for their current Compose container IDs. Expect
+   `402653184` and `1073741824` bytes, respectively.
 4. Set `YOUDO_IMAGE` to the verified SHA and `YOUDO_OTEL_ENABLED=1`.
    Pull and recreate only `app` via `sudo docker compose up -d --no-deps --wait app`.
    Compare the running container's `org.opencontainers.image.revision`
