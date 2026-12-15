@@ -77,6 +77,9 @@ jobs:
         run: |
           docker tag youdo:release "$IMAGE:$GITHUB_SHA"
           docker push "$IMAGE:$GITHUB_SHA"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
           if [ "$PUBLISH_LATEST" = true ]; then
             docker tag youdo:release "$IMAGE:latest"
             docker push "$IMAGE:latest"
