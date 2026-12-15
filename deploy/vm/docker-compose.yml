@@ -1,6 +1,13 @@
 name: youdo
+x-log: &bounded
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "2"
+
 services:
   app:
+    logging: *bounded
     image: ${YOUDO_IMAGE:-ghcr.io/brporter/youdo:latest}
     restart: unless-stopped
     stop_grace_period: 25s
@@ -44,6 +51,7 @@ services:
         aliases: [youdo-auth]
         ipv4_address: ${YOUDO_TELEMETRY_NET:-172.31.240}.66
   db:
+    logging: *bounded
     image: postgres:17
     restart: unless-stopped
     environment:
