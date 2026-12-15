@@ -77,6 +77,7 @@ check_memory_limits 402653184 1073741824 production_compose
 check_memory_limits 402653184 1073741824 compose
 YOUDO_PROMETHEUS_CONFIG="$PWD/deploy/vm/telemetry/prometheus.yaml" \
   compose run --no-deps --rm --entrypoint promtool prometheus check config /etc/prometheus/prometheus.yml
+compose run --no-deps --rm --entrypoint promtool prometheus check rules /etc/prometheus/rules.yaml
 compose run --no-deps --rm dashboard-gate caddy adapt --config /etc/caddy/Caddyfile --validate > "$fixture/gate.json"
 compose run --no-deps --rm collector validate --config=/etc/otelcol-contrib/config.yaml
 compose run --no-deps --rm tempo -config.file=/etc/tempo.yaml -config.expand-env=true -reporting.enabled=false -config.verify=true

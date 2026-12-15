@@ -161,6 +161,10 @@ and first administrator with the operator.
 Prometheus scrapes the app and container exporter every 15 seconds. It
 scrapes the Collector, Tempo, and Prometheus self-metrics every 60 seconds.
 Use at least four minutes for rates and increases from those three jobs.
+Prometheus evaluates private warnings for a sustained series count above
+6,000 and an unavailable scrape target. Operators can check `/api/v1/alerts`
+from the Prometheus container over loopback, independent of Grafana.
+The rules have no external notification receiver configured.
 
 For web sync v2, count the `syncVisible*` and `syncHidden*` browser duration
 series by event. Wake counts include ticks coalesced by the runner. Read

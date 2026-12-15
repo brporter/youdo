@@ -54,6 +54,7 @@ services:
       - --query.max-samples=2000000
     volumes:
       - ${YOUDO_PROMETHEUS_CONFIG:-${YOUDO_TELEMETRY_FILES:-.}/prometheus.yaml}:/etc/prometheus/prometheus.yml:ro
+      - ${YOUDO_TELEMETRY_FILES:-.}/prometheus-rules.yaml:/etc/prometheus/rules.yaml:ro
       - prometheus-data:/prometheus
     networks: [signals, queries]
   tempo:

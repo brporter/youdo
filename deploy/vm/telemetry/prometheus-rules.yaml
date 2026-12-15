@@ -1,0 +1,17 @@
+groups:
+  - name: youdo-telemetry
+    rules:
+      - alert: YouDoPrometheusSeriesBudget
+        expr: prometheus_tsdb_head_series{job="youdo-prometheus"} > 6000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: YouDo Prometheus has more than 6,000 active series
+      - alert: YouDoTelemetryScrapeUnavailable
+        expr: up{job=~"youdo(-collector|-tempo|-prometheus|-container-metrics)?"} == 0
+        for: 4m
+        labels:
+          severity: warning
+        annotations:
+          summary: A YouDo scrape target has been unavailable for four minutes
