@@ -7,6 +7,7 @@ import { ordered, project } from '../src/sync/project.js';
 import { createRunner } from '../src/sync/runner.js';
 import { metadataKey, openStore, storeFor, transact } from '../src/sync/store.js';
 import { createTask } from '../src/tasks.js';
+import * as telemetry from '../src/telemetry.js';
 
 const generation = '0619fc95-e7dc-4353-b69d-8ffdf2e1a77a';
 const readId = '675f88da-02c8-483e-a97a-678ddfc15425';
@@ -374,6 +375,21 @@ const editHint = { type:'edit', kind:'task', id:'t7' };
 const transferHint = { type:'transfer' };
 
 describe('durable item sync reactions', () => {
+  it('counts visible and hidden scheduled wakes, actual reads and empty changes', async () => {
+    const interaction = vi.spyOn(telemetry, 'interaction');
+    await withRunner({}, async ({ runner, state }) => {
+      await runner.wake('visible');
+      await runner.wake('hidden');
+      await runner.wake();
+      expect(state.requests.map(entry => entry.path)).toEqual([
+        '/snapshot', '/changes?cursor=cursor-42', '/changes?cursor=cursor-42',
+      ]);
+      expect(interaction.mock.calls.map(([name]) => name)).toEqual([
+        'syncVisibleWake', 'syncVisibleRead', 'syncHiddenWake', 'syncHiddenRead', 'syncHiddenEmpty',
+      ]);
+    });
+  });
+
   it('walks pages before sending edits and hydrates again after a stale cursor', async () => {
     let paged = false;
     let rotate = false;

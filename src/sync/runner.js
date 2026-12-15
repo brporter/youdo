@@ -11,6 +11,10 @@ const encoder = new TextEncoder();
 const partSize = 1048576;
 const emptyView = { entities: [], metadata: [], actions: [] };
 const temporary = error => !error.status || error.status === 429 || error.status >= 500;
+const scheduledWakeEvents = new Map([
+  ['visible', { wake: 'syncVisibleWake', read: 'syncVisibleRead', empty: 'syncVisibleEmpty' }],
+  ['hidden', { wake: 'syncHiddenWake', read: 'syncHiddenRead', empty: 'syncHiddenEmpty' }],
+]);
 
 async function hash(bytes) {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
@@ -122,28 +126,37 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
     timer = setTimeout(() => void wake(), delay);
   };
 
-  async function pull(fence, hydrate = false, incorporate = false) {
+  async function pull(fence, hydrate = false, incorporate = false, scheduled) {
     const previous = view.baseline?.cursor;
     const installed = [];
     const initialEntities = !previous && old ? [] : null;
     const initialMetadata = initialEntities ? [] : null;
     let page;
+    const read = scheduled ? async endpoint => {
+      const start = performance.now();
+      try {
+        return await request(endpoint);
+      } finally {
+        interaction(scheduled.read, performance.now() - start);
+      }
+    } : request;
     try {
       let endpoint = !hydrate && previous ? '/changes?cursor=' + encodeURIComponent(previous) : '/snapshot';
       let prior = null;
-      const initial = await request(endpoint);
+      const initial = await read(endpoint);
       page = readPage(initial.value, shareId);
       if (page.mode === 'changes' && page.generation !== view.baseline?.generation) {
         throw new SyncError(410, 'generation_changed');
       }
       if (!page.changes.length && !page.metadata.length && !page.nextPage && page.cursor === previous && page.mode === 'changes' && !incorporate && !view.actions.some(action => action.receipt)) {
+        if (scheduled) interaction(scheduled.empty);
         return;
       }
       await store.startTraversal(fence);
       do {
         if (prior) {
           endpoint = '/pages/' + encodeURIComponent(prior.nextPage);
-          page = readPage((await request(endpoint)).value, shareId, prior);
+          page = readPage((await read(endpoint)).value, shareId, prior);
         }
         signal.throwIfAborted();
         await store.stage(page, fence);
@@ -152,7 +165,7 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
         prior = page;
       } while (page.nextPage);
     } catch (error) {
-      if (!hydrate && ['cursor_expired', 'generation_changed'].includes(error.code)) return pull(fence, true);
+      if (!hydrate && ['cursor_expired', 'generation_changed'].includes(error.code)) return pull(fence, true, false, scheduled);
       throw error;
     }
 
@@ -270,9 +283,9 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
     await changed();
   }
 
-  async function cycle(fence) {
+  async function cycle(fence, scheduled) {
     await reload();
-    await pull(fence);
+    await pull(fence, false, false, scheduled);
     await queueGuestTransfer(fence);
     for (let count = 0; count < 16 && !signal.aborted; count++) {
       const action = nextAction();
@@ -284,27 +297,31 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
     publish();
   }
 
-  async function own() {
+  async function own(scheduled) {
     const token = mutationId();
     if (!await store.claimLease(token, Date.now())) return;
     const renewal = setInterval(() => { void store.renewLease(token, Date.now()).catch(() => {}); }, 15_000);
-    try { await cycle(token); }
+    try { await cycle(token, scheduled); }
     finally {
       clearInterval(renewal);
       await store.releaseLease(token).catch(() => {});
     }
   }
 
-  async function wake() {
+  async function wake(visibility) {
+    const scheduled = scheduledWakeEvents.get(visibility);
+    if (scheduled) interaction(scheduled.wake);
     if (blocked || signal.aborted) return;
     if (running) { rerun = true; return; }
     running = true;
     try {
+      let scheduledCycle = scheduled;
       do {
         rerun = false;
         if (navigator.locks) {
-          await navigator.locks.request(storeName + '/' + scope, { signal }, () => cycle(null));
-        } else await own();
+          await navigator.locks.request(storeName + '/' + scope, { signal }, () => cycle(null, scheduledCycle));
+        } else await own(scheduledCycle);
+        scheduledCycle = undefined;
       } while (rerun && !signal.aborted);
     } catch (error) {
       if (signal.aborted) return;

@@ -227,6 +227,7 @@ async fn browser_limits_apply_before_any_increment() {
     for (origin,content,body,extra,status) in [
         ("https://example.test","application/json",valid.to_owned(),None,204),
         ("https://example.test","application/json",r#"{"version":1,"rows":[],"samples":[["edit",0],["network",40]]}"#.into(),None,204),
+        ("https://example.test","application/json",r#"{"version":1,"rows":[],"samples":[["syncVisibleWake",0],["syncVisibleRead",40],["syncVisibleEmpty",0],["syncHiddenWake",0],["syncHiddenRead",30],["syncHiddenEmpty",0]]}"#.into(),None,204),
         ("https://example.test","application/json",r#"{"version":1,"rows":[],"samples":[["private",0]]}"#.into(),None,400),
         ("https://evil.test","application/json",valid.to_owned(),None,403),
         ("https://example.test","application/json",valid.to_owned(),Some(("sec-fetch-site","cross-site")),403),

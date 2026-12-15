@@ -22,7 +22,9 @@ export function useItemSync(account, shareId, legacy, onExpired, onRevoked) {
         status: { kind: 'error', message: 'Couldn’t open your saved workspace. Export a copy before clearing browser data.' },
       });
     });
-    const timer = setInterval(wake, 10_000);
+    const timer = setInterval(() => {
+      void ref.current?.wake(document.hidden ? 'hidden' : 'visible');
+    }, 10_000);
     window.addEventListener('online', wake);
     window.addEventListener('focus', wake);
     const olderTab = event => {

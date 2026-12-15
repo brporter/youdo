@@ -67,6 +67,8 @@ labels!(Interaction {
     Reorder => "reorder", Completion => "completion", Transfer => "transfer", Undo => "undo",
     RemoveList => "removeList", RemoveGroup => "removeGroup", Retry => "retry", Conflict => "conflict",
     Queue => "queue", Network => "network", Confirmation => "confirmation", Render => "render",
+    SyncVisibleWake => "syncVisibleWake", SyncVisibleRead => "syncVisibleRead", SyncVisibleEmpty => "syncVisibleEmpty",
+    SyncHiddenWake => "syncHiddenWake", SyncHiddenRead => "syncHiddenRead", SyncHiddenEmpty => "syncHiddenEmpty",
 });
 labels!(Outcome {
     Started => "started", Ok => "ok", Redirect => "redirect", ClientError => "client_error",

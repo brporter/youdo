@@ -162,6 +162,12 @@ Prometheus scrapes the app and container exporter every 15 seconds. It
 scrapes the Collector, Tempo, and Prometheus self-metrics every 60 seconds.
 Use at least four minutes for rates and increases from those three jobs.
 
+For web sync v2, count the `syncVisible*` and `syncHidden*` browser duration
+series by event. Wake counts include ticks coalesced by the runner. Read
+counts include the pages fetched by each scheduled cycle, and empty counts
+record successful unchanged reads. The regular sync request counts remain
+available. The browser records these events only with telemetry enabled.
+
 The **Container resources** row tracks CPU, charged memory and working set,
 network traffic, and block-device reads and writes by Compose service. It
 includes YouDo, PostgreSQL, Grafana, and the rest of the telemetry stack.

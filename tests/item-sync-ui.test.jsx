@@ -218,3 +218,23 @@ test('item sync wakes on browser events, reports older tab writes, and aborts on
   const failed=renderHook(()=>useItemSync(account.id,undefined,legacy));
   await waitFor(()=>expect(failed.result.current[0].status.message).toContain('Couldn’t open'));
 });
+
+test('scheduled item sync reports document visibility on each tick',async()=>{
+  const {runner}=harness();
+  const hide=vi.spyOn(document,'hidden','get').mockReturnValue(false);
+  const timer=vi.spyOn(globalThis,'setInterval');
+  const {result,unmount}=renderHook(()=>useItemSync(account.id,undefined,undefined));
+  try {
+    await waitFor(()=>expect(result.current[1].current).toBe(runner));
+    const [tick]=timer.mock.calls.find(([,delay])=>delay===10_000);
+    tick();
+    expect(runner.wake).toHaveBeenLastCalledWith('visible');
+    hide.mockReturnValue(true);
+    tick();
+    expect(runner.wake).toHaveBeenLastCalledWith('hidden');
+  } finally {
+    unmount();
+    timer.mockRestore();
+    hide.mockRestore();
+  }
+});
