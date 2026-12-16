@@ -30,28 +30,37 @@ pub(super) async fn mode(
     db: &mut PgConnection,
     locking: bool,
 ) -> std::result::Result<String, sqlx::Error> {
-    sqlx::query_scalar(if locking {
-        "SELECT mode FROM sync_deployment WHERE singleton FOR SHARE"
-    } else {
-        "SELECT mode FROM sync_deployment WHERE singleton"
-    })
-    .fetch_one(db)
+    telemetry::client(
+        "db.sync.mode",
+        sqlx::query_scalar(if locking {
+            "SELECT mode FROM sync_deployment WHERE singleton FOR SHARE"
+        } else {
+            "SELECT mode FROM sync_deployment WHERE singleton"
+        })
+        .fetch_one(db),
+    )
     .await
 }
 
 pub(super) async fn transaction(pool: &PgPool, writing: bool) -> Result<Transaction<'_, Postgres>> {
     let mut tx = telemetry::client("db.begin", pool.begin()).await?;
     if !writing {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            .execute(&mut *tx)
-            .await?;
+        telemetry::client(
+            "db.transaction.isolation",
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx),
+        )
+        .await?;
     }
-    sqlx::query("SET LOCAL statement_timeout='5s'")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SET LOCAL lock_timeout='3s'")
-        .execute(&mut *tx)
-        .await?;
+    telemetry::client(
+        "db.transaction.statement_timeout",
+        sqlx::query("SET LOCAL statement_timeout='5s'").execute(&mut *tx),
+    )
+    .await?;
+    telemetry::client(
+        "db.transaction.lock_timeout",
+        sqlx::query("SET LOCAL lock_timeout='3s'").execute(&mut *tx),
+    )
+    .await?;
     match mode(&mut tx, writing).await?.as_str() {
         "rows" => Ok(tx),
         "maintenance" => Err(ApiError::new(
@@ -68,12 +77,12 @@ pub(super) async fn resolve(
     share: Option<i64>,
     writing: bool,
 ) -> Result<Access> {
-    telemetry::client("sync.resolve", async {
+    telemetry::internal("sync.resolve", async {
     let owner = if let Some(share) = share {
-        sqlx::query_scalar("SELECT owner_id FROM list_shares WHERE id=$1 AND recipient_id=$2")
+        telemetry::client("db.share.owner", sqlx::query_scalar("SELECT owner_id FROM list_shares WHERE id=$1 AND recipient_id=$2")
             .bind(share)
             .bind(actor)
-            .fetch_optional(&mut *db)
+            .fetch_optional(&mut *db))
             .await?
             .ok_or_else(ApiError::unavailable)?
     } else {
@@ -81,10 +90,10 @@ pub(super) async fn resolve(
     };
 
     if writing {
-        sqlx::query("SELECT id FROM accounts WHERE id IN ($1,$2) ORDER BY id FOR KEY SHARE")
+        telemetry::client("db.account.lock", sqlx::query("SELECT id FROM accounts WHERE id IN ($1,$2) ORDER BY id FOR KEY SHARE")
             .bind(actor)
             .bind(owner)
-            .execute(&mut *db)
+            .execute(&mut *db))
             .await?;
     }
     let head = telemetry::client(if writing { "db.workspace.lock" } else { "db.workspace.read" }, sqlx::query_as::<_, (Uuid, i64, i64)>(if writing {
@@ -102,11 +111,11 @@ pub(super) async fn resolve(
             sql.to_owned()
         };
         let (list_id, incarnation, through, floor) =
-            sqlx::query_as::<_, (String, Uuid, i64, i64)>(sqlx::AssertSqlSafe(sql))
+            telemetry::client("db.share.access", sqlx::query_as::<_, (String, Uuid, i64, i64)>(sqlx::AssertSqlSafe(sql))
                 .bind(share)
                 .bind(owner)
                 .bind(actor)
-                .fetch_optional(db)
+                .fetch_optional(db))
                 .await?
                 .ok_or_else(ApiError::unavailable)?;
         Ok(Access {

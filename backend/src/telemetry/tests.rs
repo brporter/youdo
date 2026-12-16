@@ -507,3 +507,79 @@ fn deployment_names_are_bounded() {
     assert_eq!(environment(Some("test")), "test");
     assert_eq!(environment(Some("production")), "production");
 }
+
+#[sqlx::test]
+#[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
+async fn catalog_spans(pool: sqlx::PgPool) {
+    const TOKEN: &str = "UVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVE";
+    let actor: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts(provider,issuer,subject) VALUES('google','test','canary') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO native_sessions VALUES($1,$2,now()+interval '1 hour')")
+        .bind(crate::auth::digest(TOKEN).as_slice())
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sync_deployment SET mode='rows'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (telemetry, _provider, exporter, _meters, _) = signals();
+    let routes = crate::sync::routes(crate::auth::Auth {
+        pool,
+        origin: "https://youdo.example".into(),
+        base_path: String::new(),
+        development_login: false,
+        legacy_key: None,
+        providers: Arc::default(),
+    });
+    let app = crate::wrap(routes, telemetry);
+    let mut tag = None;
+    for status in [StatusCode::OK, StatusCode::NOT_MODIFIED] {
+        let mut req = Request::get("/api/v2/shares")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("x-youdo-account", actor);
+        if let Some(previous) = tag {
+            req = req.header("if-none-match", previous);
+        }
+        let response = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        tag = Some(response.headers()["etag"].clone());
+
+        let spans = exporter.get_finished_spans().unwrap();
+        let catalog = spans
+            .iter()
+            .find(|span| span.name == "share.catalog")
+            .unwrap();
+        let children: Vec<_> = spans
+            .iter()
+            .filter(|span| span.parent_span_id == catalog.span_context.span_id())
+            .map(|span| span.name.as_ref())
+            .collect();
+        let mut expected = vec![
+            "db.begin",
+            "db.transaction.isolation",
+            "db.transaction.statement_timeout",
+            "db.transaction.lock_timeout",
+            "db.sync.mode",
+            "db.share.catalog",
+            "db.commit",
+            "share.etag",
+        ];
+        if status == StatusCode::OK {
+            expected.push("share.serialize");
+        }
+        assert_eq!(children, expected);
+        assert!(!format!("{spans:?}").contains(TOKEN));
+        exporter.reset();
+    }
+}

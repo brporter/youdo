@@ -58,7 +58,7 @@ pub(super) async fn replace(
     desired: &Value,
     collaborator: bool,
 ) -> Result<i64> {
-    validate(desired)?;
+    crate::telemetry::local("workspace.validate", || validate(desired))?;
     let revision = repository::bump_head(db, owner).await?;
     let mut removals = Vec::new();
     for kind in Kind::ALL {
@@ -66,10 +66,13 @@ pub(super) async fn replace(
             "SELECT id,version,position,value FROM {} WHERE owner_id=$1 ORDER BY position",
             kind.table()
         );
-        let old: Vec<Record> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(owner)
-            .fetch_all(&mut *db)
-            .await?;
+        let old: Vec<Record> = crate::telemetry::client(
+            "db.workspace.existing",
+            sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(owner)
+                .fetch_all(&mut *db),
+        )
+        .await?;
         let new = collection(desired, kind);
         let keep: HashSet<_> = new.iter().map(id).collect();
         let old_positions: HashMap<_, _> = old

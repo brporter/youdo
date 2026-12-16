@@ -62,20 +62,23 @@ pub(super) async fn assemble(db: &mut PgConnection, owner: i64) -> Result<Value>
             "SELECT COALESCE(jsonb_agg(value ORDER BY position,id),'[]'::jsonb) FROM {} WHERE owner_id=$1",
             kind.table()
         );
-        document[kind.collection()] = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(owner)
-            .fetch_one(&mut *db)
-            .await?;
+        document[kind.collection()] = crate::telemetry::client(
+            "db.workspace.collection",
+            sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(owner)
+                .fetch_one(&mut *db),
+        )
+        .await?;
     }
     Ok(document)
 }
 
 pub(super) async fn bump_head(db: &mut PgConnection, owner: i64) -> Result<i64> {
-    Ok(sqlx::query_scalar(
+    Ok(crate::telemetry::client("db.workspace.bump_revision", sqlx::query_scalar(
         "UPDATE account_workspaces SET revision=revision+1 WHERE account_id=$1 RETURNING revision",
     )
     .bind(owner)
-    .fetch_one(db)
+    .fetch_one(db))
     .await?)
 }
 

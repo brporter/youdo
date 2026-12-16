@@ -141,8 +141,8 @@ async fn order_version(
     scope_id: &str,
     expected: &str,
 ) -> Result<()> {
-    let current: Option<i64> = sqlx::query_scalar("SELECT version FROM order_scopes WHERE owner_id=$1 AND kind=$2 AND scope_id=$3 AND section=$4")
-        .bind(access.owner).bind(kind.name()).bind(scope_id).bind(section).fetch_optional(db).await?;
+    let current: Option<i64> = crate::telemetry::client("db.order.version", sqlx::query_scalar("SELECT version FROM order_scopes WHERE owner_id=$1 AND kind=$2 AND scope_id=$3 AND section=$4")
+        .bind(access.owner).bind(kind.name()).bind(scope_id).bind(section).fetch_optional(db)).await?;
     if current.unwrap_or(0) != version(expected)? {
         return Err(ApiError::structural());
     }
@@ -308,12 +308,15 @@ pub(super) async fn apply(
         } => {
             owner_only(access)?;
             let list = checked(db, access, Kind::List, &list_id, &expected_version).await?;
-            let content: i64 = sqlx::query_scalar(
-                "SELECT content_version FROM workspace_lists WHERE owner_id=$1 AND id=$2",
+            let content: i64 = crate::telemetry::client(
+                "db.list.version",
+                sqlx::query_scalar(
+                    "SELECT content_version FROM workspace_lists WHERE owner_id=$1 AND id=$2",
+                )
+                .bind(access.owner)
+                .bind(&list_id)
+                .fetch_one(&mut *db),
             )
-            .bind(access.owner)
-            .bind(&list_id)
-            .fetch_one(&mut *db)
             .await?;
             if content != version(&expected_content_version)? {
                 return Err(ApiError::structural());
@@ -332,8 +335,8 @@ pub(super) async fn apply(
                 }
                 _ => return Err(ApiError::invalid()),
             };
-            let tasks: Vec<Record> = sqlx::query_as("SELECT id,version,position,value FROM workspace_tasks WHERE owner_id=$1 AND list_id=$2 ORDER BY position")
-                .bind(access.owner).bind(&list_id).fetch_all(&mut *db).await?;
+            let tasks: Vec<Record> = crate::telemetry::client("db.list.tasks", sqlx::query_as("SELECT id,version,position,value FROM workspace_tasks WHERE owner_id=$1 AND list_id=$2 ORDER BY position")
+                .bind(access.owner).bind(&list_id).fetch_all(&mut *db)).await?;
             let mut changes = tasks
                 .into_iter()
                 .map(|task| {
@@ -364,8 +367,8 @@ pub(super) async fn apply(
                 &member_order_version,
             )
             .await?;
-            let lists: Vec<Record> = sqlx::query_as("SELECT id,version,position,value FROM workspace_lists WHERE owner_id=$1 AND group_id=$2 ORDER BY position")
-                .bind(access.owner).bind(&group_id).fetch_all(&mut *db).await?;
+            let lists: Vec<Record> = crate::telemetry::client("db.group.lists", sqlx::query_as("SELECT id,version,position,value FROM workspace_lists WHERE owner_id=$1 AND group_id=$2 ORDER BY position")
+                .bind(access.owner).bind(&group_id).fetch_all(&mut *db)).await?;
             let mut changes = lists
                 .into_iter()
                 .map(|list| {
@@ -430,7 +433,8 @@ pub(super) async fn apply(
             if kind == Kind::Task {
                 query = query.bind(section == "done");
             }
-            let mut records = query.fetch_all(&mut *db).await?;
+            let mut records =
+                crate::telemetry::client("db.order.records", query.fetch_all(&mut *db)).await?;
             let positions: Vec<i64> = records.iter().map(|record| record.position).collect();
             let from = records
                 .iter()

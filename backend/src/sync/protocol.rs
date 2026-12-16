@@ -156,7 +156,8 @@ pub(super) fn etag(version: i64) -> String {
 }
 
 pub(super) fn json_response(status: StatusCode, value: Value, tag: Option<&str>) -> Response {
-    let mut response = (status, Json(value)).into_response();
+    let mut response =
+        crate::telemetry::local("sync.serialize", || (status, Json(value)).into_response());
     if let Some(tag) = tag {
         response.headers_mut().insert(
             header::ETAG,
@@ -226,7 +227,7 @@ impl<'de> Deserialize<'de> for Strict {
 }
 
 pub(super) fn parse(body: &[u8]) -> Result<Value> {
-    serde_json::from_slice::<Strict>(body)
+    crate::telemetry::local("sync.parse", || serde_json::from_slice::<Strict>(body))
         .map(|Strict(value)| value)
         .map_err(|_| ApiError::invalid())
 }

@@ -54,29 +54,33 @@ async fn read_workspace(
         let mut tx = telemetry::client("db.begin", pool.begin())
             .await
             .map_err(unavailable)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            .execute(&mut *tx)
-            .await
-            .map_err(unavailable)?;
+        telemetry::client(
+            "db.transaction.isolation",
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx),
+        )
+        .await
+        .map_err(unavailable)?;
         let rows = sync::legacy_mode(&mut tx, false).await?;
         let snapshot = if rows {
-            let revision =
+            let revision = telemetry::client(
+                "db.workspace.revision",
                 sqlx::query_scalar("SELECT revision FROM account_workspaces WHERE account_id=$1")
                     .bind(account.id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(unavailable)?
-                    .ok_or(StatusCode::NOT_FOUND)?;
+                    .fetch_optional(&mut *tx),
+            )
+            .await
+            .map_err(unavailable)?
+            .ok_or(StatusCode::NOT_FOUND)?;
             Snapshot {
                 revision,
                 workspace: sync::assemble(&mut tx, account.id).await?,
             }
         } else {
-            sqlx::query_as(
+            telemetry::client("db.workspace.document", sqlx::query_as(
                 "SELECT revision,document AS workspace FROM account_workspaces WHERE account_id=$1",
             )
             .bind(account.id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *tx))
             .await
             .map_err(unavailable)?
             .ok_or(StatusCode::NOT_FOUND)?
@@ -248,9 +252,12 @@ async fn response_headers(req: Request, next: Next) -> Response {
 }
 
 async fn ready(State(pool): State<PgPool>) -> StatusCode {
-    match sqlx::query_scalar::<_, i32>("SELECT 1 FROM sync_deployment WHERE singleton")
-        .fetch_one(&pool)
-        .await
+    match telemetry::client(
+        "db.ready",
+        sqlx::query_scalar::<_, i32>("SELECT 1 FROM sync_deployment WHERE singleton")
+            .fetch_one(&pool),
+    )
+    .await
     {
         Ok(1) => StatusCode::OK,
         _ => StatusCode::SERVICE_UNAVAILABLE,

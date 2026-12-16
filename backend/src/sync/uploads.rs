@@ -95,15 +95,18 @@ async fn manifest(
     actor: i64,
     id: Uuid,
 ) -> Result<Manifest> {
-    let data: Option<Json<Manifest>> = sqlx::query_scalar(
-        "SELECT manifest FROM sync_uploads WHERE id=$1 AND actor_id=$2
+    let data: Option<Json<Manifest>> = crate::telemetry::client(
+        "db.upload.manifest",
+        sqlx::query_scalar(
+            "SELECT manifest FROM sync_uploads WHERE id=$1 AND actor_id=$2
         AND owner_id=$3 AND generation=$4 AND expires_at>now()",
+        )
+        .bind(id)
+        .bind(actor)
+        .bind(access.owner)
+        .bind(access.generation)
+        .fetch_optional(db),
     )
-    .bind(id)
-    .bind(actor)
-    .bind(access.owner)
-    .bind(access.generation)
-    .fetch_optional(db)
     .await?;
     data.map(|Json(manifest)| manifest).ok_or_else(expired)
 }
@@ -120,25 +123,31 @@ pub(super) async fn start(
     if protocol::counter(&manifest.expected_head) != Some(access.through) {
         return Err(ApiError::structural());
     }
-    let capacity: (i64, i64) = sqlx::query_as(
-        "SELECT count(*),COALESCE(sum((manifest->>'bytes')::integer),0)
+    let capacity: (i64, i64) = crate::telemetry::client(
+        "db.upload.capacity",
+        sqlx::query_as(
+            "SELECT count(*),COALESCE(sum((manifest->>'bytes')::integer),0)
         FROM sync_uploads WHERE actor_id=$1 AND expires_at>now()",
+        )
+        .bind(actor)
+        .fetch_one(&mut *db),
     )
-    .bind(actor)
-    .fetch_one(&mut *db)
     .await?;
     if capacity.0 >= 4 || capacity.1 + manifest.bytes as i64 > 2 * UPLOAD_BYTES as i64 {
         return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "upload_limit"));
     }
-    let (id, expiry): (Uuid, i64) = sqlx::query_as(
-        "INSERT INTO sync_uploads(actor_id,owner_id,generation,manifest)
+    let (id, expiry): (Uuid, i64) = crate::telemetry::client(
+        "db.upload.create",
+        sqlx::query_as(
+            "INSERT INTO sync_uploads(actor_id,owner_id,generation,manifest)
         VALUES($1,$2,$3,$4) RETURNING id, (extract(epoch from expires_at)*1000)::bigint",
+        )
+        .bind(actor)
+        .bind(access.owner)
+        .bind(access.generation)
+        .bind(value)
+        .fetch_one(db),
     )
-    .bind(actor)
-    .bind(access.owner)
-    .bind(access.generation)
-    .bind(value)
-    .fetch_one(db)
     .await?;
     Ok(Effect {
         response: json!({"uploadId":id,"expiresAt":expiry}),
@@ -159,20 +168,23 @@ pub(super) async fn part(
 ) -> Result<Effect> {
     let manifest = manifest(db, access, actor, id).await?;
     let part = manifest.parts.get(index).ok_or_else(ApiError::invalid)?;
-    let hash = auth::digest(&data);
+    let hash = crate::telemetry::local("upload.digest", || auth::digest(&data));
     let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     if part.bytes != data.len() || part.sha256 != hex {
         return Err(ApiError::structural());
     }
-    sqlx::query(
-        "INSERT INTO sync_upload_parts(upload_id,part_index,digest,data) VALUES($1,$2,$3,$4)
+    crate::telemetry::client(
+        "db.upload.store_part",
+        sqlx::query(
+            "INSERT INTO sync_upload_parts(upload_id,part_index,digest,data) VALUES($1,$2,$3,$4)
         ON CONFLICT(upload_id,part_index) DO NOTHING",
+        )
+        .bind(id)
+        .bind(index as i32)
+        .bind(hash.as_slice())
+        .bind(data)
+        .execute(db),
     )
-    .bind(id)
-    .bind(index as i32)
-    .bind(hash.as_slice())
-    .bind(data)
-    .execute(db)
     .await?;
     Ok(Effect {
         changed: 0,
@@ -235,18 +247,23 @@ pub(super) async fn commit(
     }
     let mut data = Vec::with_capacity(manifest.bytes);
     for part in &manifest.parts {
-        let bytes: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT data FROM sync_upload_parts WHERE upload_id=$1 AND part_index=$2",
+        let bytes: Option<Vec<u8>> = crate::telemetry::client(
+            "db.upload.read_part",
+            sqlx::query_scalar(
+                "SELECT data FROM sync_upload_parts WHERE upload_id=$1 AND part_index=$2",
+            )
+            .bind(id)
+            .bind(part.index as i32)
+            .fetch_optional(&mut *db),
         )
-        .bind(id)
-        .bind(part.index as i32)
-        .fetch_optional(&mut *db)
         .await?;
         let bytes = bytes.ok_or_else(ApiError::structural)?;
-        let hex: String = auth::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hex: String = crate::telemetry::local("upload.digest", || {
+            auth::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        });
         if bytes.len() != part.bytes || hex != part.sha256 {
             return Err(ApiError::structural());
         }
@@ -263,14 +280,24 @@ pub(super) async fn commit(
                 return Err(ApiError::invalid());
             }
             let mut current = repository::assemble(db, access.owner).await?;
-            let inserted = merge(&mut current, payload)?;
-            for (kind, id) in &inserted {
-                write::available(db, access, *kind, id).await?;
-            }
+            let inserted =
+                crate::telemetry::local("upload.merge", || merge(&mut current, payload))?;
+            // Time bulk checks together to keep trace size independent of item count.
+            crate::telemetry::internal("upload.check_items", async {
+                for (kind, id) in &inserted {
+                    write::available(db, access, *kind, id).await?;
+                }
+                Ok::<_, ApiError>(())
+            })
+            .await?;
             let rev = if inserted.is_empty() {
                 access.through
             } else {
-                conversion::replace(db, access.owner, &current, false).await?
+                crate::telemetry::internal(
+                    "sync.replace",
+                    conversion::replace(db, access.owner, &current, false),
+                )
+                .await?
             };
             let changes = inserted
                 .iter()
@@ -298,10 +325,13 @@ pub(super) async fn commit(
             restore_selection(db, access, mutation, payload, &manifest).await?
         }
     };
-    sqlx::query("DELETE FROM sync_uploads WHERE id=$1")
-        .bind(id)
-        .execute(db)
-        .await?;
+    crate::telemetry::client(
+        "db.upload.delete",
+        sqlx::query("DELETE FROM sync_uploads WHERE id=$1")
+            .bind(id)
+            .execute(db),
+    )
+    .await?;
     Ok(result)
 }
 
@@ -404,7 +434,11 @@ async fn restore_selection(
     }) {
         return Err(ApiError::structural());
     }
-    let version = conversion::replace(db, access.owner, &document, false).await?;
+    let version = crate::telemetry::internal(
+        "sync.replace",
+        conversion::replace(db, access.owner, &document, false),
+    )
+    .await?;
     Ok(write::acknowledgment(
         mutation,
         version,

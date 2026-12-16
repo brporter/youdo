@@ -56,8 +56,8 @@ async fn catalog(
 ) -> Result<Json<Value>> {
     telemetry::internal("share.catalog", async {
     let mut tx = telemetry::client("db.begin", s.pool.begin()).await.map_err(unavailable)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
+    telemetry::client("db.transaction.isolation", sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx))
         .await
         .map_err(unavailable)?;
     if sync::legacy_mode(&mut tx, false).await? {
@@ -67,8 +67,8 @@ async fn catalog(
         telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
         return Ok(Json(json!(rows)));
     }
-    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id::text,'listId',s.list_id,'name',l->>'name','sort',l->>'sort','owned',s.owner_id=$1,'email',CASE WHEN s.owner_id=$1 THEN s.email END,'pending',s.recipient_id IS NULL) FROM list_shares s JOIN account_workspaces w ON w.account_id=s.owner_id CROSS JOIN LATERAL jsonb_array_elements(w.document->'lists') l WHERE l->>'id'=s.list_id AND (s.owner_id=$1 OR s.recipient_id=$1) AND (s.recipient_id IS NOT NULL OR s.expires_at>now()) ORDER BY s.id")
-        .bind(account.id).fetch_all(&mut *tx).await.map_err(unavailable)?;
+    let rows: Vec<Value> = telemetry::client("db.share.catalog", sqlx::query_scalar("SELECT jsonb_build_object('id',s.id::text,'listId',s.list_id,'name',l->>'name','sort',l->>'sort','owned',s.owner_id=$1,'email',CASE WHEN s.owner_id=$1 THEN s.email END,'pending',s.recipient_id IS NULL) FROM list_shares s JOIN account_workspaces w ON w.account_id=s.owner_id CROSS JOIN LATERAL jsonb_array_elements(w.document->'lists') l WHERE l->>'id'=s.list_id AND (s.owner_id=$1 OR s.recipient_id=$1) AND (s.recipient_id IS NOT NULL OR s.expires_at>now()) ORDER BY s.id")
+        .bind(account.id).fetch_all(&mut *tx)).await.map_err(unavailable)?;
     telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
     Ok(Json(json!(rows)))
     }).await
@@ -110,16 +110,16 @@ async fn invite(
         "SELECT l->>'name' FROM account_workspaces w, jsonb_array_elements(w.document->'lists') l
          WHERE account_id=$1 AND l->>'id'=$2 FOR UPDATE OF w"
     };
-    let name: String = sqlx::query_scalar(sql)
+    let name: String = telemetry::client("db.share.list_name", sqlx::query_scalar(sql)
         .bind(account.id)
         .bind(&input.list_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *tx))
         .await
         .map_err(unavailable)?
         .ok_or(StatusCode::NOT_FOUND)?;
 
     // The statement snapshot contains an existing invite only when this send renews it.
-    let renewed: bool = sqlx::query_scalar(
+    let renewed: bool = telemetry::client("db.share.invite", sqlx::query_scalar(
         "WITH issued AS (
             INSERT INTO list_shares(owner_id,list_id,email,token_hash,expires_at)
             VALUES($1,$2,$3,$4,now()+interval '7 days')
@@ -131,11 +131,11 @@ async fn invite(
         SELECT EXISTS (SELECT 1 FROM list_shares WHERE list_shares.id=issued.id) FROM issued",
     )
         .bind(account.id).bind(input.list_id).bind(&email).bind(auth::digest(&token).as_slice())
-        .fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or(StatusCode::CONFLICT)?;
-    sqlx::query("INSERT INTO invitation_limits(owner_id,hour,sent) VALUES ($1,date_trunc('hour',now()),1)
+        .fetch_optional(&mut *tx)).await.map_err(unavailable)?.ok_or(StatusCode::CONFLICT)?;
+    telemetry::client("db.share.rate_limit", sqlx::query("INSERT INTO invitation_limits(owner_id,hour,sent) VALUES ($1,date_trunc('hour',now()),1)
         ON CONFLICT(owner_id) DO UPDATE SET hour=excluded.hour,sent=CASE WHEN invitation_limits.hour=excluded.hour THEN invitation_limits.sent+1 ELSE 1 END
         WHERE invitation_limits.hour<>excluded.hour OR invitation_limits.sent<20 RETURNING sent")
-        .bind(account.id).fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or(StatusCode::TOO_MANY_REQUESTS)?;
+        .bind(account.id).fetch_optional(&mut *tx)).await.map_err(unavailable)?.ok_or(StatusCode::TOO_MANY_REQUESTS)?;
     let message = InvitationEmail::new(&name, &format!("{}/#invite={token}", s.public_base));
     let kind = if renewed { MailKind::Resend } else { MailKind::Initial };
     mailer
@@ -162,21 +162,21 @@ async fn accept(
     let mut tx = telemetry::client("db.begin", s.pool.begin()).await.map_err(unavailable)?;
     sync::legacy_mode(&mut tx, true).await?;
     let hash = auth::digest(input.token);
-    let owner: Option<i64> = sqlx::query_scalar(
+    let owner: Option<i64> = telemetry::client("db.share.invitation", sqlx::query_scalar(
         "SELECT owner_id FROM list_shares WHERE token_hash=$1 AND recipient_id IS NULL",
     )
     .bind(hash.as_slice())
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *tx))
     .await
     .map_err(unavailable)?;
     let owner = owner.ok_or(StatusCode::NOT_FOUND)?;
-    sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
+    telemetry::client("db.workspace.lock", sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
         .bind(owner)
-        .execute(&mut *tx)
+        .execute(&mut *tx))
         .await
         .map_err(unavailable)?;
-    let id: i64 = sqlx::query_scalar("UPDATE list_shares SET recipient_id=$1,token_hash=NULL WHERE token_hash=$2 AND recipient_id IS NULL AND expires_at>now() AND owner_id<>$1 RETURNING id")
-        .bind(account.id).bind(hash.as_slice()).fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or(StatusCode::NOT_FOUND)?;
+    let id: i64 = telemetry::client("db.share.accept", sqlx::query_scalar("UPDATE list_shares SET recipient_id=$1,token_hash=NULL WHERE token_hash=$2 AND recipient_id IS NULL AND expires_at>now() AND owner_id<>$1 RETURNING id")
+        .bind(account.id).bind(hash.as_slice()).fetch_optional(&mut *tx)).await.map_err(unavailable)?.ok_or(StatusCode::NOT_FOUND)?;
     telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
     telemetry::committed(1);
     Ok(Json(json!({"id":id.to_string()})))
@@ -193,18 +193,24 @@ async fn revoke(
             .await
             .map_err(unavailable)?;
         sync::legacy_mode(&mut tx, true).await?;
-        sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
-            .bind(account.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(unavailable)?;
-        sqlx::query("DELETE FROM list_shares WHERE id=$1 AND owner_id=$2 RETURNING id")
-            .bind(id)
-            .bind(account.id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(unavailable)?
-            .ok_or(StatusCode::NOT_FOUND)?;
+        telemetry::client(
+            "db.workspace.lock",
+            sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
+                .bind(account.id)
+                .execute(&mut *tx),
+        )
+        .await
+        .map_err(unavailable)?;
+        telemetry::client(
+            "db.share.revoke",
+            sqlx::query("DELETE FROM list_shares WHERE id=$1 AND owner_id=$2 RETURNING id")
+                .bind(id)
+                .bind(account.id)
+                .fetch_optional(&mut *tx),
+        )
+        .await
+        .map_err(unavailable)?
+        .ok_or(StatusCode::NOT_FOUND)?;
         telemetry::client("db.commit", tx.commit())
             .await
             .map_err(unavailable)?;
@@ -224,20 +230,22 @@ struct Shared {
 
 // Return only tasks in this list. References to a successor in another list stay private.
 fn projection(shared: &Shared) -> Vec<Value> {
-    let mut tasks: Vec<_> = shared.document["tasks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|t| t["listId"] == shared.list_id)
-        .cloned()
-        .collect();
-    let ids: std::collections::HashSet<_> = tasks.iter().map(|t| t["id"].clone()).collect();
-    for task in &mut tasks {
-        if !ids.contains(&task["successorId"]) {
-            task["successorId"] = Value::Null;
+    telemetry::local("share.project", || {
+        let mut tasks: Vec<_> = shared.document["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["listId"] == shared.list_id)
+            .cloned()
+            .collect();
+        let ids: std::collections::HashSet<_> = tasks.iter().map(|t| t["id"].clone()).collect();
+        for task in &mut tasks {
+            if !ids.contains(&task["successorId"]) {
+                task["successorId"] = Value::Null;
+            }
         }
-    }
-    tasks
+        tasks
+    })
 }
 
 macro_rules! select_shared { ($lock:literal) => { concat!("SELECT s.owner_id,s.list_id,w.revision,w.document FROM account_workspaces w JOIN list_shares s ON s.owner_id=w.account_id WHERE s.id=$1 AND s.recipient_id=$2", $lock) }; }
@@ -249,27 +257,27 @@ async fn read(
 ) -> Result<Json<Value>> {
     telemetry::internal("share.read", async {
     let mut tx = telemetry::client("db.begin", s.pool.begin()).await.map_err(unavailable)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
+    telemetry::client("db.transaction.isolation", sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx))
         .await
         .map_err(unavailable)?;
     if sync::legacy_mode(&mut tx, false).await? {
-        let (owner, list, revision): (i64, String, i64) = sqlx::query_as(
+        let (owner, list, revision): (i64, String, i64) = telemetry::client("db.share.list", sqlx::query_as(
             "SELECT s.owner_id,s.list_id,w.revision FROM list_shares s JOIN account_workspaces w ON w.account_id=s.owner_id
              WHERE s.id=$1 AND s.recipient_id=$2")
-            .bind(id).bind(account.id).fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or(StatusCode::NOT_FOUND)?;
-        let tasks: Vec<Value> = sqlx::query_scalar(
+            .bind(id).bind(account.id).fetch_optional(&mut *tx)).await.map_err(unavailable)?.ok_or(StatusCode::NOT_FOUND)?;
+        let tasks: Vec<Value> = telemetry::client("db.share.tasks", sqlx::query_scalar(
             "SELECT CASE WHEN successor.id IS NULL THEN jsonb_set(t.value,'{successorId}','null') ELSE t.value END
              FROM workspace_tasks t LEFT JOIN workspace_tasks successor ON (successor.owner_id,successor.list_id,successor.id)=(t.owner_id,t.list_id,t.successor_id)
              WHERE t.owner_id=$1 AND t.list_id=$2 ORDER BY t.position")
-            .bind(owner).bind(list).fetch_all(&mut *tx).await.map_err(unavailable)?;
+            .bind(owner).bind(list).fetch_all(&mut *tx)).await.map_err(unavailable)?;
         telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
         return Ok(Json(json!({"revision":revision,"tasks":tasks})));
     }
-    let shared = sqlx::query_as::<_, Shared>(select_shared!(""))
+    let shared = telemetry::client("db.share.document", sqlx::query_as::<_, Shared>(select_shared!(""))
         .bind(id)
         .bind(account.id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *tx))
         .await
         .map_err(unavailable)?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -297,25 +305,33 @@ async fn save(
             .await
             .map_err(unavailable)?;
         let rows = sync::legacy_mode(&mut tx, true).await?;
-        let owner: Option<i64> =
+        let owner: Option<i64> = telemetry::client(
+            "db.share.owner",
             sqlx::query_scalar("SELECT owner_id FROM list_shares WHERE id=$1 AND recipient_id=$2")
                 .bind(id)
                 .bind(account.id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(unavailable)?;
-        sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
-            .bind(owner.ok_or(StatusCode::NOT_FOUND)?)
-            .execute(&mut *tx)
-            .await
-            .map_err(unavailable)?;
-        let mut shared = sqlx::query_as::<_, Shared>(select_shared!(" FOR UPDATE OF w,s"))
-            .bind(id)
-            .bind(account.id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(unavailable)?
-            .ok_or(StatusCode::NOT_FOUND)?;
+                .fetch_optional(&mut *tx),
+        )
+        .await
+        .map_err(unavailable)?;
+        telemetry::client(
+            "db.workspace.lock",
+            sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
+                .bind(owner.ok_or(StatusCode::NOT_FOUND)?)
+                .execute(&mut *tx),
+        )
+        .await
+        .map_err(unavailable)?;
+        let mut shared = telemetry::client(
+            "db.share.lock",
+            sqlx::query_as::<_, Shared>(select_shared!(" FOR UPDATE OF w,s"))
+                .bind(id)
+                .bind(account.id)
+                .fetch_optional(&mut *tx),
+        )
+        .await
+        .map_err(unavailable)?
+        .ok_or(StatusCode::NOT_FOUND)?;
         if input.revision != shared.revision {
             return Err(StatusCode::CONFLICT);
         }
@@ -368,7 +384,9 @@ async fn save(
             }
         });
         original.extend(replacements);
-        if !workspace::validate(&shared.document) {
+        if !telemetry::local("workspace.validate", || {
+            workspace::validate(&shared.document)
+        }) {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
         if shared.document.to_string().len() + 64 > WORKSPACE_LIMIT {
@@ -377,12 +395,12 @@ async fn save(
         let revision = if rows {
             sync::replace(&mut tx, shared.owner_id, &shared.document, true).await?
         } else {
-            sqlx::query(
+            telemetry::client("db.share.save", sqlx::query(
                 "UPDATE account_workspaces SET document=$1,revision=revision+1 WHERE account_id=$2",
             )
             .bind(&shared.document)
             .bind(shared.owner_id)
-            .execute(&mut *tx)
+            .execute(&mut *tx))
             .await
             .map_err(unavailable)?;
             shared.revision + 1
