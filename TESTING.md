@@ -151,8 +151,8 @@ includes both the item sync unit tests and the existing workspace UI tests.
 
 ## OpenTelemetry
 
-The server integration tests cover OTLP export and failures. Run npm run
-coverage for browser telemetry. Shared owns dashboard tests and provisioning.
+The server integration tests cover OTLP export and failures. Run
+`npm run coverage` for browser telemetry.
 
 ## Pull request coverage
 

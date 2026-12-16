@@ -1,5 +1,8 @@
 # OpenTelemetry and the YouDo admin dashboard
 
+> Historical proposal. For the current application configuration, see
+> [telemetry](../docs/telemetry.md). The deployment instructions below are obsolete.
+
 ## 1. Deliverable and decisions
 
 This is an implementation plan. Work from the current checkout, starting with the behavior at commit `7b43cb9`. Ship one read-only Grafana dashboard at **https://getyoudo.com/admin/telemetry/**. Deploy the entire stack on **shell.betaporter.dev**. Use the existing site sign-in, database and TLS hostname. No additional provider registration, public port, DNS record or independent Grafana password is required.
