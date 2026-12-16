@@ -7,6 +7,7 @@ root = Path(__file__).resolve().parents[1] / "ios" / "YouDo"
 sources = {p.resolve() for p in root.rglob("*.swift")}
 app, = (t for t in json.load(sys.stdin)["targets"] if t["name"] == "YouDo.app")
 files = {Path(f["path"]).resolve(): f for f in app["files"]}
+archive = json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv) > 1 else {}
 missed = False
 for path in sorted(sources):
     if path not in files:
@@ -17,5 +18,9 @@ for path in sorted(sources):
     print(f"{path.name} {counts['coveredLines']}/{counts['executableLines']}")
     if counts["coveredLines"] != counts["executableLines"]:
         missed = True
+        lines = [row["line"] for row in archive.get(str(path), [])
+                 if row["isExecutable"] and row["executionCount"] == 0]
+        if lines:
+            print("Uncovered lines", path.name, *lines)
 if not sources or not app["executableLines"] or missed or app["coveredLines"] != app["executableLines"]:
     sys.exit("YouDo requires 100% executable line coverage")

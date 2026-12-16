@@ -10,4 +10,6 @@ results=$(mktemp -d)/YouDo.xcresult
 xcodebuild test -project ios/YouDo.xcodeproj -scheme YouDo \
   -destination "platform=iOS Simulator,id=$device" -only-testing:YouDoTests \
   -enableCodeCoverage YES -parallel-testing-enabled NO -resultBundlePath "$results"
-xcrun xccov view --report --json "$results" | python3 scripts/check-ios-coverage.py
+archive="$(dirname "$results")/lines.json"
+xcrun xccov view --archive --json "$results" > "$archive"
+xcrun xccov view --report --json "$results" | python3 scripts/check-ios-coverage.py "$archive"

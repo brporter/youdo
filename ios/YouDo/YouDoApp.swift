@@ -610,6 +610,94 @@ final class WorkspaceModel {
         return "guest"
     }
 
+    func createGroup(_ name: String) {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasText(value) else { return }
+        let group = ListGroup(name: value)
+        change(intent: .edit(.group, group.id)) { $0.groups.append(group) }
+    }
+
+    func createList(_ name: String) -> String? {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasText(value) else { return nil }
+        let list = TaskList(name: value)
+        return change(intent: .edit(.list, list.id), { $0.lists.append(list) }) ? list.id : nil
+    }
+
+    private func editList(_ id: String, update: (inout TaskList) -> Void) {
+        change(intent: .edit(.list, id)) { data in
+            guard let index = data.lists.firstIndex(where: { $0.id == id }) else { return }
+            update(&data.lists[index])
+        }
+    }
+
+    func renameList(_ id: String, to name: String) {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasText(value) else { return }
+        editList(id) { $0.name = value }
+    }
+
+    func sortList(_ id: String, by sort: ListSort) {
+        editList(id) { $0.sort = sort }
+    }
+
+    func group(_ list: String, in group: String) {
+        editList(list) { $0.groupId = group }
+    }
+
+    func ungroup(_ id: String) {
+        change(intent: .removeGroup(id)) { $0.ungroup(id) }
+    }
+
+    func moveList(_ list: TaskList, direction: Int) {
+        change(intent: .reorder(.list, list.id)) { $0.moveList(list, direction: direction) }
+    }
+
+    func removeList(_ id: String, moveTo target: String?) -> Bool {
+        change(intent: .removeList(id, target), undoable: true) { $0.removeList(id, moveTo: target) }
+    }
+
+    func addTask(_ title: String, to view: String, due: Date) -> Bool {
+        guard let task = workspace?.newTask(title, in: view, today: today, due: dates.day(due)) else {
+            return false
+        }
+        return change(intent: .edit(.task, task.id)) { $0.tasks.append(task) }
+    }
+
+    private func editTask(_ id: String, update: (inout TaskRecord) -> Void) {
+        change(intent: .edit(.task, id)) { data in
+            guard let index = data.tasks.firstIndex(where: { $0.id == id }) else { return }
+            update(&data.tasks[index])
+        }
+    }
+
+    func dismissReminder(_ id: String) {
+        editTask(id) {
+            $0.reminderDelivered = true
+            $0.reminderDismissed = true
+        }
+    }
+
+    func togglePriority(_ id: String) {
+        editTask(id) { $0.priority.toggle() }
+    }
+
+    func selectToday(_ id: String) {
+        editTask(id) { $0.selectedDate = today }
+    }
+
+    func complete(_ id: String) {
+        change(intent: .completion(id, dates.calendar.timeZone), undoable: true) {
+            $0.complete(id, now: now, dates: dates)
+        }
+    }
+
+    func reopen(_ id: String) {
+        change(intent: .completion(id, dates.calendar.timeZone), undoable: true) {
+            try $0.reopen(id)
+        }
+    }
+
     func refreshReminders(requestPermission: Bool = false) {
         refreshTask?.cancel()
         refreshTask = Task {
@@ -792,15 +880,10 @@ struct WorkspaceView: View {
             TextField("Name", text: $itemName)
             Button("Cancel", role: .cancel) {}
             Button("Create") {
-                let value = itemName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard hasText(value) else { return }
                 if newItem == "group" {
-                    let group = ListGroup(name: value)
-                    model.change(intent: .edit(.group, group.id)) { $0.groups.append(group) }
-                }
-                else {
-                    let list = TaskList(name: value)
-                    if model.change(intent: .edit(.list, list.id), { $0.lists.append(list) }) { selected = list.id }
+                    model.createGroup(itemName)
+                } else if let id = model.createList(itemName) {
+                    selected = id
                 }
             }.disabled(!hasText(itemName))
         }
@@ -810,11 +893,7 @@ struct WorkspaceView: View {
             TextField("List name", text: $renameName)
             Button("Cancel", role: .cancel) {}
             Button("Save name") {
-                let name = renameName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard hasText(name) else { return }
-                model.change(intent: .edit(.list, list.id)) { data in
-                    if let index = data.lists.firstIndex(where: { $0.id == list.id }) { data.lists[index].name = name }
-                }
+                model.renameList(list.id, to: renameName)
             }.disabled(!hasText(renameName))
         }
         .confirmationDialog("Delete list?", isPresented: Binding(
@@ -857,9 +936,7 @@ struct WorkspaceView: View {
                         }
                     }.contextMenu {
                         Button("Ungroup lists") {
-                            model.change(intent: .removeGroup(group.id)) { data in
-                                data.ungroup(group.id)
-                            }
+                            model.ungroup(group.id)
                         }
                     }
                 }
@@ -874,21 +951,15 @@ struct WorkspaceView: View {
 
     @ViewBuilder private func listActions(_ list: TaskList) -> some View {
         Button("Rename list") { renameName = list.name; listToRename = list }
-        Button("Move list up") { moveList(list, direction: -1) }
-        Button("Move list down") { moveList(list, direction: 1) }
+        Button("Move list up") { model.moveList(list, direction: -1) }
+        Button("Move list down") { model.moveList(list, direction: 1) }
         Button("Delete list", role: .destructive) { listToDelete = list }
     }
 
-    private func moveList(_ list: TaskList, direction: Int) {
-        model.change(intent: .reorder(.list, list.id)) { data in
-            data.moveList(list, direction: direction)
-        }
-    }
-
     private func removeList(_ list: TaskList, moveTo target: String?) {
-        if model.change(intent: .removeList(list.id, target), undoable: true, { data in
-            data.removeList(list.id, moveTo: target)
-        }), selected == list.id { selected = target ?? "inbox" }
+        if model.removeList(list.id, moveTo: target), selected == list.id {
+            selected = target ?? "inbox"
+        }
     }
 
     private func worklist(_ workspace: Workspace) -> some View {
@@ -936,11 +1007,7 @@ struct WorkspaceView: View {
                 Section("Reminders") {
                     ForEach(reminders) { task in
                         Button(task.title) { taskID = task.id }
-                        Button("Dismiss reminder") { model.change(intent: .edit(.task, task.id)) { data in
-                            guard let index = data.tasks.firstIndex(where: { $0.id == task.id }) else { return }
-                            data.tasks[index].reminderDelivered = true
-                            data.tasks[index].reminderDismissed = true
-                        } }
+                        Button("Dismiss reminder") { model.dismissReminder(task.id) }
                     }
                 }
             }
@@ -984,16 +1051,14 @@ struct WorkspaceView: View {
             if let list {
                 Menu("List options", systemImage: "ellipsis.circle") {
                     Picker("Sort tasks", selection: Binding(get: { list.sort }, set: { sort in
-                        model.change(intent: .edit(.list, list.id)) { data in
-                            if let index = data.lists.firstIndex(where: { $0.id == list.id }) { data.lists[index].sort = sort }
-                        }
+                        model.sortList(list.id, by: sort)
                     })) {
                         ForEach(ListSort.allCases) { Text($0.label).tag($0) }
                     }
                     Menu("Move to group") {
-                        Button("No group") { group(list.id, in: "") }
+                        Button("No group") { model.group(list.id, in: "") }
                         ForEach(workspace.groups) { group in
-                            Button(group.name) { self.group(list.id, in: group.id) }
+                            Button(group.name) { model.group(list.id, in: group.id) }
                         }
                     }
                 }
@@ -1018,11 +1083,7 @@ struct WorkspaceView: View {
                     if proposed.isEmpty { Text("No more suggestions.").foregroundStyle(.secondary) }
                     ForEach(proposed, id: \.0.id) { task, reason in
                         Button {
-                            model.change(intent: .edit(.task, task.id)) { data in
-                                if let index = data.tasks.firstIndex(where: { $0.id == task.id }) {
-                                    data.tasks[index].selectedDate = model.today
-                                }
-                            }
+                            model.selectToday(task.id)
                         } label: {
                             VStack(alignment: .leading) { Text(task.title); Text(reason).font(.caption) }
                         }
@@ -1035,15 +1096,9 @@ struct WorkspaceView: View {
         .confirmationDialog("Reopen repeating task?", isPresented: Binding(
             get: { reopening != nil }, set: { if !$0 { reopening = nil } }
         ), presenting: reopening) { task in
-            Button("Reopen task", role: .destructive) { model.change(intent: .completion(task.id, model.dates.calendar.timeZone), undoable: true) { try $0.reopen(task.id) } }
+            Button("Reopen task", role: .destructive) { model.reopen(task.id) }
         } message: { task in
             Text("Remove the next occurrence of \(task.title) and reopen this task?")
-        }
-    }
-
-    private func group(_ list: String, in group: String) {
-        model.change(intent: .edit(.list, list)) { workspace in
-            if let index = workspace.lists.firstIndex(where: { $0.id == list }) { workspace.lists[index].groupId = group }
         }
     }
 
@@ -1051,9 +1106,9 @@ struct WorkspaceView: View {
         HStack(spacing: 8) {
             Button {
                 if task.completedAt == nil {
-                    model.change(intent: .completion(task.id, model.dates.calendar.timeZone), undoable: true) { $0.complete(task.id, now: model.now, dates: model.dates) }
+                    model.complete(task.id)
                 } else if task.successorId != nil { reopening = task }
-                else { model.change(intent: .completion(task.id, model.dates.calendar.timeZone), undoable: true) { try $0.reopen(task.id) } }
+                else { model.reopen(task.id) }
             } label: {
                 Image(systemName: task.completedAt == nil ? "square" : "checkmark.square.fill")
                     .frame(minWidth: 44, minHeight: 44)
@@ -1069,9 +1124,7 @@ struct WorkspaceView: View {
                 }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
             Button {
-                model.change(intent: .edit(.task, task.id)) { workspace in
-                    if let index = workspace.tasks.firstIndex(where: { $0.id == task.id }) { workspace.tasks[index].priority.toggle() }
-                }
+                model.togglePriority(task.id)
             } label: {
                 Image(systemName: task.priority ? "flag.fill" : "flag").frame(minWidth: 44, minHeight: 44)
             }
@@ -1081,8 +1134,9 @@ struct WorkspaceView: View {
     }
 
     private func add(to view: String) {
-        guard let task = model.workspace?.newTask(title, in: view, today: model.today,
-                                                  due: model.dates.day(due)) else { return }
-        if model.change(intent: .edit(.task, task.id), { $0.tasks.append(task) }) { title = ""; captureFocused = true }
+        if model.addTask(title, to: view, due: due) {
+            title = ""
+            captureFocused = true
+        }
     }
 }
