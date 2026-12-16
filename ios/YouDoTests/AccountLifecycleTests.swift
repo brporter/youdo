@@ -1,0 +1,145 @@
+import Foundation
+import XCTest
+@testable import YouDo
+
+private final class AccountProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url, let client else { return }
+        let mode = url.pathComponents[1]
+        let response: (Int, String)
+        switch url.lastPathComponent {
+        case "native-session" where request.httpMethod == "DELETE":
+            response = (204, "")
+        case "native-session":
+            let id = mode == "invalid" ? "0" : "72"
+            response = (201, #"{"token":"fixture","account":{"id":"\#(id)","provider":"test"}}"#)
+        case "capabilities":
+            response = mode == "expired" ? (401, "") : (200, #"{"itemSync":false}"#)
+        case "workspace":
+            let snapshot = #"{"revision":1,"workspace":{"tasks":[],"groups":[],"lists":[]}}"#
+            response = (Int(mode.dropFirst()) ?? 200, snapshot)
+        case "account-deletions":
+            let id = Data(repeating: 1, count: 32).base64URL
+            response = (201, #"{"id":"\#(id)","claim":"\#(id)"}"#)
+        case Data(repeating: 1, count: 32).base64URL:
+            switch mode {
+            case "missing": response = (404, "")
+            case "pending": response = (200, #"{"completed":false}"#)
+            default: response = (200, #"{"completed":true,"appleRevoked":false}"#)
+            }
+        default: response = (404, "")
+        }
+        let http = HTTPURLResponse(url: url, statusCode: response.0, httpVersion: nil, headerFields: nil)!
+        client.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(self, didLoad: Data(response.1.utf8))
+        client.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor
+final class AccountLifecycleTests: XCTestCase {
+    private func fixture(_ mode: String, _ test: (WorkspaceModel, URL) async throws -> Void) async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AccountProtocol.self]
+        let session = URLSession(configuration: config)
+        let origin = try XCTUnwrap(URL(string: "https://\(UUID().uuidString).invalid/\(mode)"))
+        let defaults = UserDefaults.standard
+        let key = "YouDoAccountOrigin"
+        let previous = defaults.object(forKey: key)
+        defaults.set(origin.absoluteString, forKey: key)
+        defer {
+            defaults.set(previous, forKey: key)
+            session.invalidateAndCancel()
+            try? CredentialStore.clear(origin: origin)
+            try? KeychainEntry(service: "com.getyoudo.account-deletion", account: origin.absoluteString).clear()
+        }
+        let model = WorkspaceModel()
+        model.configureAccount { url in
+            AccountService(origin: url, session: session) { start, host, path in
+                XCTAssertEqual(host, origin.host())
+                let completion = try XCTUnwrap(URL(string: "https://\(host)\(path)"))
+                if path.contains("/delete/") {
+                    return mode == "refused" ? completion.appending(queryItems: [.init(name: "error", value: "auth_failed")]) : completion
+                }
+                let items = try XCTUnwrap(URLComponents(url: start, resolvingAgainstBaseURL: false)?.queryItems)
+                let state = try XCTUnwrap(items.first { $0.name == "state" }?.value)
+                XCTAssertFalse(state.isEmpty)
+                XCTAssertTrue(items.contains { $0.name == "challenge" })
+                let parameter = mode == "denied" ? "error" : "code"
+                return completion.appending(queryItems: [
+                    .init(name: "state", value: mode == "mismatch" ? "wrong" : state),
+                    .init(name: parameter, value: "fixture")
+                ])
+            }
+        }
+        await model.signIn("test")
+        let scope = model.reminderScope
+        defer { if scope != "guest" { try? GuestStore.deleteAccount(scope) } }
+        for _ in 0..<200 where model.loadingAccount {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(model.loadingAccount)
+        try await test(model, origin)
+    }
+
+    func testRejectInvalidCallbacks() async throws {
+        for mode in ["invalid", "denied", "mismatch"] {
+            try await fixture(mode) { model, origin in
+                XCTAssertFalse(model.signedIn)
+                XCTAssertNotNil(model.accountIssue)
+                XCTAssertNil(try CredentialStore.load(origin: origin))
+            }
+        }
+    }
+
+    func testSignInAndSignOut() async throws {
+        try await fixture("ok") { model, origin in
+            XCTAssertEqual(model.workspace, Workspace())
+            XCTAssertEqual(try CredentialStore.load(origin: origin)?.account.id, "72")
+            await model.signOut()
+            XCTAssertFalse(model.signedIn)
+            XCTAssertNil(try CredentialStore.load(origin: origin))
+        }
+    }
+
+    func testSessionErrors() async throws {
+        for (mode, message) in [("expired", "session ended"), ("e409", "workspace changed"),
+                                ("e413", "too large"), ("e500", "load your account")] {
+            try await fixture(mode) { model, _ in
+                XCTAssertTrue(model.accountIssue?.contains(message) == true)
+                XCTAssertEqual(model.signedIn, mode != "expired")
+            }
+        }
+    }
+
+    func testAccountDeletion() async throws {
+        for mode in ["ok", "pending", "missing", "refused"] {
+            try await fixture(mode) { model, origin in
+                await model.deleteAccount()
+                XCTAssertFalse(model.accountBusy)
+                switch mode {
+                case "pending":
+                    await model.checkDeletion(reauthenticate: true)
+                    XCTAssertTrue(model.hasDeletionRequest)
+                    XCTAssertTrue(model.deletionMessage?.contains("awaiting") == true)
+                case "missing":
+                    await model.checkDeletion()
+                    XCTAssertFalse(model.hasDeletionRequest)
+                    XCTAssertTrue(model.signedIn)
+                case "refused":
+                    XCTAssertTrue(model.deletionMessage?.contains("identity") == true)
+                    XCTAssertTrue(model.signedIn)
+                default:
+                    XCTAssertFalse(model.hasDeletionRequest)
+                    XCTAssertFalse(model.signedIn)
+                    XCTAssertNil(try CredentialStore.load(origin: origin))
+                    XCTAssertTrue(model.deletionMessage?.contains("Apple") == true)
+                }
+            }
+        }
+    }
+}

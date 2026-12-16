@@ -82,7 +82,7 @@ final class WorkspaceModel {
         return nil
     }
 
-    func configureAccount() {
+    func configureAccount(makeService: (URL) -> AccountService = { AccountService(origin: $0) }) {
         guard accountService == nil, testGuestAccount == nil,
               let configured = UserDefaults.standard.string(forKey: "YouDoAccountOrigin")
                 ?? Self.defaultAccountOrigin,
@@ -90,7 +90,7 @@ final class WorkspaceModel {
               origin.path.isEmpty || origin.path.range(of: #"\A/[a-z][a-z0-9-]{0,31}\z"#, options: .regularExpression) != nil,
               origin.user == nil, origin.password == nil, origin.query == nil, origin.fragment == nil
         else { return }
-        accountService = AccountService(origin: origin)
+        accountService = makeService(origin)
         do {
             credential = try CredentialStore.load(origin: origin)
             hasDeletionRequest = try deletionEntry?.read() != nil
@@ -328,7 +328,7 @@ final class WorkspaceModel {
         if let itemCoordinator { await syncItems(itemCoordinator); return }
         if !checkedItemSync, let store {
             struct Capabilities: Decodable { let itemSync: Bool }
-            let transport = SyncTransport(origin: accountService.origin, credential: credential)
+            let transport = accountService.transport(for: credential)
             do {
                 let data = try await transport.request(["capabilities"])
                 try Task.checkCancellation()
@@ -545,7 +545,7 @@ final class WorkspaceModel {
                 let itemStore = AccountSyncStore(backing: store)
                 if try itemStore.isEnabled(), itemCoordinator == nil {
                     checkedItemSync = true
-                    try openItemSync(itemStore, transport: SyncTransport(origin: accountService.origin, credential: credential))
+                    try openItemSync(itemStore, transport: accountService.transport(for: credential))
                 }
                 accountIssue = nil
                 scheduleSync()

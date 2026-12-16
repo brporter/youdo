@@ -29,7 +29,19 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
     let origin: URL
     private var authorization: ASWebAuthenticationSession?
 
-    init(origin: URL) { self.origin = origin }
+    typealias Browser = @MainActor (URL, String, String) async throws -> URL
+    private let browser: Browser?
+    private let injectedSession: URLSession?
+
+    init(origin: URL, session: URLSession? = nil, browser: Browser? = nil) {
+        self.origin = origin
+        self.injectedSession = session
+        self.browser = browser
+    }
+
+    func transport(for credential: NativeCredential) -> SyncTransport {
+        SyncTransport(origin: origin, credential: credential, injectedSession: injectedSession)
+    }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -64,6 +76,7 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
     }
 
     private func authenticateInBrowser(_ url: URL, host: String, path: String) async throws -> URL {
+        if let browser { return try await browser(url, host, path) }
         defer { authorization = nil }
         return try await withCheckedThrowingContinuation { (result: CheckedContinuation<URL, Error>) in
             let session = ASWebAuthenticationSession(url: url, callback: .https(host: host, path: path)) {
@@ -131,8 +144,8 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
 
     private func request(_ path: String, method: String = "GET", credential: NativeCredential? = nil,
                          body: Data? = nil, deletionClaim: String? = nil) async throws -> Data {
-        let session = SyncTransport.session()
-        defer { session.finishTasksAndInvalidate() }
+        let session = injectedSession ?? SyncTransport.session()
+        defer { if injectedSession == nil { session.finishTasksAndInvalidate() } }
         var request = URLRequest(url: origin.appending(path: path), timeoutInterval: 15)
         request.httpMethod = method
         request.httpBody = body
