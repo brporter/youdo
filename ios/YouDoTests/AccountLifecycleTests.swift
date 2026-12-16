@@ -18,7 +18,16 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
             let id = mode == "invalid" ? "0" : "72"
             response = (201, #"{"token":"fixture","account":{"id":"\#(id)","provider":"test"}}"#)
         case "capabilities":
-            response = mode == "expired" ? (401, "") : (200, #"{"itemSync":false}"#)
+            switch mode {
+            case "expired": response = (401, "")
+            case "legacy": response = (404, "")
+            case "offline": response = (503, "")
+            case "items", "locked", "broken": response = (200, #"{"itemSync":true}"#)
+            default: response = (200, #"{"itemSync":false}"#)
+            }
+        case "snapshot", "changes":
+            let page = #"{"mode":"\#(url.lastPathComponent)","scope":{"type":"personal"},"readId":"00000000-0000-0000-0000-000000000001","generation":"00000000-0000-0000-0000-000000000002","through":"1","cursor":"cursor","pageIndex":0,"nextPage":null,"changes":[],"metadata":[]}"#
+            response = (mode == "locked" ? 401 : mode == "broken" ? 503 : 200, page)
         case "workspace":
             let snapshot = #"{"revision":1,"workspace":{"tasks":[],"groups":[],"lists":[]}}"#
             response = (Int(mode.dropFirst()) ?? 200, snapshot)
@@ -108,10 +117,31 @@ final class AccountLifecycleTests: XCTestCase {
 
     func testSessionErrors() async throws {
         for (mode, message) in [("expired", "session ended"), ("e409", "workspace changed"),
+                                ("locked", "session ended"), ("e401", "session ended"),
+                                ("broken", "load your account"), ("offline", "check account sync"),
                                 ("e413", "too large"), ("e500", "load your account")] {
             try await fixture(mode) { model, _ in
                 XCTAssertTrue(model.accountIssue?.contains(message) == true)
-                XCTAssertEqual(model.signedIn, mode != "expired")
+                XCTAssertEqual(model.signedIn, !["expired", "locked", "e401"].contains(mode))
+            }
+        }
+    }
+
+    func testItemSyncAndLegacyFallback() async throws {
+        for mode in ["items", "legacy"] {
+            try await fixture(mode) { model, _ in
+                XCTAssertEqual(model.usesItemSync, mode == "items")
+                XCTAssertEqual(model.workspace, Workspace())
+                XCTAssertNil(model.accountIssue)
+                if model.usesItemSync {
+                    model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
+                    let task = TaskRecord(id: "draft", title: "Pending")
+                    XCTAssertTrue(model.change(intent: .edit(.task, task.id)) { $0.tasks.append(task) })
+                    XCTAssertTrue(model.hasPendingEdits)
+                    await model.signOut(discardPending: true)
+                    XCTAssertFalse(model.hasPendingEdits)
+                    XCTAssertFalse(model.signedIn)
+                }
             }
         }
     }
