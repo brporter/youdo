@@ -252,3 +252,16 @@ enum SyncActions {
         return try FrozenSyncRequest(method: "POST", segments: ["commands"], body: encoder.encode(fields))
     }
 }
+
+extension Workspace {
+    mutating func saveDraft(_ draft: TaskRecord, baseline: TaskRecord) throws {
+        guard let index = tasks.firstIndex(where: { $0.id == baseline.id }) else { throw WorkspaceError.changed }
+        var desired = draft
+        desired.title = desired.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if desired.reminder != baseline.reminder {
+            desired.reminderDelivered = false
+            desired.reminderDismissed = nil
+        }
+        tasks[index] = try SyncActions.mergeDraft(baseline, desired: desired, remote: tasks[index])
+    }
+}

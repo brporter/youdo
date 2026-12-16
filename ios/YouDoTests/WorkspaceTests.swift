@@ -179,3 +179,53 @@ final class TaskQueryTests: XCTestCase {
         XCTAssertEqual(result.compactMap(\.reminder), (3...62).map(Int64.init))
     }
 }
+
+final class WorkspaceEditTests: XCTestCase {
+    func testSiblingMovesAndRemoval() throws {
+        let first = TaskList(id: "a", name: "One", groupId: "g")
+        let second = TaskList(id: "b", name: "Two", groupId: "g")
+        let other = TaskList(id: "c", name: "Three")
+        var workspace = Workspace(tasks: [TaskRecord(title: "Keep"), TaskRecord(title: "Move", listId: first.id)],
+                                  lists: [first, other, second], groups: [ListGroup(id: "g", name: "Home")])
+        workspace.moveList(first, direction: -1)
+        XCTAssertEqual(workspace.lists, [first, other, second])
+        workspace.moveList(first, direction: 1)
+        XCTAssertEqual(workspace.lists, [second, other, first])
+        workspace.ungroup("g")
+        XCTAssertTrue(workspace.groups.isEmpty)
+        XCTAssertTrue(workspace.lists.allSatisfy { $0.groupId.isEmpty })
+        workspace.removeList(first.id, moveTo: other.id)
+        XCTAssertEqual(workspace.tasks.map(\.listId), ["inbox", "c"])
+        workspace.removeList(other.id, moveTo: nil)
+        XCTAssertEqual(try workspace.validated().tasks.map(\.title), ["Keep"])
+    }
+
+    func testTaskCaptureDefaults() {
+        let workspace = Workspace(lists: [TaskList(id: "abc", name: "Home")])
+        func capture(_ view: String, _ text: String = " Tea ") -> TaskRecord? {
+            workspace.newTask(text, in: view, today: "2026-01-20", due: "2026-02-10")
+        }
+        XCTAssertNil(capture("today", " \n "))
+        XCTAssertEqual(capture("today")?.selectedDate, "2026-01-20")
+        XCTAssertEqual(capture("priority")?.priority, true)
+        XCTAssertEqual(capture("upcoming")?.due, "2026-02-10")
+        XCTAssertEqual(capture("abc")?.listId, "abc")
+        XCTAssertEqual(capture("inbox")?.title, "Tea")
+    }
+
+    func testDraftPreservesRemoteNotes() throws {
+        let task = TaskRecord(title: "Tea", reminder: 10, reminderDelivered: true, reminderDismissed: true)
+        var workspace = Workspace(tasks: [task])
+        workspace.tasks[0].notes = "Milk"
+        var draft = task
+        draft.reminder = 20
+        draft.title = " Coffee "
+        try workspace.saveDraft(draft, baseline: task)
+        XCTAssertEqual(workspace.tasks[0].notes, "Milk")
+        XCTAssertEqual(workspace.tasks[0].title, "Coffee")
+        XCTAssertFalse(workspace.tasks[0].reminderDelivered)
+        XCTAssertNil(workspace.tasks[0].reminderDismissed)
+        workspace.tasks.removeAll()
+        XCTAssertThrowsError(try workspace.saveDraft(draft, baseline: task))
+    }
+}

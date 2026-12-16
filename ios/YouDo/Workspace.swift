@@ -268,3 +268,41 @@ extension Workspace {
         }
     }
 }
+
+extension Workspace {
+    mutating func ungroup(_ group: String) {
+        groups.removeAll { $0.id == group }
+        for index in lists.indices where lists[index].groupId == group {
+            lists[index].groupId = ""
+        }
+    }
+
+    mutating func moveList(_ list: TaskList, direction: Int) {
+        let siblings = lists.indices.filter { lists[$0].groupId == list.groupId }
+        guard let position = siblings.firstIndex(where: { lists[$0].id == list.id }),
+              siblings.indices.contains(position + direction) else { return }
+        lists.swapAt(siblings[position], siblings[position + direction])
+    }
+
+    mutating func removeList(_ id: String, moveTo target: String?) {
+        if let target {
+            for index in tasks.indices where tasks[index].listId == id {
+                tasks[index].listId = target
+            }
+        } else {
+            tasks.removeAll { $0.listId == id }
+        }
+        lists.removeAll { $0.id == id }
+    }
+
+    func newTask(_ title: String, in view: String, today: String, due: String) -> TaskRecord? {
+        let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasText(value) else { return nil }
+        var task = TaskRecord(title: value)
+        if view == "today" { task.selectedDate = today }
+        if view == "priority" { task.priority = true }
+        if view == "upcoming" { task.due = due }
+        if lists.contains(where: { $0.id == view }) { task.listId = view }
+        return task
+    }
+}

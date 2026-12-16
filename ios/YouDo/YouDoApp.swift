@@ -839,10 +839,7 @@ struct WorkspaceView: View {
                     }.contextMenu {
                         Button("Ungroup lists") {
                             model.change(intent: .removeGroup(group.id)) { data in
-                                data.groups.removeAll { $0.id == group.id }
-                                for index in data.lists.indices where data.lists[index].groupId == group.id {
-                                    data.lists[index].groupId = ""
-                                }
+                                data.ungroup(group.id)
                             }
                         }
                     }
@@ -865,23 +862,13 @@ struct WorkspaceView: View {
 
     private func moveList(_ list: TaskList, direction: Int) {
         model.change(intent: .reorder(.list, list.id)) { data in
-            let siblings = data.lists.indices.filter { data.lists[$0].groupId == list.groupId }
-            guard let position = siblings.firstIndex(where: { data.lists[$0].id == list.id }),
-                  siblings.indices.contains(position + direction) else { return }
-            data.lists.swapAt(siblings[position], siblings[position + direction])
+            data.moveList(list, direction: direction)
         }
     }
 
     private func removeList(_ list: TaskList, moveTo target: String?) {
         if model.change(intent: .removeList(list.id, target), undoable: true, { data in
-            if let target {
-                for index in data.tasks.indices where data.tasks[index].listId == list.id {
-                    data.tasks[index].listId = target
-                }
-            } else {
-                data.tasks.removeAll { $0.listId == list.id }
-            }
-            data.lists.removeAll { $0.id == list.id }
+            data.removeList(list.id, moveTo: target)
         }), selected == list.id { selected = target ?? "inbox" }
     }
 
@@ -1075,13 +1062,8 @@ struct WorkspaceView: View {
     }
 
     private func add(to view: String) {
-        let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard hasText(value) else { return }
-        var task = TaskRecord(title: value)
-        if view == "today" { task.selectedDate = model.today }
-        if view == "priority" { task.priority = true }
-        if view == "upcoming" { task.due = model.dates.day(due) }
-        if model.workspace?.lists.contains(where: { $0.id == view }) == true { task.listId = view }
+        guard let task = model.workspace?.newTask(title, in: view, today: model.today,
+                                                  due: model.dates.day(due)) else { return }
         if model.change(intent: .edit(.task, task.id), { $0.tasks.append(task) }) { title = ""; captureFocused = true }
     }
 }

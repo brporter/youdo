@@ -78,12 +78,9 @@ struct TaskEditor: View {
     }
 
     private func save() {
-        draft.title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let updatedReminder = draft.reminder != baseline.reminder
-        if updatedReminder { draft.reminderDelivered = false; draft.reminderDismissed = nil }
         if model.change(intent: .edit(.task, task.id), { workspace in
-            guard let index = workspace.tasks.firstIndex(where: { $0.id == task.id }) else { throw WorkspaceError.changed }
-            workspace.tasks[index] = try SyncActions.mergeDraft(baseline, desired: draft, remote: workspace.tasks[index])
+            try workspace.saveDraft(draft, baseline: baseline)
         }) {
             if updatedReminder && draft.reminder != nil { model.refreshReminders(requestPermission: true) }
             dismiss()
