@@ -50,7 +50,28 @@ final class SyncStorageTests: XCTestCase {
         XCTAssertThrowsError(try badFile.save(Workspace()))
     }
 
+    func testGuestStoreRefusesToReplaceCorruptDatabase() throws {
+        let store = try backing()
+        let damaged = Data(repeating: 0x41, count: 4096)
+        try damaged.write(to: store.file)
+        XCTAssertThrowsError(try store.load())
+        XCTAssertThrowsError(try store.save(Workspace()))
+        XCTAssertEqual(try Data(contentsOf: store.file), damaged)
+    }
+
     #if os(iOS)
+    func testAccountReopenDoesNotReplaceMissingKey() throws {
+        let account = UUID().uuidString
+        defer { try? GuestStore.deleteAccount(account) }
+        let store = try GuestStore.open(account: account)
+        try store.saveValue("private")
+        let entry = KeychainEntry(service: "com.getyoudo.workspace", account: "device-key-" + account)
+        try entry.clear()
+        XCTAssertThrowsError(try GuestStore.open(account: account))
+        XCTAssertNil(try entry.read())
+        XCTAssertEqual(try store.loadValue(String.self), "private")
+    }
+
     func testAccountKeyReopensAndDeletionRemovesSidecars() throws {
         let account = UUID().uuidString
         defer { try? GuestStore.deleteAccount(account) }

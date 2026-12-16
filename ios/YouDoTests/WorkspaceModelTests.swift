@@ -95,3 +95,115 @@ final class WorkspaceModelTests: XCTestCase {
         XCTAssertEqual(model.workspace?.tasks.first, task)
     }
 }
+
+extension WorkspaceModelTests {
+    @MainActor
+    private func withAccount(_ exercise: (WorkspaceModel, GuestStore) throws -> Void) throws {
+        let origin = try XCTUnwrap(URL(string: "https://\(UUID().uuidString).invalid/test"))
+        let credential = NativeCredential(token: "test", account: .init(id: "1", provider: "test"))
+        let defaults = UserDefaults.standard
+        let key = "YouDoAccountOrigin"
+        let previous = defaults.object(forKey: key)
+        defaults.set(origin.absoluteString, forKey: key)
+        defer {
+            defaults.set(previous, forKey: key)
+            try? CredentialStore.clear(origin: origin)
+        }
+        try CredentialStore.save(credential, origin: origin)
+        let model = WorkspaceModel()
+        model.configureAccount()
+        XCTAssertTrue(model.signedIn)
+        let account = model.reminderScope
+        guard account != "guest" else { return XCTFail("Expected account-specific storage") }
+        defer { try? GuestStore.deleteAccount(account) }
+        // A pending conflict keeps the coordinator offline throughout these edits.
+        model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
+        try exercise(model, GuestStore.open(account: account))
+    }
+
+    @MainActor
+    func testCachedAccountEdits() async throws {
+        try withAccount { model, store in
+            let local = Workspace(tasks: [TaskRecord(title: "Local")])
+            let cache = AccountCache(revision: 1, base: Workspace(), workspace: local)
+            try store.saveValue(cache)
+            model.resolveConflict(useRemote: true)
+            XCTAssertNotNil(model.accountIssue)
+            model.open()
+            XCTAssertNil(model.accountIssue)
+            XCTAssertEqual(model.workspace, local)
+            XCTAssertTrue(model.change { $0.tasks[0].title = "Edited" })
+            XCTAssertEqual(try store.loadValue(AccountCache.self)?.workspace.tasks.first?.title, "Edited")
+            XCTAssertFalse(model.change { _ in throw WorkspaceError.changed })
+            XCTAssertTrue(model.error?.contains("changed") == true)
+            XCTAssertFalse(model.hasPendingEdits)
+        }
+    }
+
+    @MainActor
+    func testItemEditUndoAndConflicts() async throws {
+        try withAccount { model, store in
+            let task = TaskRecord(id: "tea", title: "Tea")
+            let local = Workspace(tasks: [task])
+            let items = AccountSyncStore(backing: store)
+            try items.initialize()
+            let row = SyncRow(kind: .task, id: task.id, version: SyncVersion(1), deleted: false,
+                              position: "1", value: try local.syncRecord(.task, id: task.id))
+            let payload: SyncValue = .object([
+                "mode": .string("snapshot"), "scope": .object(["type": .string("personal")]),
+                "readId": .string(UUID().uuidString), "generation": .string(UUID().uuidString),
+                "through": .string("1"), "cursor": .string("cursor"), "nextPage": .null,
+                "pageIndex": .integer(0), "changes": try SyncValue.encode([row]), "metadata": .array([])
+            ])
+            let data = try JSONEncoder().encode(payload)
+            try items.stage(0, data: data)
+            try items.install(JSONDecoder().decode(SyncPage.self, from: data))
+            model.open()
+            XCTAssertTrue(model.usesItemSync)
+            XCTAssertEqual(model.workspace, local)
+            XCTAssertFalse(model.change { $0.tasks.removeAll() })
+            XCTAssertTrue(model.change(intent: .edit(.task, task.id), undoable: true) { $0.tasks[0].title = "New" })
+            XCTAssertTrue(model.hasPendingEdits)
+            XCTAssertTrue(model.canUndo)
+            model.undoEdit()
+            XCTAssertEqual(model.workspace, local)
+            XCTAssertFalse(model.hasPendingEdits)
+            XCTAssertFalse(model.canUndo)
+            XCTAssertFalse(try model.exportWorkspace().isEmpty)
+
+            // Simulate an acknowledgement received before the user taps Undo.
+            XCTAssertTrue(model.change(intent: .edit(.task, task.id), undoable: true) { $0.tasks[0].title = "Juice" })
+            let pending = try XCTUnwrap(items.load().actions.first)
+            try items.remove(pending.sequence)
+            model.undoEdit()
+            XCTAssertEqual(model.workspace, local)
+            XCTAssertEqual(try items.load().actions.first?.operation, "patch")
+            try items.discardPending()
+
+            var conflicting = pending
+            conflicting.remote = row.value
+            conflicting.problem = "changed"
+            conflicting.retries = 2
+            try items.update(conflicting)
+            for keep in [true, false] {
+                let reopened = WorkspaceModel()
+                reopened.configureAccount()
+                reopened.conflict = model.conflict
+                reopened.open()
+                XCTAssertEqual(reopened.itemConflict?.id, pending.id)
+                reopened.resolveItemConflict(keep: keep)
+                XCTAssertNil(reopened.itemConflict)
+                if keep {
+                    let retry = try XCTUnwrap(items.load().actions.first)
+                    XCTAssertNotEqual(retry.id, pending.id)
+                    XCTAssertEqual(retry.retries, 0)
+                    XCTAssertEqual(reopened.workspace?.tasks.first?.title, "Juice")
+                    try items.update(conflicting)
+                } else {
+                    XCTAssertEqual(reopened.workspace, local)
+                    XCTAssertFalse(reopened.hasPendingEdits)
+                }
+            }
+        }
+    }
+}
