@@ -645,7 +645,13 @@ struct WorkspaceView: View {
     let notifications: ReminderDelegate
     @AppStorage("guestWorkspaceEnabled") private var started = false
     @Environment(\.scenePhase) private var phase
-    @State private var model = WorkspaceModel()
+    @State private var model: WorkspaceModel
+
+    init(notifications: ReminderDelegate, model: WorkspaceModel = WorkspaceModel()) {
+        self.notifications = notifications
+        _model = State(initialValue: model)
+    }
+
     @State private var compactColumn: NavigationSplitViewColumn = .detail
     @State private var selected: String? = "today"
     @State private var taskID: String?

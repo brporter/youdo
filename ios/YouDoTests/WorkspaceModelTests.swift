@@ -207,3 +207,33 @@ extension WorkspaceModelTests {
         }
     }
 }
+
+extension WorkspaceModelTests {
+    @MainActor
+    func testGuestWorkspaceLayout() throws {
+        let model = WorkspaceModel()
+        let list = TaskList(name: "Home", groupId: "home")
+        let active = TaskRecord(title: "Call", listId: list.id, due: model.today,
+                                selectedDate: model.today, priority: true, notes: "Before dinner")
+        let done = TaskRecord(title: "Read", selectedDate: model.today, completedAt: 1)
+        let data = Workspace(tasks: [active, done], lists: [list], groups: [ListGroup(id: "home", name: "Family")])
+        model.workspace = try data.validated()
+        model.undo = Workspace()
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "guestWorkspaceEnabled")
+        for width in [390.0, 1024.0] {
+            let view = WorkspaceView(notifications: ReminderDelegate(), model: model)
+                .defaultAppStorage(defaults)
+                .environment(\.horizontalSizeClass, width < 400 ? .compact : .regular)
+            let host = UIHostingController(rootView: view)
+            let size = CGSize(width: width, height: 844)
+            host.view.frame = CGRect(origin: .zero, size: size)
+            host.view.layoutIfNeeded()
+            XCTAssertGreaterThan(host.sizeThatFits(in: size).height, 0)
+            XCTAssertEqual(model.workspace, data)
+            XCTAssertTrue(model.canUndo)
+        }
+    }
+}
