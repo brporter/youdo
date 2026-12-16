@@ -1,37 +1,26 @@
-# Run YouDo on shell.betaporter.dev
+# Run the YouDo image
 
-The `linux/amd64` image `youdo:vm` serves the React app and its Rust API on port 8080. The VM’s Caddy terminates HTTPS over the existing external `web` Docker network. YouDo uses its own PostgreSQL 17 container and persistent `youdo_pgdata` volume. Compose leaves both services’ ports private.
+The `linux/amd64` image `youdo:release` serves the React app and its Rust API on port 8080. The VM’s Caddy terminates HTTPS over the existing external `web` Docker network. YouDo uses its own PostgreSQL 17 container and persistent `youdo_pgdata` volume. Compose leaves both services’ ports private.
 
-## Deploy from GitHub Container Registry
+## Get a release
 
 After a verified PR merges into main, CI publishes `ghcr.io/brporter/youdo` with the merge SHA and `latest` tags. Use the digest in the workflow summary for a reproducible release.
 
-Each workflow run also provides
-a Docker archive for seven days. From a machine with access to the repository:
+The publication run also supplies an image archive for seven days.
+For an isolated installation, load it on the target Docker host.
 
 ```sh
 release_dir=$(mktemp -d)
 gh run download -R brporter/youdo RUN_ID -n youdo-linux-amd64 -D "$release_dir"
-ssh shell.betaporter.dev 'sudo -n docker image load' < "$release_dir/youdo-linux-amd64.tar.gz"
+docker image load -i "$release_dir/youdo-linux-amd64.tar.gz"
 ```
 
-## Load a locally built image
+For a local build, run `docker build --platform linux/amd64 -t youdo:release .`
+at the repository root. Publication does not update a running installation.
 
-The build runs from the YouDo project root. The second command streams the image into the VM’s Docker store.
+## Runtime requirements
 
-```sh
-docker build --platform linux/amd64 -t youdo:vm .
-docker image save --platform linux/amd64 youdo:vm | ssh shell.betaporter.dev 'sudo -n docker image load'
-```
-
-If using the supplied archive, load it with:
-
-```sh
-ssh shell.betaporter.dev 'sudo -n docker image load' < artifacts/youdo-linux-amd64.tar.gz
-```
-
-## Start a new stack
-
+Provide a Compose project with an app service and a db service using PostgreSQL 17.
 Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials and account migration.
 
 - `POSTGRES_PASSWORD` is used by the database and the app.
