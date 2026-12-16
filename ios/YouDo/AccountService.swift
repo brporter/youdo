@@ -193,7 +193,8 @@ struct KeychainEntry {
     }
 
     func read() throws -> Data? {
-        let lookup = query.merging([kSecReturnData as String: true]) { _, new in new }
+        var lookup = query
+        lookup[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(lookup as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
@@ -206,9 +207,9 @@ struct KeychainEntry {
         let update = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if update == errSecSuccess { return }
         guard update == errSecItemNotFound else { throw WorkspaceError.storage }
-        let item = query.merging(attributes) { _, new in new }.merging([
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        ]) { _, new in new }
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw WorkspaceError.storage }
     }
 

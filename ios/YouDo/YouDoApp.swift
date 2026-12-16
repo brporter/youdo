@@ -22,6 +22,12 @@ final class ReminderDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         return true
     }
 
+    func takeDestination(scope: String, workspace: Workspace?) -> TaskRecord? {
+        guard destinationScope == scope, let destination, let workspace else { return nil }
+        self.destination = nil
+        return workspace.tasks.first { $0.id == destination && $0.completedAt == nil }
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let request = response.notification.request
         let identifier = request.identifier
@@ -618,25 +624,39 @@ final class WorkspaceModel {
                 center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier))
                 return
             }
-            let future = workspace?.upcomingReminders(at: Date()) ?? []
-            let wanted = Dictionary(uniqueKeysWithValues: future.map { ($0.id, $0.reminder ?? 0) })
-            let unchanged = Set(pending.compactMap { request -> String? in
-                guard request.content.userInfo["scope"] as? String == reminderScope,
-                      let time = request.content.userInfo["reminder"] as? Int64,
-                      time == wanted[request.identifier] else { return nil }
-                return request.identifier
-            })
-            center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier).filter { !unchanged.contains($0) })
-            for task in future where !unchanged.contains(task.id) {
+            let plan = ReminderPlan(workspace: workspace, scope: reminderScope, pending: pending, now: Date())
+            center.removePendingNotificationRequests(withIdentifiers: plan.removed)
+            for request in plan.added {
                 guard !Task.isCancelled else { return }
-                guard let time = task.reminder else { continue }
-                let content = UNMutableNotificationContent()
-                content.title = "YouDo"
-                content.body = "A task reminder is due."
-                content.userInfo = ["scope": reminderScope, "reminder": time]
-                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, Date(milliseconds: time).timeIntervalSinceNow), repeats: false)
-                try? await center.add(UNNotificationRequest(identifier: task.id, content: content, trigger: trigger))
+                try? await center.add(request)
             }
+        }
+    }
+}
+
+struct ReminderPlan {
+    let removed: [String]
+    let added: [UNNotificationRequest]
+
+    init(workspace: Workspace?, scope: String, pending: [UNNotificationRequest], now: Date) {
+        let future = workspace?.upcomingReminders(at: now) ?? []
+        let wanted = Dictionary(uniqueKeysWithValues: future.map { ($0.id, $0.reminder ?? 0) })
+        let unchanged = Set(pending.compactMap { request -> String? in
+            guard request.content.userInfo["scope"] as? String == scope,
+                  let time = request.content.userInfo["reminder"] as? Int64,
+                  time == wanted[request.identifier] else { return nil }
+            return request.identifier
+        })
+        removed = pending.map(\.identifier).filter { !unchanged.contains($0) }
+        added = future.compactMap { task in
+            guard !unchanged.contains(task.id), let time = task.reminder else { return nil }
+            let content = UNMutableNotificationContent()
+            content.title = "YouDo"
+            content.body = "A task reminder is due."
+            content.userInfo = ["scope": scope, "reminder": time]
+            let delay = max(1, Date(milliseconds: time).timeIntervalSince(now))
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+            return UNNotificationRequest(identifier: task.id, content: content, trigger: trigger)
         }
     }
 }
@@ -647,13 +667,14 @@ struct WorkspaceView: View {
     @Environment(\.scenePhase) private var phase
     @State private var model: WorkspaceModel
 
-    init(notifications: ReminderDelegate, model: WorkspaceModel = WorkspaceModel()) {
+    init(notifications: ReminderDelegate, model: WorkspaceModel = WorkspaceModel(), selection: String = "today") {
+        _selected = State(initialValue: selection)
         self.notifications = notifications
         _model = State(initialValue: model)
     }
 
     @State private var compactColumn: NavigationSplitViewColumn = .detail
-    @State private var selected: String? = "today"
+    @State private var selected: String?
     @State private var taskID: String?
     @State private var title = ""
     @State private var due = Date()
@@ -749,9 +770,7 @@ struct WorkspaceView: View {
     }
 
     private func openReminderIfReady() {
-        guard notifications.destinationScope == model.reminderScope, let destination = notifications.destination, let workspace = model.workspace else { return }
-        notifications.destination = nil
-        if let task = workspace.tasks.first(where: { $0.id == destination && $0.completedAt == nil }) {
+        if let task = notifications.takeDestination(scope: model.reminderScope, workspace: model.workspace) {
             selected = task.listId
             compactColumn = .detail
             taskID = task.id

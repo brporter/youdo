@@ -16,16 +16,62 @@ struct WorkspaceFile: FileDocument {
     }
 }
 
+struct WorkspaceBackup {
+    var exportFile: WorkspaceFile?
+    var exporting = false
+    var imported: Workspace?
+    var importedRaw: SyncValue?
+    var message: String?
+
+    mutating func prepareExport(_ encode: () throws -> Data) {
+        do {
+            exportFile = try WorkspaceFile(data: encode())
+            exporting = true
+            message = nil
+        } catch { message = "Couldn’t create the backup. Try again." }
+    }
+
+    mutating func finishExport(_ result: Result<URL, Error>) {
+        if case .failure = result { message = "Couldn’t export your backup. Try again." }
+        exportFile = nil
+        exporting = false
+    }
+
+    mutating func read(_ result: Result<URL, Error>, itemSync: Bool) {
+        do {
+            let url = try result.get()
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let data = try FileHandle(forReadingFrom: url)
+            defer { try? data.close() }
+            let limit = itemSync ? 64 * 1024 * 1024 : 2_100_000
+            let bytes = try data.read(upToCount: limit + 1) ?? Data()
+            guard bytes.count <= limit else { throw WorkspaceError.invalid }
+            let workspace = try JSONDecoder().decode(Workspace.self, from: bytes).validated()
+            importedRaw = itemSync ? try JSONDecoder().decode(SyncValue.self, from: bytes) : nil
+            imported = workspace
+            message = nil
+        } catch { message = "Choose a valid YouDo backup." }
+    }
+
+    mutating func cancelImport() {
+        imported = nil
+        importedRaw = nil
+    }
+
+    @MainActor
+    mutating func acceptImport(into model: WorkspaceModel) {
+        guard let imported, model.importWorkspace(imported, raw: importedRaw) else { return }
+        cancelImport()
+        message = "Workspace imported."
+    }
+}
+
 struct DataSettings: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var exportFile: WorkspaceFile?
-    @State private var exportName = ""
-    @State private var exporting = false
+    @State private var backup = WorkspaceBackup()
     @State private var confirmReadable = false
     @State private var importing = false
-    @State private var imported: Workspace?
-    @State private var importedRaw: SyncValue?
-    @State private var message: String?
     @State private var deviceCopy: Workspace?
     @State private var reviewDeviceTasks = false
     @State private var confirmDeletion = false
@@ -45,20 +91,13 @@ struct DataSettings: View {
                     Button("Export workspace") { confirmReadable = true }
                     Button("Import workspace") { importing = true }
                 }
-                if let imported {
+                if let imported = backup.imported {
                     Section("Review import") {
                         Text("\(imported.tasks.count) tasks and \(imported.lists.count) lists")
                         Button("Import tasks") {
-                            if model.importWorkspace(imported, raw: importedRaw) {
-                                self.imported = nil
-                                importedRaw = nil
-                                message = "Workspace imported."
-                            }
+                            backup.acceptImport(into: model)
                         }
-                        Button("Cancel import", role: .cancel) {
-                            self.imported = nil
-                            importedRaw = nil
-                        }
+                        Button("Cancel import", role: .cancel) { backup.cancelImport() }
                     }
                 }
                 if model.signedIn || model.hasDeletionRequest {
@@ -74,7 +113,7 @@ struct DataSettings: View {
                     }.disabled(model.accountBusy)
                 }
                 if let outcome = model.deletionMessage { Text(outcome) }
-                if let message { Text(message).foregroundStyle(.secondary) }
+                if let message = backup.message { Text(message).foregroundStyle(.secondary) }
                 if let error = model.error { Text(error).foregroundStyle(.red) }
             }
             .navigationTitle("Data settings")
@@ -91,7 +130,7 @@ struct DataSettings: View {
         .confirmationDialog("Add device tasks?", isPresented: $reviewDeviceTasks) {
             Button("Add tasks") {
                 if let deviceCopy, model.addDeviceTasks(deviceCopy) {
-                    message = "Device tasks added. The original device-only workspace is still available."
+                    backup.message = "Device tasks added. The original device-only workspace is still available."
                     self.deviceCopy = nil
                 }
             }
@@ -100,39 +139,13 @@ struct DataSettings: View {
         }
         .confirmationDialog("Export workspace?", isPresented: $confirmReadable) {
             Button("Export workspace") {
-                makeFile("youdo-workspace") {
-                    try model.exportWorkspace()
-                }
+                backup.prepareExport { try model.exportWorkspace() }
             }
         } message: { Text("Anyone with this file can read the tasks it contains.") }
-        .fileExporter(isPresented: $exporting, document: exportFile, contentType: .json, defaultFilename: exportName) {
-            if case .failure = $0 { message = "Couldn’t export your backup. Try again." }
-            exportFile = nil
+        .fileExporter(isPresented: $backup.exporting, document: backup.exportFile, contentType: .json,
+                      defaultFilename: "youdo-workspace") { backup.finishExport($0) }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) {
+            backup.read($0, itemSync: model.usesItemSync)
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
-            do {
-                let url = try result.get()
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let data = try FileHandle(forReadingFrom: url)
-                defer { try? data.close() }
-                let limit = model.usesItemSync ? 64 * 1024 * 1024 : 2_100_000
-                let bytes = try data.read(upToCount: limit + 1) ?? Data()
-                guard bytes.count <= limit else { throw WorkspaceError.invalid }
-                let workspace = try JSONDecoder().decode(Workspace.self, from: bytes).validated()
-                importedRaw = model.usesItemSync ? try JSONDecoder().decode(SyncValue.self, from: bytes) : nil
-                imported = workspace
-                message = nil
-            } catch { message = "Choose a valid YouDo backup." }
-        }
-    }
-
-    private func makeFile(_ name: String, body: () throws -> Data) {
-        do {
-            exportFile = try WorkspaceFile(data: body())
-            exportName = name
-            exporting = true
-            message = nil
-        } catch { message = "Couldn’t create the backup. Try again." }
     }
 }

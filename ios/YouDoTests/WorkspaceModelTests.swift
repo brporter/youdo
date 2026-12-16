@@ -141,6 +141,74 @@ extension WorkspaceModelTests {
     }
 
     @MainActor
+    func testLegacyPendingProjection() async throws {
+        try withAccount { model, store in
+            let original = Workspace(tasks: [TaskRecord(id: "t", title: "Tea")],
+                                     lists: [TaskList(id: "l", name: "Home")],
+                                     groups: [ListGroup(id: "g", name: "Group")])
+            try store.saveValue(AccountCache(revision: 5, base: original, workspace: original))
+            let items = AccountSyncStore(backing: store)
+            try items.initialize()
+            var next = original
+            next.tasks[0].title = "Coffee"
+            let patch = try XCTUnwrap(SyncActions.prepare(.edit(.task, "t"), before: original,
+                                                           after: next, replica: items.load()))
+            _ = try items.enqueue(patch)
+            model.open()
+            XCTAssertNil(model.error)
+            XCTAssertTrue(model.hasPendingEdits)
+            XCTAssertEqual(model.workspace, next)
+            XCTAssertEqual(try JSONDecoder().decode(Workspace.self, from: model.exportWorkspace()), next)
+        }
+    }
+
+    @MainActor
+    func testUndoAfterAcknowledgement() async throws {
+        try withAccount { model, store in
+            let task = TaskRecord(id: "t", title: "Tea", due: model.today, recurrence: .daily)
+            let local = Workspace(tasks: [task], lists: [TaskList(id: "l", name: "Home")],
+                                  groups: [ListGroup(id: "g", name: "Group")])
+            let items = AccountSyncStore(backing: store)
+            try items.initialize()
+            let rows = try SyncKind.allCases.flatMap { kind in
+                try local.syncIDs(kind).map { id in
+                    SyncRow(kind: kind, id: id, version: SyncVersion(1), deleted: false,
+                            position: "1", value: try local.syncRecord(kind, id: id))
+                }
+            }
+            let payload: SyncValue = .object([
+                "mode": .string("snapshot"), "scope": .object(["type": .string("personal")]),
+                "readId": .string(UUID().uuidString), "generation": .string(UUID().uuidString),
+                "through": .string("1"), "cursor": .string("cursor"), "nextPage": .null,
+                "pageIndex": .integer(0), "changes": try SyncValue.encode(rows), "metadata": .array([])
+            ])
+            let data = try JSONEncoder().encode(payload)
+            try items.stage(0, data: data)
+            try items.install(JSONDecoder().decode(SyncPage.self, from: data))
+            model.open()
+            XCTAssertEqual(model.workspace, local)
+            let edits: [(SyncIntent, (inout Workspace) -> Void, String)] = [
+                (.edit(.list, "l"), { $0.lists[0].name = "Work" }, "patch"),
+                (.edit(.group, "g"), { $0.groups[0].name = "New" }, "patch"),
+                (.completion("t", model.dates.calendar.timeZone), {
+                    $0.complete("t", now: model.now, dates: model.dates)
+                }, "reopenRecurring"),
+                (.edit(.task, "t"), { $0.tasks.removeAll() }, "restoreSelection")
+            ]
+            for (intent, change, inverse) in edits {
+                XCTAssertTrue(model.change(intent: intent, undoable: true, change))
+                let pending = try XCTUnwrap(items.load().actions.first)
+                try items.remove(pending.sequence)
+                model.undoEdit()
+                XCTAssertNil(model.error)
+                XCTAssertEqual(model.workspace, local)
+                XCTAssertEqual(try items.load().actions.first?.operation, inverse)
+                try items.discardPending()
+            }
+        }
+    }
+
+    @MainActor
     func testItemEditUndoAndConflicts() async throws {
         try withAccount { model, store in
             let task = TaskRecord(id: "tea", title: "Tea")
