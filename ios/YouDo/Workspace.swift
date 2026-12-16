@@ -214,3 +214,57 @@ extension Workspace {
         if let successor { tasks.removeAll { $0.id == successor } }
     }
 }
+
+extension Workspace {
+    func upcomingReminders(at now: Date) -> [TaskRecord] {
+        let limit = 60
+        return Array(tasks.filter {
+            $0.completedAt == nil && ($0.reminder ?? 0) > now.milliseconds
+        }.sorted { ($0.reminder ?? 0) < ($1.reminder ?? 0) }.prefix(limit))
+    }
+
+    func visibleTasks(view: String, sort: ListSort, query: String, today: String, dates: TaskDates) -> [TaskRecord] {
+        switch view {
+        case "today": return self.tasks.filter { $0.selectedDate == today }
+        case "upcoming": return self.tasks.filter { $0.completedAt == nil && !$0.scheduledDay(dates).isEmpty }
+            .sorted { $0.scheduledDay(dates) < $1.scheduledDay(dates) }
+        case "priority": return self.tasks.filter { $0.priority && $0.completedAt == nil }
+        case "completed": return self.tasks.filter { $0.completedAt != nil }.sorted { ($0.completedAt ?? 0) > ($1.completedAt ?? 0) }
+        case "search":
+            let term = searchKey(query)
+            guard !term.isEmpty else { return [] }
+            return self.tasks.filter { task in ([task.title, task.notes] + task.steps.map(\.title)).contains {
+                searchKey($0).contains(term)
+            } }
+        default:
+            let tasks = self.tasks.filter { $0.listId == view }
+            switch sort {
+            case .manual: return tasks
+            case .date: return tasks.sorted { ($0.due.isEmpty ? "9999-99-99" : $0.due) < ($1.due.isEmpty ? "9999-99-99" : $1.due) }
+            case .priority: return tasks.sorted { $0.priority && !$1.priority }
+            case .title: return tasks.sorted { $0.title.localizedCompare($1.title) == .orderedAscending }
+            }
+        }
+    }
+
+    private func searchKey(_ value: String) -> String {
+        value.split(whereSeparator: \.isWhitespace).joined(separator: " ").localizedLowercase
+    }
+
+    func suggestions(now: Date, dates: TaskDates) -> [(TaskRecord, String)] {
+        let today = dates.day(now)
+        let yesterday = dates.calendar.date(byAdding: .day, value: -1, to: now).map(dates.day) ?? ""
+        let reasons: [(String, (TaskRecord) -> Bool)] = [
+            ("From yesterday", { $0.selectedDate == yesterday }),
+            ("Overdue", { !$0.due.isEmpty && $0.due < today }),
+            ("Due today", { $0.due == today }),
+            ("Priority", { $0.priority })
+        ]
+        var eligible = self.tasks.filter { $0.completedAt == nil && $0.selectedDate != today }
+        return reasons.flatMap { reason, matches in
+            let found = eligible.filter(matches)
+            eligible.removeAll(where: matches)
+            return found.map { ($0, reason) }
+        }
+    }
+}

@@ -130,3 +130,52 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(Recurrence.allCases.map(\.id), Recurrence.allCases.map(\.rawValue))
     }
 }
+
+final class TaskQueryTests: XCTestCase {
+    func testListsAndSearch() {
+        let first = TaskRecord(title: "Tea", selectedDate: "2026-10-10", notes: "Milk  first")
+        let second = TaskRecord(title: "Coffee", due: "2026-10-12", priority: true, steps: [TaskStep(title: "Buy beans")])
+        let third = TaskRecord(title: "Water", due: "2026-10-11")
+        let done = TaskRecord(title: "Done", listId: "other", due: "2026-10-11", completedAt: 1, priority: true)
+        let last = TaskRecord(title: "Read", listId: "other", completedAt: 2)
+        let value = Workspace(tasks: [first, second, third, done, last])
+        func visible(_ view: String, _ sort: ListSort = .manual, query: String = "") -> [TaskRecord] {
+            value.visibleTasks(view: view, sort: sort, query: query, today: "2026-10-10", dates: TaskDates())
+        }
+        XCTAssertEqual(visible("today"), [first])
+        XCTAssertEqual(visible("upcoming"), [third, second])
+        XCTAssertEqual(visible("priority"), [second])
+        XCTAssertEqual(visible("completed"), [last, done])
+        XCTAssertEqual(visible("inbox"), [first, second, third])
+        XCTAssertEqual(visible("inbox", .date), [third, second, first])
+        XCTAssertEqual(visible("inbox", .priority), [second, first, third])
+        XCTAssertEqual(visible("inbox", .title), [second, first, third])
+        XCTAssertEqual(visible("search", query: "  "), [])
+        XCTAssertEqual(visible("search", query: " MILK first "), [first])
+        XCTAssertEqual(visible("search", query: "buy   BEANS"), [second])
+        XCTAssertEqual(visible("search", query: "wat"), [third])
+    }
+
+    func testSuggestionPrecedence() throws {
+        let dates = TaskDates()
+        let now = try XCTUnwrap(dates.parse("2026-10-10"))
+        let tasks = [
+            TaskRecord(title: "Prioritized", priority: true),
+            TaskRecord(title: "Today", due: "2026-10-10", priority: true),
+            TaskRecord(title: "Late", due: "2026-10-01", priority: true),
+            TaskRecord(title: "Selected", due: "2026-10-01", selectedDate: "2026-10-09"),
+            TaskRecord(title: "Already added", selectedDate: "2026-10-10", priority: true),
+            TaskRecord(title: "Finished", completedAt: 1, priority: true)
+        ]
+        let choices = Workspace(tasks: tasks).suggestions(now: now, dates: dates)
+        XCTAssertEqual(choices.map { $0.0.title }, ["Selected", "Late", "Today", "Prioritized"])
+        XCTAssertEqual(choices.map { $0.1 }, ["From yesterday", "Overdue", "Due today", "Priority"])
+    }
+
+    func testReminderCapacity() {
+        let tasks = (1...65).reversed().map { TaskRecord(title: "Task", reminder: Int64($0)) }
+        let workspace = Workspace(tasks: tasks + [TaskRecord(title: "Done", reminder: 4, completedAt: 2)])
+        let result = workspace.upcomingReminders(at: Date(milliseconds: 2))
+        XCTAssertEqual(result.compactMap(\.reminder), (3...62).map(Int64.init))
+    }
+}

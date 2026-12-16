@@ -618,9 +618,7 @@ final class WorkspaceModel {
                 center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier))
                 return
             }
-            let future = (workspace?.tasks ?? []).filter {
-                $0.completedAt == nil && ($0.reminder ?? 0) > Date().milliseconds
-            }.sorted { ($0.reminder ?? 0) < ($1.reminder ?? 0) }.prefix(60)
+            let future = workspace?.upcomingReminders(at: Date()) ?? []
             let wanted = Dictionary(uniqueKeysWithValues: future.map { ($0.id, $0.reminder ?? 0) })
             let unchanged = Set(pending.compactMap { request -> String? in
                 guard request.content.userInfo["scope"] as? String == reminderScope,
@@ -884,7 +882,8 @@ struct WorkspaceView: View {
     private func worklist(_ workspace: Workspace) -> some View {
         let view = selected ?? "today"
         let list = workspace.lists.first { $0.id == view }
-        let tasks = visibleTasks(workspace, view: view, sort: list?.sort ?? .manual)
+        let tasks = workspace.visibleTasks(view: view, sort: list?.sort ?? .manual, query: query,
+                                           today: model.today, dates: model.dates)
         let done = tasks.filter { $0.completedAt != nil }
         return List {
             if view == "search" {
@@ -1003,7 +1002,7 @@ struct WorkspaceView: View {
         .sheet(isPresented: $showSuggestions) {
             NavigationStack {
                 List {
-                    let proposed = suggestions(workspace)
+                    let proposed = workspace.suggestions(now: model.now, dates: model.dates)
                     if proposed.isEmpty { Text("No more suggestions.").foregroundStyle(.secondary) }
                     ForEach(proposed, id: \.0.id) { task, reason in
                         Button {
@@ -1078,49 +1077,5 @@ struct WorkspaceView: View {
         if view == "upcoming" { task.due = model.dates.day(due) }
         if model.workspace?.lists.contains(where: { $0.id == view }) == true { task.listId = view }
         if model.change(intent: .edit(.task, task.id), { $0.tasks.append(task) }) { title = ""; captureFocused = true }
-    }
-
-    private func visibleTasks(_ workspace: Workspace, view: String, sort: ListSort) -> [TaskRecord] {
-        switch view {
-        case "today": return workspace.tasks.filter { $0.selectedDate == model.today }
-        case "upcoming": return workspace.tasks.filter { $0.completedAt == nil && !$0.scheduledDay(model.dates).isEmpty }
-            .sorted { $0.scheduledDay(model.dates) < $1.scheduledDay(model.dates) }
-        case "priority": return workspace.tasks.filter { $0.priority && $0.completedAt == nil }
-        case "completed": return workspace.tasks.filter { $0.completedAt != nil }.sorted { ($0.completedAt ?? 0) > ($1.completedAt ?? 0) }
-        case "search":
-            let term = searchKey(query)
-            guard !term.isEmpty else { return [] }
-            return workspace.tasks.filter { task in ([task.title, task.notes] + task.steps.map(\.title)).contains {
-                searchKey($0).contains(term)
-            } }
-        default:
-            let tasks = workspace.tasks.filter { $0.listId == view }
-            switch sort {
-            case .manual: return tasks
-            case .date: return tasks.sorted { ($0.due.isEmpty ? "9999-99-99" : $0.due) < ($1.due.isEmpty ? "9999-99-99" : $1.due) }
-            case .priority: return tasks.sorted { $0.priority && !$1.priority }
-            case .title: return tasks.sorted { $0.title.localizedCompare($1.title) == .orderedAscending }
-            }
-        }
-    }
-
-    private func searchKey(_ value: String) -> String {
-        value.split(whereSeparator: \.isWhitespace).joined(separator: " ").localizedLowercase
-    }
-
-    private func suggestions(_ workspace: Workspace) -> [(TaskRecord, String)] {
-        let yesterday = model.dates.calendar.date(byAdding: .day, value: -1, to: model.now).map(model.dates.day) ?? ""
-        let reasons: [(String, (TaskRecord) -> Bool)] = [
-            ("From yesterday", { $0.selectedDate == yesterday }),
-            ("Overdue", { !$0.due.isEmpty && $0.due < model.today }),
-            ("Due today", { $0.due == model.today }),
-            ("Priority", { $0.priority })
-        ]
-        var eligible = workspace.tasks.filter { $0.completedAt == nil && $0.selectedDate != model.today }
-        return reasons.flatMap { reason, matches in
-            let found = eligible.filter(matches)
-            eligible.removeAll(where: matches)
-            return found.map { ($0, reason) }
-        }
     }
 }
