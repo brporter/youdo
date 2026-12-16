@@ -311,3 +311,37 @@ extension WorkspaceActionTests {
         XCTAssertNil(guest.workspace)
     }
 }
+
+extension WorkspaceActionTests {
+    func testWorkspaceFallbacks() {
+        let model = WorkspaceModel()
+        let navigation = WorkspaceNavigation(selection: "search")
+        let view = WorkspaceContent(model: model, notifications: ReminderDelegate(),
+                                    navigation: navigation, started: .constant(true))
+        XCTAssertEqual(view.openFailure, "Open your workspace to see your tasks.")
+        XCTAssertTrue(view.proposedTasks.isEmpty)
+        navigation.selected = nil
+        XCTAssertEqual(view.selectedView, "today")
+        XCTAssertEqual(view.dayOrToday(nil), model.today)
+        XCTAssertEqual(view.dayOrToday(model.now), model.today)
+        let completed = TaskRecord(title: "Read", completedAt: 1)
+        let rows = view.completedRows([completed])
+        XCTAssertEqual(rows.data, [completed])
+        _ = rows.content(completed)
+        for option in ListSort.allCases { _ = view.sortOptions.content(option) }
+    }
+
+    func testCancelListPrompts() {
+        let list = TaskList(name: "School")
+        let prompts = ListPrompts()
+        prompts.begin(.group)
+        prompts.cancelCreation()
+        XCTAssertNil(prompts.creating)
+        prompts.rename(list)
+        prompts.cancelRename()
+        XCTAssertNil(prompts.renaming)
+        prompts.deletingContents = list
+        prompts.cancelDeletion()
+        XCTAssertNil(prompts.deletingContents)
+    }
+}

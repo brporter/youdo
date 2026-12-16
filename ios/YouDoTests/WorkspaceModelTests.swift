@@ -170,12 +170,14 @@ extension WorkspaceModelTests {
                                   groups: [ListGroup(id: "g", name: "Group")])
             let items = AccountSyncStore(backing: store)
             try items.initialize()
-            let rows = try SyncKind.allCases.flatMap { kind in
+            var rows = try SyncKind.allCases.flatMap { kind in
                 try local.syncIDs(kind).map { id in
                     SyncRow(kind: kind, id: id, version: SyncVersion(1), deleted: false,
                             position: "1", value: try local.syncRecord(kind, id: id))
                 }
             }
+            rows.append(SyncRow(kind: .task, id: "previous", version: SyncVersion(1),
+                                deleted: true, position: nil, value: nil))
             let payload: SyncValue = .object([
                 "mode": .string("snapshot"), "scope": .object(["type": .string("personal")]),
                 "readId": .string(UUID().uuidString), "generation": .string(UUID().uuidString),
@@ -233,6 +235,12 @@ extension WorkspaceModelTests {
             XCTAssertTrue(model.change(intent: .edit(.task, task.id), undoable: true) { $0.tasks[0].title = "New" })
             XCTAssertTrue(model.hasPendingEdits)
             XCTAssertTrue(model.canUndo)
+            let queued = try XCTUnwrap(items.load().actions.first)
+            let later = try items.enqueue(SyncAction(operation: "patch", changes: queued.changes))
+            model.undoEdit()
+            XCTAssertNotNil(model.error)
+            XCTAssertEqual(try items.load().actions.count, 2)
+            try items.remove(later.sequence)
             model.undoEdit()
             XCTAssertEqual(model.workspace, local)
             XCTAssertFalse(model.hasPendingEdits)
@@ -262,7 +270,7 @@ extension WorkspaceModelTests {
                 let view = WorkspaceContent(model: reopened, notifications: ReminderDelegate(),
                                             navigation: WorkspaceNavigation(selection: "today"), started: .constant(true))
                 _ = view.conflictReview
-                reopened.resolveItemConflict(keep: keep)
+                if keep { view.keepEdit() } else { view.takeCurrent() }
                 XCTAssertNil(reopened.itemConflict)
                 if keep {
                     let retry = try XCTUnwrap(items.load().actions.first)

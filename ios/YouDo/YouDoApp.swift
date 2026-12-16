@@ -439,8 +439,9 @@ final class WorkspaceModel {
                 guard action.operation == "patch", let old = action.changes.first, let remote = action.remote,
                       let desired = old.desired else { return }
                 var fields = remote.fields
-                for key in Set(old.original?.fields.keys.map { $0 } ?? []).union(desired.fields.keys)
-                where old.original?[key] != desired[key] {
+                var keys = Set(desired.fields.keys)
+                if let original = old.original { keys.formUnion(original.fields.keys) }
+                for key in keys where old.original?[key] != desired[key] {
                     fields[key] = desired[key]
                 }
                 action.changes = [SyncEdit(kind: old.kind, id: old.id, original: remote, desired: .object(fields))]
@@ -472,9 +473,9 @@ final class WorkspaceModel {
                 else { throw WorkspaceError.changed }
                 try itemStore.remove(queued.sequence, onlyUnsent: queued.id)
             } else if let edit = action.changes.first {
-                for edit in action.changes where edit.desired != nil {
+                for edit in action.changes {
+                    guard let intended = edit.desired?.fields else { continue }
                     let actual = try workspace.syncRecord(edit.kind, id: edit.id)
-                    let intended = edit.desired?.fields ?? [:]
                     let checked = action.operation == "patch" ? intended.filter { edit.original?[$0.key] != $0.value } : intended
                     guard checked.allSatisfy({ actual?[$0.key] == $0.value }) else { throw WorkspaceError.changed }
                 }
@@ -752,7 +753,7 @@ struct ReminderPlan {
 
     init(workspace: Workspace?, scope: String, pending: [UNNotificationRequest], now: Date) {
         let future = workspace?.upcomingReminders(at: now) ?? []
-        let wanted = Dictionary(uniqueKeysWithValues: future.map { ($0.id, $0.reminder ?? 0) })
+        let wanted = Dictionary(uniqueKeysWithValues: future.map { ($0.id, $0.reminderTime) })
         let unchanged = Set(pending.compactMap { request -> String? in
             guard request.content.userInfo["scope"] as? String == scope,
                   let time = request.content.userInfo["reminder"] as? Int64,
@@ -849,7 +850,7 @@ struct WorkspaceContent: View {
                 ContentUnavailableView {
                     Label("Couldn’t open your tasks", systemImage: "folder")
                 } description: {
-                    Text(model.error ?? model.accountIssue ?? "Open your workspace to see your tasks.")
+                    Text(openFailure)
                 } actions: {
                     Button("Try again", action: model.open)
                     if model.signedIn {
@@ -889,6 +890,10 @@ struct WorkspaceContent: View {
         } else {
             ContentUnavailableView("Task unavailable", systemImage: "checkmark.square")
         }
+    }
+
+    var openFailure: String {
+        model.error ?? model.accountIssue ?? "Open your workspace to see your tasks."
     }
 
     func useDevice() {
@@ -944,14 +949,19 @@ struct WorkspaceContent: View {
         }
     }
 
+    func keepEdit() { model.resolveItemConflict(keep: true) }
+    func takeCurrent() { model.resolveItemConflict(keep: false) }
+    func useLocal() { model.resolveConflict(useRemote: false) }
+    func useRemote() { model.resolveConflict(useRemote: true) }
+
     @ViewBuilder func reviewConflict(_ conflict: SyncAction) -> some View {
         Text("An edit needs your review.").foregroundStyle(.secondary)
         if let value = conflict.changes.first?.desired?["title"].text { Text("Your edit: " + value) }
         if let value = conflict.remote?["title"].text { Text("Current task: " + value) }
         if conflict.operation == "patch", conflict.remote != nil {
-            Button("Keep my edit") { model.resolveItemConflict(keep: true) }
+            Button("Keep my edit", action: keepEdit)
         }
-        Button("Use current version") { model.resolveItemConflict(keep: false) }
+        Button("Use current version", action: takeCurrent)
     }
 
     @ViewBuilder func accountActions() -> some View {
@@ -966,12 +976,16 @@ struct WorkspaceContent: View {
 
     @ViewBuilder func listOptions(_ list: TaskList, workspace: Workspace) -> some View {
         Picker("Sort tasks", selection: sortOrder(list)) {
-            ForEach(ListSort.allCases) { Text($0.label).tag($0) }
+            sortOptions
         }
         Menu("Move to group") {
             Button("No group", action: move(list, to: ""))
             groupOptions(list, groups: workspace.groups)
         }
+    }
+
+    var sortOptions: ForEach<[ListSort], String, some View> {
+        ForEach(ListSort.allCases) { Text($0.label).tag($0) }
     }
 
     func sortOrder(_ list: TaskList) -> Binding<ListSort> {
@@ -988,10 +1002,14 @@ struct WorkspaceContent: View {
         { model.selectToday(task.id) }
     }
 
+    var proposedTasks: [(TaskRecord, String)] {
+        model.workspace?.suggestions(now: model.now, dates: model.dates) ?? []
+    }
+
     func suggestions() -> some View {
         NavigationStack {
             List {
-                let proposed = model.workspace?.suggestions(now: model.now, dates: model.dates) ?? []
+                let proposed = proposedTasks
                 if proposed.isEmpty { Text("No more suggestions.").foregroundStyle(.secondary) }
                 ForEach(proposed, id: \.0.id, content: suggestion)
             }
@@ -1018,8 +1036,18 @@ struct WorkspaceContent: View {
         }
     }
 
+    var selectedView: String { navigation.selected ?? "today" }
+
+    func dayOrToday(_ date: Date?) -> String {
+        date.map(model.dates.day) ?? model.today
+    }
+
+    func completedRows(_ tasks: [TaskRecord]) -> ForEach<[TaskRecord], String, some View> {
+        ForEach(tasks) { row($0) }
+    }
+
     private func worklist(_ workspace: Workspace) -> some View {
-        let view = navigation.selected ?? "today"
+        let view = selectedView
         let list = workspace.lists.first { $0.id == view }
         let tasks = workspace.visibleTasks(view: view, sort: list?.sort ?? .manual, query: navigation.query,
                                            today: model.today, dates: model.dates)
@@ -1042,8 +1070,8 @@ struct WorkspaceContent: View {
             if model.conflict != nil {
                 Section("Review conflicting edits") {
                     Text("An edit was made on this device and on another device.")
-                    Button("Keep this device version") { model.resolveConflict(useRemote: false) }
-                    Button("Use synced version") { model.resolveConflict(useRemote: true) }
+                    Button("Keep this device version", action: useLocal)
+                    Button("Use synced version", action: useRemote)
                 }
             }
             conflictReview
@@ -1060,7 +1088,7 @@ struct WorkspaceContent: View {
                 }
             }
             if view == "upcoming" {
-                let tomorrow = model.dates.calendar.date(byAdding: .day, value: 1, to: model.now).map(model.dates.day) ?? model.today
+                let tomorrow = dayOrToday(model.dates.calendar.date(byAdding: .day, value: 1, to: model.now))
                 ForEach(["Overdue", "Today", "Tomorrow", "Later"], id: \.self) { section in
                     let rows = tasks.filter { task in
                         let day = task.scheduledDay(model.dates)
@@ -1074,7 +1102,7 @@ struct WorkspaceContent: View {
                 ForEach(tasks.filter { $0.completedAt == nil }) { row($0) }
                 if !done.isEmpty {
                     DisclosureGroup("Completed (\(done.count))", isExpanded: $navigation.showCompleted) {
-                        ForEach(done) { row($0) }
+                        completedRows(done)
                     }
                 }
             }
@@ -1173,6 +1201,10 @@ final class ListPrompts {
     var removing: TaskList?
     var deletingContents: TaskList?
 
+    func cancelCreation() { creating = nil }
+    func cancelRename() { renaming = nil }
+    func cancelDeletion() { deletingContents = nil }
+
     func begin(_ creation: Creation) {
         name = ""
         creating = creation
@@ -1221,7 +1253,7 @@ struct ListMenu: View {
             .alert(prompts.creating == .group ? "New group" : "New list",
                    isPresented: $prompts.creating.isPresented()) {
                 TextField("Name", text: $prompts.name)
-                Button("Cancel", role: .cancel) {}
+                Button("Cancel", role: .cancel, action: prompts.cancelCreation)
                 Button("Create", action: create).disabled(!hasText(prompts.name))
             }
             .alert("Rename list", isPresented: $prompts.renaming.isPresented(),
@@ -1246,7 +1278,7 @@ struct ListMenu: View {
 
     @ViewBuilder func renameActions(_ list: TaskList) -> some View {
         TextField("List name", text: $prompts.name)
-        Button("Cancel", role: .cancel) {}
+        Button("Cancel", role: .cancel, action: prompts.cancelRename)
         Button("Save name", action: saveName(list)).disabled(!hasText(prompts.name))
     }
 
@@ -1279,7 +1311,7 @@ struct ListMenu: View {
     }
 
     @ViewBuilder func deleteActions(_ list: TaskList) -> some View {
-        Button("Cancel", role: .cancel) {}
+        Button("Cancel", role: .cancel, action: prompts.cancelDeletion)
         Button("Delete list and tasks", role: .destructive, action: remove(list, to: nil))
     }
 

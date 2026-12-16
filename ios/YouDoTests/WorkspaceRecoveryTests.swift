@@ -106,7 +106,9 @@ final class WorkspaceRecoveryTests: XCTestCase {
             XCTAssertEqual(model.workspace, local)
 
             model.accountIssue = "Retrying"
-            model.resolveConflict(useRemote: true)
+            let view = WorkspaceContent(model: model, notifications: ReminderDelegate(),
+                                        navigation: WorkspaceNavigation(selection: "today"), started: .constant(true))
+            view.useRemote()
             XCTAssertNil(model.conflict)
             try await waitUntil { model.accountIssue == nil }
             XCTAssertEqual(model.workspace, remote)
@@ -179,6 +181,24 @@ extension WorkspaceRecoveryTests {
             XCTAssertNil(model.workspace)
             XCTAssertNil(model.accountIssue)
             XCTAssertTrue(model.signedIn)
+        }
+    }
+}
+
+extension WorkspaceRecoveryTests {
+    func testKeepLaterLocalEdit() async throws {
+        try await withAccount { model, store in
+            let local = RecoveryProtocol.workspace("Later edit")
+            try store.saveValue(AccountCache(revision: 2, base: Workspace(), workspace: local))
+            model.open()
+            try await waitUntil { model.conflict != nil }
+            let view = WorkspaceContent(model: model, notifications: ReminderDelegate(),
+                                        navigation: WorkspaceNavigation(selection: "today"), started: .constant(true))
+            view.useLocal()
+            XCTAssertNil(model.conflict)
+            try await waitUntil { try store.loadValue(AccountCache.self)?.revision == 3 }
+            XCTAssertEqual(model.workspace, local)
+            XCTAssertEqual(try store.loadValue(AccountCache.self)?.base, local)
         }
     }
 }
