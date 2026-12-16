@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import YouDo
 
@@ -97,5 +98,75 @@ final class WorkspaceActionTests: XCTestCase {
             model.togglePriority("removed")
             XCTAssertEqual(model.workspace, before)
         }
+    }
+}
+
+extension WorkspaceActionTests {
+    func testListMenuSelection() throws {
+        try withGuest { model in
+            @Bindable var prompts = ListPrompts()
+            let selection = Selection()
+            let selected = Binding<String?>(get: { selection.id }, set: { selection.id = $0 })
+            let menu = ListMenu(model: model, workspace: try XCTUnwrap(model.workspace),
+                                selected: selected, prompts: prompts)
+            menu.begin(.group)()
+            prompts.name = "Work"
+            menu.create()
+            XCTAssertEqual(model.workspace?.groups.first?.name, "Work")
+            XCTAssertNil(selection.id)
+            menu.begin(.list)()
+            XCTAssertTrue(prompts.name.isEmpty)
+            prompts.name = "New"
+            menu.create()
+            let list = try XCTUnwrap(model.workspace?.lists.first)
+            XCTAssertEqual(selection.id, list.id)
+            let creating = $prompts.creating.isPresented()
+            XCTAssertTrue(creating.wrappedValue)
+            creating.wrappedValue = false
+            XCTAssertNil(prompts.creating)
+            prompts.rename(list)
+            XCTAssertEqual(prompts.name, "New")
+            _ = menu.renameActions(list)
+            prompts.name = "Updated"
+            menu.saveName(list)()
+            XCTAssertEqual(model.workspace?.lists.first?.name, "Updated")
+            $prompts.renaming.isPresented().wrappedValue = false
+            XCTAssertNil(prompts.renaming)
+        }
+    }
+
+    func testListRemovalPrompts() throws {
+        try withGuest { model in
+            let id = try XCTUnwrap(model.createList("Home"))
+            let target = try XCTUnwrap(model.createList("Work"))
+            let workspace = try XCTUnwrap(model.workspace)
+            let list = try XCTUnwrap(workspace.lists.first)
+            @Bindable var prompts = ListPrompts()
+            let selection = Selection()
+            selection.id = id
+            let selected = Binding<String?>(get: { selection.id }, set: { selection.id = $0 })
+            let menu = ListMenu(model: model, workspace: workspace, selected: selected, prompts: prompts)
+            XCTAssertEqual(menu.destinations(for: list).map(\.id), [target])
+            prompts.removing = list
+            _ = menu.removalActions(list)
+            _ = menu.removalMessage(list)
+            menu.confirmDeletion(list)()
+            $prompts.removing.isPresented().wrappedValue = false
+            XCTAssertEqual(prompts.deletingContents, list)
+            XCTAssertEqual(model.workspace, workspace)
+            _ = menu.deleteActions(list)
+            _ = menu.deleteMessage(list)
+            menu.remove(list, to: nil)()
+            XCTAssertEqual(selection.id, "inbox")
+            model.undoEdit()
+            selection.id = id
+            menu.remove(list, to: target)()
+            XCTAssertEqual(selection.id, target)
+            XCTAssertEqual(model.workspace?.lists.map(\.id), [target])
+        }
+    }
+
+    @MainActor private final class Selection {
+        var id: String?
     }
 }

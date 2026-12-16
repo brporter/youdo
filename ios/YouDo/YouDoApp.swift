@@ -768,16 +768,10 @@ struct WorkspaceView: View {
     @State private var due = Date()
     @State private var query = ""
     @State private var showSuggestions = false
-    @State private var newItem: String?
-    @State private var itemName = ""
     @State private var showCompleted = false
     @State private var reopening: TaskRecord?
     @State private var showSignOut = false
     @State private var showDataSettings = false
-    @State private var listToRename: TaskList?
-    @State private var listToDelete: TaskList?
-    @State private var deleteContents: TaskList?
-    @State private var renameName = ""
     @FocusState private var captureFocused: Bool
 
     var body: some View {
@@ -799,7 +793,7 @@ struct WorkspaceView: View {
                 }
             } else if let workspace = model.workspace {
                 NavigationSplitView(preferredCompactColumn: $compactColumn) {
-                    sidebar(workspace)
+                    WorkspaceSidebar(model: model, workspace: workspace, selected: $selected)
                 } detail: {
                     NavigationStack {
                         worklist(workspace)
@@ -862,103 +856,6 @@ struct WorkspaceView: View {
             selected = task.listId
             compactColumn = .detail
             taskID = task.id
-        }
-    }
-
-    private func sidebar(_ workspace: Workspace) -> some View {
-        sidebarList(workspace)
-        .navigationTitle("Lists")
-        .toolbar {
-            Menu("Add", systemImage: "plus") {
-                Button("New list") { itemName = ""; newItem = "list" }
-                Button("New group") { itemName = ""; newItem = "group" }
-            }
-        }
-        .alert(newItem == "group" ? "New group" : "New list", isPresented: Binding(
-            get: { newItem != nil }, set: { if !$0 { newItem = nil } }
-        )) {
-            TextField("Name", text: $itemName)
-            Button("Cancel", role: .cancel) {}
-            Button("Create") {
-                if newItem == "group" {
-                    model.createGroup(itemName)
-                } else if let id = model.createList(itemName) {
-                    selected = id
-                }
-            }.disabled(!hasText(itemName))
-        }
-        .alert("Rename list", isPresented: Binding(
-            get: { listToRename != nil }, set: { if !$0 { listToRename = nil } }
-        ), presenting: listToRename) { list in
-            TextField("List name", text: $renameName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save name") {
-                model.renameList(list.id, to: renameName)
-            }.disabled(!hasText(renameName))
-        }
-        .confirmationDialog("Delete list?", isPresented: Binding(
-            get: { listToDelete != nil }, set: { if !$0 { listToDelete = nil } }
-        ), presenting: listToDelete) { list in
-            Button("Move tasks to Inbox") { removeList(list, moveTo: "inbox") }
-            ForEach(workspace.lists.filter { $0.id != list.id }) { target in
-                Button("Move tasks to \(target.name)") { removeList(list, moveTo: target.id) }
-            }
-            Button("Delete list and tasks", role: .destructive) { deleteContents = list }
-        } message: { list in
-            Text("Choose what happens to the tasks in \(list.name).")
-        }
-        .alert("Delete list and tasks?", isPresented: Binding(
-            get: { deleteContents != nil }, set: { if !$0 { deleteContents = nil } }
-        ), presenting: deleteContents) { list in
-            Button("Cancel", role: .cancel) {}
-            Button("Delete list and tasks", role: .destructive) { removeList(list, moveTo: nil) }
-        } message: { list in
-            Text("This will delete \(list.name) and every task in it.")
-        }
-    }
-
-    private func sidebarList(_ workspace: Workspace) -> some View {
-        List(selection: $selected) {
-            Section("Workspace") {
-                ForEach(Builtin.allCases) { view in
-                    NavigationLink(value: view.id) { Label(view.title, systemImage: view.icon) }
-                }
-                NavigationLink(value: "search") { Label("Search", systemImage: "magnifyingglass") }
-            }
-            Section("Lists") {
-                ForEach(workspace.lists.filter { $0.groupId.isEmpty }) { list in
-                    sidebarRow(list)
-                }
-                ForEach(workspace.groups) { group in
-                    DisclosureGroup(group.name) {
-                        ForEach(workspace.lists.filter { $0.groupId == group.id }) { list in
-                            sidebarRow(list)
-                        }
-                    }.contextMenu {
-                        Button("Ungroup lists") {
-                            model.ungroup(group.id)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func sidebarRow(_ list: TaskList) -> some View {
-        NavigationLink(value: list.id) { Text(list.name) }
-            .contextMenu { listActions(list) }
-    }
-
-    @ViewBuilder private func listActions(_ list: TaskList) -> some View {
-        Button("Rename list") { renameName = list.name; listToRename = list }
-        Button("Move list up") { model.moveList(list, direction: -1) }
-        Button("Move list down") { model.moveList(list, direction: 1) }
-        Button("Delete list", role: .destructive) { listToDelete = list }
-    }
-
-    private func removeList(_ list: TaskList, moveTo target: String?) {
-        if model.removeList(list.id, moveTo: target), selected == list.id {
-            selected = target ?? "inbox"
         }
     }
 
@@ -1138,5 +1035,173 @@ struct WorkspaceView: View {
             title = ""
             captureFocused = true
         }
+    }
+}
+
+@MainActor @Observable
+final class ListPrompts {
+    enum Creation { case list, group }
+
+    var creating: Creation?
+    var name = ""
+    var renaming: TaskList?
+    var removing: TaskList?
+    var deletingContents: TaskList?
+
+    func begin(_ creation: Creation) {
+        name = ""
+        creating = creation
+    }
+
+    func rename(_ list: TaskList) {
+        name = list.name
+        renaming = list
+    }
+}
+
+extension Binding {
+    func isPresented<T: Sendable>() -> Binding<Bool> where Value == T? {
+        Binding<Bool>(get: { wrappedValue != nil }, set: {
+            if !$0 { wrappedValue = nil }
+        })
+    }
+}
+
+struct WorkspaceSidebar: View {
+    let model: WorkspaceModel
+    let workspace: Workspace
+    @Binding var selected: String?
+    @State private var prompts = ListPrompts()
+
+    var body: ListMenu {
+        ListMenu(model: model, workspace: workspace, selected: $selected, prompts: prompts)
+    }
+}
+
+struct ListMenu: View {
+    let model: WorkspaceModel
+    let workspace: Workspace
+    @Binding var selected: String?
+    @Bindable var prompts: ListPrompts
+
+    var body: some View {
+        sidebarList(workspace)
+            .navigationTitle("Lists")
+            .toolbar {
+                Menu("Add", systemImage: "plus") {
+                    Button("New list", action: begin(.list))
+                    Button("New group", action: begin(.group))
+                }
+            }
+            .alert(prompts.creating == .group ? "New group" : "New list",
+                   isPresented: $prompts.creating.isPresented()) {
+                TextField("Name", text: $prompts.name)
+                Button("Cancel", role: .cancel) {}
+                Button("Create", action: create).disabled(!hasText(prompts.name))
+            }
+            .alert("Rename list", isPresented: $prompts.renaming.isPresented(),
+                   presenting: prompts.renaming, actions: renameActions)
+            .confirmationDialog("Delete list?", isPresented: $prompts.removing.isPresented(),
+                                presenting: prompts.removing, actions: removalActions, message: removalMessage)
+            .alert("Delete list and tasks?", isPresented: $prompts.deletingContents.isPresented(),
+                   presenting: prompts.deletingContents, actions: deleteActions, message: deleteMessage)
+    }
+
+    func begin(_ creation: ListPrompts.Creation) -> () -> Void {
+        { prompts.begin(creation) }
+    }
+
+    func create() {
+        if prompts.creating == .group {
+            model.createGroup(prompts.name)
+        } else if let id = model.createList(prompts.name) {
+            selected = id
+        }
+    }
+
+    @ViewBuilder func renameActions(_ list: TaskList) -> some View {
+        TextField("List name", text: $prompts.name)
+        Button("Cancel", role: .cancel) {}
+        Button("Save name", action: saveName(list)).disabled(!hasText(prompts.name))
+    }
+
+    func saveName(_ list: TaskList) -> () -> Void {
+        { model.renameList(list.id, to: prompts.name) }
+    }
+
+    @ViewBuilder func removalActions(_ list: TaskList) -> some View {
+        Button("Move tasks to Inbox", action: remove(list, to: "inbox"))
+        ForEach(destinations(for: list)) { target in
+            Button("Move tasks to \(target.name)", action: remove(list, to: target.id))
+        }
+        Button("Delete list and tasks", role: .destructive, action: confirmDeletion(list))
+    }
+
+    func destinations(for list: TaskList) -> [TaskList] {
+        workspace.lists.filter { $0.id != list.id }
+    }
+
+    func confirmDeletion(_ list: TaskList) -> () -> Void {
+        { prompts.deletingContents = list }
+    }
+
+    func removalMessage(_ list: TaskList) -> Text {
+        Text("Choose what happens to the tasks in \(list.name).")
+    }
+
+    @ViewBuilder func deleteActions(_ list: TaskList) -> some View {
+        Button("Cancel", role: .cancel) {}
+        Button("Delete list and tasks", role: .destructive, action: remove(list, to: nil))
+    }
+
+    func deleteMessage(_ list: TaskList) -> Text {
+        Text("This will delete \(list.name) and every task in it.")
+    }
+
+    func remove(_ list: TaskList, to target: String?) -> () -> Void {
+        {
+            if model.removeList(list.id, moveTo: target), selected == list.id {
+                selected = target ?? "inbox"
+            }
+        }
+    }
+
+    private func sidebarList(_ workspace: Workspace) -> some View {
+        List(selection: $selected) {
+            Section("Workspace") {
+                ForEach(Builtin.allCases) { view in
+                    NavigationLink(value: view.id) { Label(view.title, systemImage: view.icon) }
+                }
+                NavigationLink(value: "search") { Label("Search", systemImage: "magnifyingglass") }
+            }
+            Section("Lists") {
+                ForEach(workspace.lists.filter { $0.groupId.isEmpty }) { list in
+                    sidebarRow(list)
+                }
+                ForEach(workspace.groups) { group in
+                    DisclosureGroup(group.name) {
+                        ForEach(workspace.lists.filter { $0.groupId == group.id }) { list in
+                            sidebarRow(list)
+                        }
+                    }.contextMenu {
+                        Button("Ungroup lists") {
+                            model.ungroup(group.id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func sidebarRow(_ list: TaskList) -> some View {
+        NavigationLink(value: list.id) { Text(list.name) }
+            .contextMenu { listActions(list) }
+    }
+
+    @ViewBuilder private func listActions(_ list: TaskList) -> some View {
+        Button("Rename list") { prompts.rename(list) }
+        Button("Move list up") { model.moveList(list, direction: -1) }
+        Button("Move list down") { model.moveList(list, direction: 1) }
+        Button("Delete list", role: .destructive) { prompts.removing = list }
     }
 }

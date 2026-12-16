@@ -30,10 +30,21 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
     private var authorization: ASWebAuthenticationSession?
 
     typealias Browser = @MainActor (URL, String, String) async throws -> URL
+    typealias SessionFactory = @MainActor (
+        URL, ASWebAuthenticationSession.Callback, @escaping ASWebAuthenticationSession.CompletionHandler
+    ) -> ASWebAuthenticationSession
+    static let systemSession: SessionFactory = ASWebAuthenticationSession.init(url:callback:completionHandler:)
+    private let makeSession: SessionFactory
     private let browser: Browser?
     private let injectedSession: URLSession?
 
-    init(origin: URL, session: URLSession? = nil, browser: Browser? = nil) {
+    convenience init(origin: URL, session: URLSession? = nil, browser: Browser? = nil) {
+        self.init(origin: origin, session: session, browser: browser,
+                  makeSession: Self.systemSession)
+    }
+
+    init(origin: URL, session: URLSession? = nil, browser: Browser? = nil, makeSession: @escaping SessionFactory) {
+        self.makeSession = makeSession
         self.origin = origin
         self.injectedSession = session
         self.browser = browser
@@ -44,8 +55,12 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows).first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return Self.anchor(in: scenes.flatMap(\.windows))
+    }
+
+    static func anchor(in windows: [UIWindow]) -> ASPresentationAnchor {
+        windows.first(where: \.isKeyWindow) ?? ASPresentationAnchor()
     }
 
     func signIn(provider: String) async throws -> NativeCredential {
@@ -79,7 +94,7 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
         if let browser { return try await browser(url, host, path) }
         defer { authorization = nil }
         return try await withCheckedThrowingContinuation { (result: CheckedContinuation<URL, Error>) in
-            let session = ASWebAuthenticationSession(url: url, callback: .https(host: host, path: path)) {
+            let session = makeSession(url, .https(host: host, path: path)) {
                 callback, error in
                 if let callback { result.resume(returning: callback) }
                 else { result.resume(throwing: error ?? AccountError.invalidResponse) }

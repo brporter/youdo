@@ -115,6 +115,9 @@ struct TaskRecord: Codable, Equatable, Sendable, Identifiable {
         case recurrence = "repeat"
     }
 
+    var reminderTime: Int64 { reminder ?? 0 }
+    var completionTime: Int64 { completedAt ?? 0 }
+
     func scheduledDay(_ dates: TaskDates) -> String {
         if !due.isEmpty { return due }
         if let reminder, !reminderDelivered { return dates.day(Date(milliseconds: reminder)) }
@@ -127,6 +130,14 @@ extension Date {
     var milliseconds: Int64 { Int64((timeIntervalSince1970 * 1_000).rounded()) }
 }
 
+extension DateComponents {
+    var dayCount: Int { day ?? 0 }
+
+    var dayString: String {
+        String(format: "%04d-%02d-%02d", year ?? 0, month ?? 0, dayCount)
+    }
+}
+
 struct TaskDates {
     private(set) var calendar: Calendar
 
@@ -137,7 +148,11 @@ struct TaskDates {
 
     func day(_ date: Date) -> String {
         let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+        return parts.dayString
+    }
+
+    func optionalDay(_ date: Date?) -> String {
+        date.map(day) ?? ""
     }
 
     func parse(_ value: String) -> Date? {
@@ -161,7 +176,7 @@ struct TaskDates {
             }
             return next
         case .weekly:
-            let elapsed = calendar.dateComponents([.day], from: due, to: boundary).day ?? 0
+            let elapsed = calendar.dateComponents([.day], from: due, to: boundary).dayCount
             return calendar.date(byAdding: .day, value: (elapsed / 7 + 1) * 7, to: due)
         case .monthly:
             let anchor = task.anchorDay ?? calendar.component(.day, from: due)
@@ -194,7 +209,7 @@ extension Workspace {
         successor.anchorDay = original.anchorDay ?? dates.calendar.component(.day, from: due)
         successor.reminderDelivered = false
         successor.reminderDismissed = nil
-        let shift = dates.calendar.dateComponents([.day], from: due, to: next).day ?? 0
+        let shift = dates.calendar.dateComponents([.day], from: due, to: next).dayCount
         successor.reminder = original.reminder.flatMap {
             dates.calendar.date(byAdding: .day, value: shift, to: Date(milliseconds: $0))?.milliseconds
         }
@@ -219,8 +234,8 @@ extension Workspace {
     func upcomingReminders(at now: Date) -> [TaskRecord] {
         let limit = 60
         return Array(tasks.filter {
-            $0.completedAt == nil && ($0.reminder ?? 0) > now.milliseconds
-        }.sorted { ($0.reminder ?? 0) < ($1.reminder ?? 0) }.prefix(limit))
+            $0.completedAt == nil && $0.reminderTime > now.milliseconds
+        }.sorted { $0.reminderTime < $1.reminderTime }.prefix(limit))
     }
 
     func visibleTasks(view: String, sort: ListSort, query: String, today: String, dates: TaskDates) -> [TaskRecord] {
@@ -229,7 +244,7 @@ extension Workspace {
         case "upcoming": return self.tasks.filter { $0.completedAt == nil && !$0.scheduledDay(dates).isEmpty }
             .sorted { $0.scheduledDay(dates) < $1.scheduledDay(dates) }
         case "priority": return self.tasks.filter { $0.priority && $0.completedAt == nil }
-        case "completed": return self.tasks.filter { $0.completedAt != nil }.sorted { ($0.completedAt ?? 0) > ($1.completedAt ?? 0) }
+        case "completed": return self.tasks.filter { $0.completedAt != nil }.sorted { $0.completionTime > $1.completionTime }
         case "search":
             let term = searchKey(query)
             guard !term.isEmpty else { return [] }
@@ -253,7 +268,7 @@ extension Workspace {
 
     func suggestions(now: Date, dates: TaskDates) -> [(TaskRecord, String)] {
         let today = dates.day(now)
-        let yesterday = dates.calendar.date(byAdding: .day, value: -1, to: now).map(dates.day) ?? ""
+        let yesterday = dates.optionalDay(dates.calendar.date(byAdding: .day, value: -1, to: now))
         let reasons: [(String, (TaskRecord) -> Bool)] = [
             ("From yesterday", { $0.selectedDate == yesterday }),
             ("Overdue", { !$0.due.isEmpty && $0.due < today }),
