@@ -4,14 +4,7 @@ The `linux/amd64` image `youdo:vm` serves the React app and its Rust API on port
 
 ## Deploy from GitHub Container Registry
 
-The **Build and publish YouDo** workflow tests the frontend and backend and
-publishes the combined Linux amd64 image to `ghcr.io/brporter/youdo` on pushes to
-`main`. Main pushes publish a commit SHA tag and `latest`. Manual builds publish the SHA tag by default.
-
-CI publishes image candidates to GHCR. Copy the digest from the successful
-workflow summary into `youdo.app` in [shared/images.json](https://github.com/brporter/shared/blob/main/images.json).
-Merge a separate PR there to deploy. Publishing a tag leaves production unchanged.
-[Shared](https://github.com/brporter/shared) owns production Compose files, routes and rollback.
+After a verified PR merges into main, CI publishes `ghcr.io/brporter/youdo` with the merge SHA and `latest` tags. Use the digest in the workflow summary for a reproducible release.
 
 Each workflow run also provides
 a Docker archive for seven days. From a machine with access to the repository:
@@ -39,7 +32,7 @@ ssh shell.betaporter.dev 'sudo -n docker image load' < artifacts/youdo-linux-amd
 
 ## Start a new stack
 
-Render the stack from shared. Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials and account migration.
+Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials and account migration.
 
 - `POSTGRES_PASSWORD` is used by the database and the app.
 - `YOUDO_ACCESS_KEY` is optional and only used to assign the pre-account workspace to its owner during migration.
@@ -54,13 +47,9 @@ sudo docker compose logs --tail=50 app
 
 The Rust service applies its embedded database migrations on startup.
 
-## Shared Caddy
-
-The Azure DNS apex A record is an alias to the VM’s `shell-ip` public IP resource. The shared Caddyfile owns the YouDo routes. Use HTTPS for the browser and API. The public health routes return status codes only.
+## Check HTTPS and authentication
 
 ```sh
-sudo docker exec shared-caddy-1 caddy validate --config /etc/caddy/Caddyfile
-sudo docker exec shared-caddy-1 caddy reload --config /etc/caddy/Caddyfile
 curl -fsS https://getyoudo.com/ready
 curl -sS -o /dev/null -w '%{http_code}\n' https://getyoudo.com/api/workspace
 ```
@@ -75,11 +64,7 @@ YouDo saves edits locally first. It syncs shortly after edits and checks the ser
 
 ## Updates and backups
 
-Use the host release lock and change only the intended service. For an app
-update from `/opt/youdo`, verify the digest and revision, then set the digest in `.env`. Run
-`sudo docker compose pull app` followed by
-`sudo docker compose up -d --no-deps --wait app`.
-Check `/ready`, session access and telemetry before continuing.
+Use the approved image digest. Check `/ready`, session access and telemetry before continuing.
 
 Back up the database before production updates and on a regular schedule. For example, run this on the VM from `/opt/youdo`:
 
@@ -99,7 +84,5 @@ Signed-in owners can open a synced custom list, choose **List options → Share 
 
 ## Application telemetry
 
-Create the private shell-youdo network with the Shared stack before deploying.
-YOUDO_OTEL_ENABLED=1 exports traces and metrics to the private collector.
-YOUDO_BROWSER_TELEMETRY=1 enables browser reports. Grafana access and all
-monitoring infrastructure are managed independently in Shared.
+Set `YOUDO_OTEL_ENABLED=1` and configure `OTEL_EXPORTER_OTLP_ENDPOINT` for OTLP/HTTP metrics and traces.
+Set `YOUDO_BROWSER_TELEMETRY=1` to enable browser reports. See [telemetry](../../docs/telemetry.md).

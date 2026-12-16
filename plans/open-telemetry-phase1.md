@@ -16,7 +16,7 @@ This is an implementation plan. Work from the current checkout, starting with th
 
 ~~~text
 Browser / iOS
-  └─ HTTPS getyoudo.com → existing shared Caddy on web
+  └─ HTTPS getyoudo.com → reverse proxy
        ├─ ordinary site, /api/*, /auth/* → youdo:8080 (Axum)
        └─ /admin/telemetry[/...] → youdo-dashboard-gate:8080
               ├─ authorization subrequest → youdo-auth:8081/internal/dashboard-auth
@@ -362,7 +362,7 @@ Populate `operation` from the closed enum plus All. Use All by default. Keep the
 
 ### Production budget
 
-Read-only inventory of shell.betaporter.dev on 2026-12-14: 2 CPUs, 3.8 GiB RAM, about 2.3 GiB available, no swap, 29 GiB root disk with 16 GiB free. Compose v5.8.0. Shared Caddy v2.11.4 mounts `/opt/shared/Caddyfile` as a single file and joins external network `web`. The app and PostgreSQL use project `youdo` in `/opt/youdo`. Recheck before deployment. These observations are a starting point, not reserved capacity.
+The initial budget assumed two CPUs, 3.8 GiB RAM and 16 GiB free disk. Recheck capacity before deployment.
 
 | Service | Initial memory limit | CPU cap | Persistent data |
 | --- | ---: | ---: | --- |
@@ -372,7 +372,7 @@ Read-only inventory of shell.betaporter.dev on 2026-12-14: 2 CPUs, 3.8 GiB RAM, 
 | prometheus | 256 MiB | 0.25 | dedicated volume, 7d or 1GB retention |
 | tempo | 512 MiB | 0.35 | dedicated volume for WAL and blocks, 24h retention |
 
-Use Compose `mem_limit`, `cpus`, rotated Docker logs, read-only configuration mounts, restart unless-stopped, and explicit Watchtower opt-out for each added service. Start Collector memory limiter below its cap, e.g. 120 MiB hard, 24 MiB spike and 1s interval. Use a pinned supported monolithic Tempo build with local storage and retention compaction enabled. Inspect required writable paths and set volume ownership for the actual image users. Pin all service images by tested tag and digest in version control, including the gate. Disable automatic analytics and nonessential background tasks. Configure finite timeouts, concurrency, search windows and maximum samples. No shared PostgreSQL credentials in Grafana. Use a new Grafana volume and dedicated secret material.
+Use Compose `mem_limit`, `cpus`, rotated Docker logs, read-only configuration mounts, restart unless-stopped, and immutable image digests. Start Collector memory limiter below its cap, e.g. 120 MiB hard, 24 MiB spike and 1s interval. Use a pinned supported monolithic Tempo build with local storage and retention compaction enabled. Inspect required writable paths and set volume ownership for the actual image users. Pin all service images by tested tag and digest in version control, including the gate. Disable automatic analytics and nonessential background tasks. Configure finite timeouts, concurrency, search windows and maximum samples. No shared PostgreSQL credentials in Grafana. Use a new Grafana volume and dedicated secret material.
 
 Retention time is not a disk limit. At sustained 1 RPS, 86,400 traces/day × 8 spans × 500 stored bytes is about 346 MB/day before indexes and WAL. Measure actual compression, user traffic, polling, dashboard checks and peak load. Budget at most 3 GiB for Tempo including WAL and compaction headroom. Use a filesystem quota or separate bounded filesystem where available. Monitor root free space and service restarts externally. Plan an operator check and automatic protective shutdown of trace ingestion before the filesystem reaches 5 GiB free. Keep site and PostgreSQL running. Document restart and data-gap behavior. Never delete the database volume or manually prune active trace blocks.
 
@@ -488,56 +488,9 @@ cargo +1.99.1 llvm-cov --locked --manifest-path backend/Cargo.toml --summary-onl
 
 Implement the final command as part of this work. Use a trap that removes only this invocation's disposable project and volumes. Never tear down a named developer or VM project. Keep tests deterministic with readiness polling and bounded deadlines. No fixed sleep as proof of readiness. Browser lines and functions and Rust lines must remain at 100%. Keep live-service tests separate from fast unit tests. Add CI checks before publishing the app. Avoid cache-dependent builds. The current Dockerfile copies `src`, backend sources and migrations, while `.dockerignore` excludes deployment files. Package versioned configuration separately. Never embed VM secrets in the image.
 
-## 10. Release to shell.betaporter.dev
+## 10. Release
 
-The current GitHub workflow builds and pushes the combined app image from main. Watchtower can replace the app automatically. It does **not** copy the VM Compose file, Caddyfile, Grafana dashboard or service configuration. Deliver a separately versioned configuration bundle from the same SHA, plus an operator script or explicit commands for installing it. The script must be safe to rerun, compare the desired SHA to the actual running image, verify the deployment path and avoid modifying unrelated stacks.
-
-### Preflight and staging
-
-1. Pick a release SHA that passed all gates. Before publishing an image that can run migrations, record the running app SHA/digest, Compose project paths, actual shared Caddy config path, database migration version, sync mode, free memory and disk. Confirm the host has no subnet conflicts. Back up PostgreSQL with a restricted `pg_dump -Fc`, check the archive and rehearse restoration in isolation. Keep the archive on the VM in a protected directory. Back up both Compose and shared Caddy config and the root-only environment file. Never print secrets into CI or chat. Pin the current app digest and set `YOUDO_WATCHTOWER=false` in the protected VM environment, recreate only the app and verify its label before the main push. Coordinate the maintenance window with the operator.
-2. Include the versioned `deploy/vm/docker-compose.yml`, `telemetry/`, example settings, reviewed getyoudo.com stanza, release manifest and checksums. Explicitly exclude live .env files, keys, dumps and generated volumes. A reproducible local packaging command is:
-
-~~~sh
-release_sha=$(git rev-parse HEAD)
-git archive --format=tar.gz --output="/tmp/youdo-telemetry-$release_sha.tgz" \
-  "$release_sha:deploy/vm" docker-compose.yml telemetry .env.example Caddyfile README.md
-shasum -a 256 "/tmp/youdo-telemetry-$release_sha.tgz"
-scp "/tmp/youdo-telemetry-$release_sha.tgz" shell.betaporter.dev:
-~~~
-
-3. Verify checksum on the host. Extract to a private staging directory. Review differences with the live files. Install the Compose file and `telemetry/` under `/opt/youdo`, preserving project name, existing services, network aliases and `youdo_pgdata`. Keep a dated prior configuration for rollback. Merge only new variables into the protected environment. Use an operator-generated Grafana secret with limited read access. Mount it as a file available to the Grafana runtime UID, never commit it. Test file permissions. Do not overwrite the shared Caddyfile with the repository's example.
-4. Use Compose profile `telemetry` for new services and keep current unprofiled app/db operation functional. Set service names `collector`, `prometheus`, `tempo`, `grafana`, `dashboard-gate`. Attach explicit alias `youdo-dashboard-gate` on web. Gate config and Grafana data sources must use exactly these names. No application dependency on telemetry readiness. Validate `docker compose --profile telemetry config --quiet`. Pull pinned images. Use an ephemeral private probe container for distroless images without a shell. Confirm no unexpected public ports and no other Caddy host matches the prefix.
-5. Start telemetry services with dashboard authorization closed. Use these commands in `/opt/youdo` after staging configuration. Install a working health probe for each service, or run explicit readiness probes after Compose returns.
-
-~~~sh
-sudo docker compose --profile telemetry pull collector prometheus tempo grafana dashboard-gate
-sudo docker compose --profile telemetry up -d --wait collector prometheus tempo grafana dashboard-gate
-sudo docker compose --profile telemetry ps
-~~~
-
-### Activate and verify
-
-1. Set `YOUDO_IMAGE=ghcr.io/brporter/youdo:<verified SHA>`, export on, browser reporting off, gate disabled. Use `sudo docker compose pull app` then `sudo docker compose up -d --no-deps --wait app`. Verify the container OCI revision, migration success, default false roles, singleton counter, current sync mode and public readiness. Check span and metric arrival privately. If migrations fail, stop and apply the recovery procedure below.
-2. Enable the gate's private listener and browser reports through the respective flags. Recreate only the app. Confirm the gate denies a request without a valid session before exposing its route. Only grant a role if a verified administrator account has been designated. Never guess the first admin. Verify normal provider sign-in remains functional.
-3. Update only the getyoudo.com block in the actual `/opt/shared/Caddyfile`. Preserve its other sites and tunnel rules. Validate a candidate in the same Caddy version and environment. The host uses a single-file bind mount. Write the validated contents into the existing mounted file in place, verify the container sees the same bytes, validate the live file and reload. Restore the previous contents immediately on failure. Avoid restarting the shared proxy or unrelated services.
-
-~~~sh
-sudo docker exec shared-caddy-1 caddy validate --config /etc/caddy/Caddyfile
-sudo docker exec shared-caddy-1 caddy reload --config /etc/caddy/Caddyfile
-curl -fsS -D - -o /dev/null https://getyoudo.com/ready
-curl -sS -D - -o /dev/null https://getyoudo.com/api/workspace
-curl -sS -D - -o /dev/null https://getyoudo.com/admin/telemetry/
-~~~
-
-4. Check `/`, assets, `/health`, `/ready`, `/api/session` for 200 and protected workspace for anonymous 401. Confirm one valid, different request ID per backend response. Anonymous dashboard navigation should redirect to the fixed landing page or return 401 for non-navigation clients. Verify the new release in a clean browser. Test a normal user, then an explicitly approved admin via a configured provider. Verify all panels, data-source reads, browser reporting and a real trace lookup from the anonymous workspace response. Verify a previously authenticated session loses access on revocation using a designated test admin. Avoid destructive operations on live workspaces. Record any checks blocked by unavailable test identities.
-5. Monitor memory, disk, app latency, database connections, ingestion, dropped data and proxy failures during a representative traffic window. Verify the gate remains closed during Grafana restarts. Record release and config SHAs, image digests, subnet choices, backup timestamp, migration number, profile, tested role outcomes and timing results in a restricted deployment record. Restore the prior app update policy after verifying the corresponding latest image and compatibility. Keep the telemetry stack pinned. The current item-sync rollout flags remain independent.
-
-### Rollback and failure handling
-
-- **Authorization issue:** immediately replace just the dashboard handle with a 403/404, validate and reload the shared proxy. Stop the dedicated gate too. Revoke affected roles and investigate before reopening. Leave normal YouDo traffic routed to the app.
-- **Resource or exporter issue:** disable browser reporting and OTel, recreate only the app, verify readiness, then stop the telemetry services as needed. Preserve volumes. Keep correlation IDs active. No application request should wait on a telemetry outage.
-- **Application regression:** restore the known-good image digest, flags and compatible Compose files. Rehearse the previous binary against a disposable migrated database first. SQLx may reject an applied migration absent from the older binary. Prepare a rollback build from the previous app with migration 0008 included before rollout. Prefer that compatible image if required. Keep the additive schema and signup total. Never delete migration history or restore an old dump over newer user data as routine rollback.
-- **Configuration regression:** restore the previous reviewed bundle and shared site stanza, validate and reload. Preserve all database and telemetry volumes. Never run `docker compose down -v` on this VM. Verify site, API, other shared hosts and dashboard denial after rollback.
+The current [container instructions](../deploy/vm/README.md) supersede the original host rollout plan. Verify the image digest, migration compatibility, telemetry settings and health endpoints before updating an installation.
 
 ## 11. Completion evidence
 
