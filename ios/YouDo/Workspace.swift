@@ -115,6 +115,9 @@ struct TaskRecord: Codable, Equatable, Sendable, Identifiable {
         case recurrence = "repeat"
     }
 
+    var reminderTime: Int64 { reminder ?? 0 }
+    var completionTime: Int64 { completedAt ?? 0 }
+
     func scheduledDay(_ dates: TaskDates) -> String {
         if !due.isEmpty { return due }
         if let reminder, !reminderDelivered { return dates.day(Date(milliseconds: reminder)) }
@@ -127,6 +130,14 @@ extension Date {
     var milliseconds: Int64 { Int64((timeIntervalSince1970 * 1_000).rounded()) }
 }
 
+extension DateComponents {
+    var dayCount: Int { day ?? 0 }
+
+    var dayString: String {
+        String(format: "%04d-%02d-%02d", year ?? 0, month ?? 0, dayCount)
+    }
+}
+
 struct TaskDates {
     private(set) var calendar: Calendar
 
@@ -137,7 +148,11 @@ struct TaskDates {
 
     func day(_ date: Date) -> String {
         let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+        return parts.dayString
+    }
+
+    func optionalDay(_ date: Date?) -> String {
+        date.map(day) ?? ""
     }
 
     func parse(_ value: String) -> Date? {
@@ -161,7 +176,7 @@ struct TaskDates {
             }
             return next
         case .weekly:
-            let elapsed = calendar.dateComponents([.day], from: due, to: boundary).day ?? 0
+            let elapsed = calendar.dateComponents([.day], from: due, to: boundary).dayCount
             return calendar.date(byAdding: .day, value: (elapsed / 7 + 1) * 7, to: due)
         case .monthly:
             let anchor = task.anchorDay ?? calendar.component(.day, from: due)
@@ -194,7 +209,7 @@ extension Workspace {
         successor.anchorDay = original.anchorDay ?? dates.calendar.component(.day, from: due)
         successor.reminderDelivered = false
         successor.reminderDismissed = nil
-        let shift = dates.calendar.dateComponents([.day], from: due, to: next).day ?? 0
+        let shift = dates.calendar.dateComponents([.day], from: due, to: next).dayCount
         successor.reminder = original.reminder.flatMap {
             dates.calendar.date(byAdding: .day, value: shift, to: Date(milliseconds: $0))?.milliseconds
         }
@@ -212,5 +227,97 @@ extension Workspace {
         tasks[index].completedAt = nil
         tasks[index].successorId = nil
         if let successor { tasks.removeAll { $0.id == successor } }
+    }
+}
+
+extension Workspace {
+    func upcomingReminders(at now: Date) -> [TaskRecord] {
+        let limit = 60
+        return Array(tasks.filter {
+            $0.completedAt == nil && $0.reminderTime > now.milliseconds
+        }.sorted { $0.reminderTime < $1.reminderTime }.prefix(limit))
+    }
+
+    func visibleTasks(view: String, sort: ListSort, query: String, today: String, dates: TaskDates) -> [TaskRecord] {
+        switch view {
+        case "today": return self.tasks.filter { $0.selectedDate == today }
+        case "upcoming": return self.tasks.filter { $0.completedAt == nil && !$0.scheduledDay(dates).isEmpty }
+            .sorted { $0.scheduledDay(dates) < $1.scheduledDay(dates) }
+        case "priority": return self.tasks.filter { $0.priority && $0.completedAt == nil }
+        case "completed": return self.tasks.filter { $0.completedAt != nil }.sorted { $0.completionTime > $1.completionTime }
+        case "search":
+            let term = searchKey(query)
+            guard !term.isEmpty else { return [] }
+            return self.tasks.filter { task in ([task.title, task.notes] + task.steps.map(\.title)).contains {
+                searchKey($0).contains(term)
+            } }
+        default:
+            let tasks = self.tasks.filter { $0.listId == view }
+            switch sort {
+            case .manual: return tasks
+            case .date: return tasks.sorted { ($0.due.isEmpty ? "9999-99-99" : $0.due) < ($1.due.isEmpty ? "9999-99-99" : $1.due) }
+            case .priority: return tasks.sorted { $0.priority && !$1.priority }
+            case .title: return tasks.sorted { $0.title.localizedCompare($1.title) == .orderedAscending }
+            }
+        }
+    }
+
+    private func searchKey(_ value: String) -> String {
+        value.split(whereSeparator: \.isWhitespace).joined(separator: " ").localizedLowercase
+    }
+
+    func suggestions(now: Date, dates: TaskDates) -> [(TaskRecord, String)] {
+        let today = dates.day(now)
+        let yesterday = dates.optionalDay(dates.calendar.date(byAdding: .day, value: -1, to: now))
+        let reasons: [(String, (TaskRecord) -> Bool)] = [
+            ("From yesterday", { $0.selectedDate == yesterday }),
+            ("Overdue", { !$0.due.isEmpty && $0.due < today }),
+            ("Due today", { $0.due == today }),
+            ("Priority", { $0.priority })
+        ]
+        var eligible = self.tasks.filter { $0.completedAt == nil && $0.selectedDate != today }
+        return reasons.flatMap { reason, matches in
+            let found = eligible.filter(matches)
+            eligible.removeAll(where: matches)
+            return found.map { ($0, reason) }
+        }
+    }
+}
+
+extension Workspace {
+    mutating func ungroup(_ group: String) {
+        groups.removeAll { $0.id == group }
+        for index in lists.indices where lists[index].groupId == group {
+            lists[index].groupId = ""
+        }
+    }
+
+    mutating func moveList(_ list: TaskList, direction: Int) {
+        let siblings = lists.indices.filter { lists[$0].groupId == list.groupId }
+        guard let position = siblings.firstIndex(where: { lists[$0].id == list.id }),
+              siblings.indices.contains(position + direction) else { return }
+        lists.swapAt(siblings[position], siblings[position + direction])
+    }
+
+    mutating func removeList(_ id: String, moveTo target: String?) {
+        if let target {
+            for index in tasks.indices where tasks[index].listId == id {
+                tasks[index].listId = target
+            }
+        } else {
+            tasks.removeAll { $0.listId == id }
+        }
+        lists.removeAll { $0.id == id }
+    }
+
+    func newTask(_ title: String, in view: String, today: String, due: String) -> TaskRecord? {
+        let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasText(value) else { return nil }
+        var task = TaskRecord(title: value)
+        if view == "today" { task.selectedDate = today }
+        if view == "priority" { task.priority = true }
+        if view == "upcoming" { task.due = due }
+        if lists.contains(where: { $0.id == view }) { task.listId = view }
+        return task
     }
 }

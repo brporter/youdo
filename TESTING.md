@@ -151,5 +151,14 @@ includes both the item sync unit tests and the existing workspace UI tests.
 
 ## OpenTelemetry
 
-The server integration tests cover OTLP export and failures. Run npm run
-coverage for browser telemetry. Shared owns dashboard tests and provisioning.
+The server integration tests cover OTLP export and failures. Run
+`npm run coverage` for browser telemetry.
+
+## Pull request coverage
+
+The Verify check requires every browser, Rust and native app line to be covered.
+Run `npm run coverage` and `npm run test:ui` with the browser dependencies
+installed. Use the Rust command in `.github/workflows/verify.yml` with a disposable
+PostgreSQL database. With Xcode selected, run `bash scripts/test-ios.sh` or
+supply a simulator UDID. The script runs the YouDoTests target and checks every
+app Swift file against the Xcode coverage report.

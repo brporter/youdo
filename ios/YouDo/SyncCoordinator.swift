@@ -154,8 +154,9 @@ actor SyncCoordinator {
                 Part(index: index, bytes: chunk.count,
                      sha256: SHA256.hash(data: chunk).map { String(format: "%02x", $0) }.joined())
             }
-            var counts = ["groups": 0, "lists": 0, "tasks": 0]
+            var counts = [String: Int]()
             for changed in action.changes { counts[changed.kind.collection, default: 0] += 1 }
+            for kind in SyncKind.allCases where counts[kind.collection] == nil { counts[kind.collection] = 0 }
             let manifest = Manifest(operation: upload.operation, transferId: action.id, expectedHead: upload.expectedHead,
                                     bytes: source.count, parts: parts, counts: counts)
             let started = try await transport.request(["uploads"], method: "POST", body: encoder.encode(manifest),

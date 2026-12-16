@@ -52,10 +52,10 @@ struct SyncReplica: Sendable {
             return left == right ? a.id < b.id : left < right
         }
         var records = Dictionary(grouping: sorted, by: { $0.kind.collection }).mapValues { $0.compactMap(\.value) }
-        for kind in SyncKind.allCases where records[kind.collection] == nil { records[kind.collection] = [] }
+        func items(for kind: SyncKind) -> [SyncValue] { records[kind.collection] ?? [] }
         for action in actions {
             for edit in action.changes {
-                var items = records[edit.kind.collection, default: []]
+                var items = items(for: edit.kind)
                 let index = items.firstIndex { $0["id"].text == edit.id }
                 if let desired = edit.desired {
                     if let index, let original = edit.original {
@@ -72,7 +72,7 @@ struct SyncReplica: Sendable {
             }
             if action.operation == "moveBefore", let edit = action.changes.first {
                 let ids = action.fields["order"]?.items.compactMap(\.text) ?? []
-                var items = records[edit.kind.collection, default: []]
+                var items = items(for: edit.kind)
                 let slots = items.indices.filter { index in items[index]["id"].text.map(ids.contains) == true }
                 let recordsByID = Dictionary(uniqueKeysWithValues: slots.compactMap { index in
                     items[index]["id"].text.map { ($0, items[index]) }
@@ -81,6 +81,7 @@ struct SyncReplica: Sendable {
                 records[edit.kind.collection] = items
             }
         }
+        for kind in SyncKind.allCases where records[kind.collection] == nil { records[kind.collection] = [] }
         return records
     }
 
@@ -94,7 +95,7 @@ struct AccountSyncStore: Sendable {
     var scope = "personal"
 
     private enum Table: Int32 { case baseline, nodes, metadata, actions, staging, settings, tombstones }
-    private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     func initialize() throws {
         try backing.withDatabase { db in
@@ -276,9 +277,8 @@ struct AccountSyncStore: Sendable {
     private func put<T: Encodable>(_ db: OpaquePointer?, _ table: Table, _ id: String, _ value: T, sequence: Int64 = 0) throws {
         let key = digest(id)
         let data = try JSONEncoder().encode(value)
-        guard let payload = try AES.GCM.seal(data, using: backing.key, authenticating: context(table, key)).combined else {
-            throw WorkspaceError.storage
-        }
+        let box = try AES.GCM.seal(data, using: backing.key, authenticating: context(table, key))
+        let payload = try GuestStore.combinedPayload(box)
         try statement(db, """
             INSERT INTO account_sync(scope,category,lookup,sequence,payload) VALUES(?,?,?,?,?)
             ON CONFLICT(scope,category,lookup) DO UPDATE SET sequence=excluded.sequence,payload=excluded.payload
@@ -323,7 +323,7 @@ struct AccountSyncStore: Sendable {
 
     private func bind(_ stmt: OpaquePointer?, _ column: Int32, _ data: Data) throws {
         let status = data.withUnsafeBytes { bytes in
-            sqlite3_bind_blob(stmt, column, bytes.baseAddress, Int32(bytes.count), transient)
+            sqlite3_bind_blob(stmt, column, bytes.baseAddress, Int32(bytes.count), Self.transient)
         }
         guard status == SQLITE_OK else { throw WorkspaceError.storage }
     }

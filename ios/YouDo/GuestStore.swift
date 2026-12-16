@@ -65,8 +65,8 @@ struct GuestStore: Sendable {
 
     func saveValue<T: Encodable>(_ value: T) throws {
         let bytes = try JSONEncoder().encode(value)
-        guard let ciphertext = try AES.GCM.seal(bytes, using: key, authenticating: Self.context).combined
-        else { throw WorkspaceError.storage }
+        let box = try AES.GCM.seal(bytes, using: key, authenticating: Self.context)
+        let ciphertext = try Self.combinedPayload(box)
         try withDatabase { database in
             guard sqlite3_exec(database, """
                 CREATE TABLE IF NOT EXISTS guest_workspace (
@@ -93,6 +93,12 @@ struct GuestStore: Sendable {
         }
     }
 
+    // Both stores persist the combined nonce, ciphertext and tag as one blob.
+    static func combinedPayload(_ box: AES.GCM.SealedBox) throws -> Data {
+        guard let payload = box.combined else { throw WorkspaceError.storage }
+        return payload
+    }
+
     func withDatabase<T>(_ work: (OpaquePointer?) throws -> T) throws -> T {
         var db: OpaquePointer?
         let status = sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
@@ -108,7 +114,8 @@ struct GuestStore: Sendable {
             kSecAttrService as String: "com.getyoudo.workspace",
             kSecAttrAccount as String: account == "guest" ? "guest-device-key" : "device-key-\(account)"
         ]
-        let lookup = identity.merging([kSecReturnData as String: true]) { _, new in new }
+        var lookup = identity
+        lookup[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(lookup as CFDictionary, &result)
         if status == errSecSuccess, let data = result as? Data, data.count == 32 {
@@ -116,10 +123,9 @@ struct GuestStore: Sendable {
         }
         guard status == errSecItemNotFound, !existingStore else { throw WorkspaceError.storage }
         let key = SymmetricKey(size: .bits256)
-        let item = identity.merging([
-            kSecValueData as String: key.withUnsafeBytes { Data($0) },
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        ]) { _, new in new }
+        var item = identity
+        item[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let inserted = SecItemAdd(item as CFDictionary, nil)
         if inserted == errSecDuplicateItem { return try deviceKey(account: account, existingStore: true) }
         guard inserted == errSecSuccess else { throw WorkspaceError.storage }

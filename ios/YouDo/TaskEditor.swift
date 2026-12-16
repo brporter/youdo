@@ -1,92 +1,159 @@
 import SwiftUI
 
+@Observable
+final class TaskDraft {
+    let baseline: TaskRecord
+    var task: TaskRecord
+    var stepTitle = ""
+    var confirmRemoval = false
+
+    init(_ task: TaskRecord) {
+        self.baseline = task
+        self.task = task
+    }
+
+    func addStep() {
+        task.steps.append(TaskStep(title: stepTitle.trimmingCharacters(in: .whitespacesAndNewlines)))
+        stepTitle = ""
+    }
+
+    func deleteSteps(at offsets: IndexSet) {
+        task.steps.remove(atOffsets: offsets)
+    }
+
+    func requestRemoval() { confirmRemoval = true }
+}
+
 struct TaskEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var baseline: TaskRecord
-    @State private var draft: TaskRecord
-    @State private var stepTitle = ""
-    @State private var confirmRemoval = false
-    let task: TaskRecord
+    @State private var draft: TaskDraft
     let lists: [TaskList]
     let today: String
     let model: WorkspaceModel
 
     init(task: TaskRecord, lists: [TaskList], today: String, model: WorkspaceModel) {
-        self.task = task
         self.lists = lists
         self.today = today
         self.model = model
-        _baseline = State(initialValue: task)
-        _draft = State(initialValue: task)
+        _draft = State(initialValue: TaskDraft(task))
+    }
+
+    var body: TaskEditorForm {
+        TaskEditorForm(draft: draft, lists: lists, today: today, model: model,
+                       refresh: model.refreshReminders, close: dismiss.callAsFunction)
+    }
+}
+
+struct TaskEditorForm: View {
+    @Bindable var draft: TaskDraft
+    let lists: [TaskList]
+    let today: String
+    let model: WorkspaceModel
+    let refresh: (Bool) -> Void
+    let close: () -> Void
+
+    var selectedToday: Binding<Bool> {
+        Binding(get: { draft.task.selectedDate == today }, set: { draft.task.selectedDate = $0 ? today : "" })
+    }
+
+    var hasDueDate: Binding<Bool> {
+        Binding(get: { !draft.task.due.isEmpty }, set: {
+            draft.task.due = $0 ? today : ""
+            if !$0 { draft.task.recurrence = .none }
+        })
+    }
+
+    var dueDate: Binding<Date> {
+        Binding(get: { model.dates.parse(draft.task.due) ?? Date() }, set: {
+            draft.task.due = model.dates.day($0)
+            draft.task.anchorDay = nil
+        })
+    }
+
+    var hasReminder: Binding<Bool> {
+        Binding(get: { draft.task.reminder != nil }, set: {
+            let hour: TimeInterval = 3600
+            draft.task.reminder = $0 ? Date().addingTimeInterval(hour).milliseconds : nil
+        })
+    }
+
+    func reminderDate(_ reminder: Int64) -> Binding<Date> {
+        Binding(get: { Date(milliseconds: reminder) }, set: { draft.task.reminder = $0.milliseconds })
     }
 
     var body: some View {
         Form {
             Section("Task") {
-                TextField("Task title", text: $draft.title)
-                Toggle("Priority", isOn: $draft.priority)
-                Toggle("Show in Today", isOn: Binding(get: { draft.selectedDate == today }, set: { draft.selectedDate = $0 ? today : "" }))
-                Picker("List", selection: $draft.listId) {
+                TextField("Task title", text: $draft.task.title)
+                Toggle("Priority", isOn: $draft.task.priority)
+                Toggle("Show in Today", isOn: selectedToday)
+                Picker("List", selection: $draft.task.listId) {
                     Text("Inbox").tag("inbox")
-                    ForEach(lists) { Text($0.name).tag($0.id) }
+                    listOptions
                 }
-                TextField("Notes", text: $draft.notes, axis: .vertical)
+                TextField("Notes", text: $draft.task.notes, axis: .vertical)
             }
             Section("Steps") {
-                ForEach($draft.steps) { $step in
-                    Toggle(isOn: $step.done) { TextField("Step", text: $step.title) }
-                }.onDelete { draft.steps.remove(atOffsets: $0) }
-                TextField("New step", text: $stepTitle)
-                Button("Add step") {
-                    draft.steps.append(TaskStep(title: stepTitle.trimmingCharacters(in: .whitespacesAndNewlines)))
-                    stepTitle = ""
-                }.disabled(!hasText(stepTitle))
+                ForEach($draft.task.steps, content: stepRow).onDelete(perform: deleteSteps)
+                TextField("New step", text: $draft.stepTitle)
+                Button("Add step", action: addStep).disabled(!hasText(draft.stepTitle))
             }
             Section("Schedule") {
-                Toggle("Due date", isOn: Binding(get: { !draft.due.isEmpty }, set: {
-                    draft.due = $0 ? today : ""
-                    if !$0 { draft.recurrence = .none }
-                }))
-                if !draft.due.isEmpty {
-                    DatePicker("Due", selection: Binding(get: { model.dates.parse(draft.due) ?? Date() }, set: {
-                        draft.due = model.dates.day($0)
-                        draft.anchorDay = nil
-                    }), displayedComponents: .date)
-                    Picker("Repeat", selection: $draft.recurrence) {
-                        ForEach(Recurrence.allCases) { Text($0.label).tag($0) }
+                Toggle("Due date", isOn: hasDueDate)
+                if hasDueDate.wrappedValue {
+                    DatePicker("Due", selection: dueDate, displayedComponents: .date)
+                    Picker("Repeat", selection: $draft.task.recurrence) {
+                        repeatOptions
                     }
                 }
-                Toggle("Reminder", isOn: Binding(get: { draft.reminder != nil }, set: {
-                    draft.reminder = $0 ? Date().addingTimeInterval(3600).milliseconds : nil
-                }))
-                if let reminder = draft.reminder {
-                    DatePicker("Remind me", selection: Binding(get: { Date(milliseconds: reminder) }, set: {
-                        draft.reminder = $0.milliseconds
-                    }))
+                Toggle("Reminder", isOn: hasReminder)
+                if let reminder = draft.task.reminder {
+                    DatePicker("Remind me", selection: reminderDate(reminder))
                 }
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }
-            Button("Delete task", role: .destructive) { confirmRemoval = true }
+            Button("Delete task", role: .destructive, action: requestRemoval)
         }
         .navigationTitle("Task details")
-        .toolbar { Button("Save changes", action: save).disabled(!hasText(draft.title)) }
-        .confirmationDialog("Delete \(task.title)?", isPresented: $confirmRemoval) {
-            Button("Delete task", role: .destructive) {
-                if model.change(intent: .edit(.task, task.id), undoable: true, { $0.tasks.removeAll { $0.id == task.id } }) { dismiss() }
-            }
+        .toolbar { Button("Save changes", action: save).disabled(!hasText(draft.task.title)) }
+        .confirmationDialog("Delete \(draft.baseline.title)?", isPresented: $draft.confirmRemoval) {
+            Button("Delete task", role: .destructive, action: remove)
         }
     }
 
-    private func save() {
-        draft.title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let updatedReminder = draft.reminder != baseline.reminder
-        if updatedReminder { draft.reminderDelivered = false; draft.reminderDismissed = nil }
-        if model.change(intent: .edit(.task, task.id), { workspace in
-            guard let index = workspace.tasks.firstIndex(where: { $0.id == task.id }) else { throw WorkspaceError.changed }
-            workspace.tasks[index] = try SyncActions.mergeDraft(baseline, desired: draft, remote: workspace.tasks[index])
-        }) {
-            if updatedReminder && draft.reminder != nil { model.refreshReminders(requestPermission: true) }
-            dismiss()
+    var listOptions: ForEach<[TaskList], String, some View> {
+        ForEach(lists) { list in Text(list.name).tag(list.id) }
+    }
+
+    var repeatOptions: ForEach<[Recurrence], String, some View> {
+        ForEach(Recurrence.allCases) { recurrence in Text(recurrence.label).tag(recurrence) }
+    }
+
+    var stepRow: (Binding<TaskStep>) -> Toggle<TextField<Text>> {
+        { step in Toggle(isOn: step.done) { TextField("Step", text: step.title) } }
+    }
+
+    var addStep: () -> Void { draft.addStep }
+    var deleteSteps: (IndexSet) -> Void { draft.deleteSteps }
+    var requestRemoval: () -> Void { draft.requestRemoval }
+
+    var remove: () -> Void {
+        {
+            let id = draft.baseline.id
+            if model.change(intent: .edit(.task, id), undoable: true, { $0.tasks.removeAll { $0.id == id } }) { close() }
+        }
+    }
+
+    var save: () -> Void {
+        {
+            let baseline = draft.baseline
+            let updatedReminder = draft.task.reminder != baseline.reminder
+            guard model.change(intent: .edit(.task, baseline.id), { workspace in
+                try workspace.saveDraft(draft.task, baseline: baseline)
+            }) else { return }
+
+            if updatedReminder && draft.task.reminder != nil { refresh(true) }
+            close()
         }
     }
 }

@@ -22,6 +22,12 @@ final class ReminderDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         return true
     }
 
+    func takeDestination(scope: String, workspace: Workspace?) -> TaskRecord? {
+        guard destinationScope == scope, let destination, let workspace else { return nil }
+        self.destination = nil
+        return workspace.tasks.first { $0.id == destination && $0.completedAt == nil }
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let request = response.notification.request
         let identifier = request.identifier
@@ -35,6 +41,12 @@ final class ReminderDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
 
 @MainActor @Observable
 final class WorkspaceModel {
+    private let checkSyncCancellation: () throws -> Void
+
+    init(checkSyncCancellation: @escaping () throws -> Void = Task.checkCancellation) {
+        self.checkSyncCancellation = checkSyncCancellation
+    }
+
     var workspace: Workspace?
     var error: String?
     var undo: Workspace?
@@ -82,7 +94,7 @@ final class WorkspaceModel {
         return nil
     }
 
-    func configureAccount() {
+    func configureAccount(makeService: (URL) -> AccountService = { AccountService(origin: $0) }) {
         guard accountService == nil, testGuestAccount == nil,
               let configured = UserDefaults.standard.string(forKey: "YouDoAccountOrigin")
                 ?? Self.defaultAccountOrigin,
@@ -90,7 +102,7 @@ final class WorkspaceModel {
               origin.path.isEmpty || origin.path.range(of: #"\A/[a-z][a-z0-9-]{0,31}\z"#, options: .regularExpression) != nil,
               origin.user == nil, origin.password == nil, origin.query == nil, origin.fragment == nil
         else { return }
-        accountService = AccountService(origin: origin)
+        accountService = makeService(origin)
         do {
             credential = try CredentialStore.load(origin: origin)
             hasDeletionRequest = try deletionEntry?.read() != nil
@@ -294,11 +306,11 @@ final class WorkspaceModel {
         self.monitor = monitor
     }
 
-    private func syncItems(_ coordinator: SyncCoordinator) async {
+    func syncItems(_ coordinator: SyncCoordinator) async {
         do {
             let original = localEditSerial
             let (current, confirmed) = try await coordinator.syncProjection()
-            try Task.checkCancellation()
+            try checkSyncCancellation()
             guard original == localEditSerial else { rerunSync = true; return }
             replica = current
             if let confirmed { workspace = confirmed }
@@ -328,7 +340,7 @@ final class WorkspaceModel {
         if let itemCoordinator { await syncItems(itemCoordinator); return }
         if !checkedItemSync, let store {
             struct Capabilities: Decodable { let itemSync: Bool }
-            let transport = SyncTransport(origin: accountService.origin, credential: credential)
+            let transport = accountService.transport(for: credential)
             do {
                 let data = try await transport.request(["capabilities"])
                 try Task.checkCancellation()
@@ -352,7 +364,7 @@ final class WorkspaceModel {
         }
         do {
             let remote = try await accountService.snapshot(credential)
-            try Task.checkCancellation()
+            try checkSyncCancellation()
             let confirmed = AccountCache(revision: remote.revision, base: remote.workspace, workspace: remote.workspace)
             var cache = accountCache ?? confirmed
             if remote.revision == cache.revision + 1, remote.workspace == cache.pendingWorkspace {
@@ -427,8 +439,9 @@ final class WorkspaceModel {
                 guard action.operation == "patch", let old = action.changes.first, let remote = action.remote,
                       let desired = old.desired else { return }
                 var fields = remote.fields
-                for key in Set(old.original?.fields.keys.map { $0 } ?? []).union(desired.fields.keys)
-                where old.original?[key] != desired[key] {
+                var keys = Set(desired.fields.keys)
+                if let original = old.original { keys.formUnion(original.fields.keys) }
+                for key in keys where old.original?[key] != desired[key] {
                     fields[key] = desired[key]
                 }
                 action.changes = [SyncEdit(kind: old.kind, id: old.id, original: remote, desired: .object(fields))]
@@ -460,9 +473,9 @@ final class WorkspaceModel {
                 else { throw WorkspaceError.changed }
                 try itemStore.remove(queued.sequence, onlyUnsent: queued.id)
             } else if let edit = action.changes.first {
-                for edit in action.changes where edit.desired != nil {
+                for edit in action.changes {
+                    guard let intended = edit.desired?.fields else { continue }
                     let actual = try workspace.syncRecord(edit.kind, id: edit.id)
-                    let intended = edit.desired?.fields ?? [:]
                     let checked = action.operation == "patch" ? intended.filter { edit.original?[$0.key] != $0.value } : intended
                     guard checked.allSatisfy({ actual?[$0.key] == $0.value }) else { throw WorkspaceError.changed }
                 }
@@ -545,7 +558,7 @@ final class WorkspaceModel {
                 let itemStore = AccountSyncStore(backing: store)
                 if try itemStore.isEnabled(), itemCoordinator == nil {
                     checkedItemSync = true
-                    try openItemSync(itemStore, transport: SyncTransport(origin: accountService.origin, credential: credential))
+                    try openItemSync(itemStore, transport: accountService.transport(for: credential))
                 }
                 accountIssue = nil
                 scheduleSync()
@@ -604,41 +617,159 @@ final class WorkspaceModel {
         return "guest"
     }
 
+    func createGroup(_ name: String) {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasText(value) else { return }
+        let group = ListGroup(name: value)
+        change(intent: .edit(.group, group.id)) { $0.groups.append(group) }
+    }
+
+    func createList(_ name: String) -> String? {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasText(value) else { return nil }
+        let list = TaskList(name: value)
+        return change(intent: .edit(.list, list.id), { $0.lists.append(list) }) ? list.id : nil
+    }
+
+    private func editList(_ id: String, update: (inout TaskList) -> Void) {
+        change(intent: .edit(.list, id)) { data in
+            guard let index = data.lists.firstIndex(where: { $0.id == id }) else { return }
+            update(&data.lists[index])
+        }
+    }
+
+    func renameList(_ id: String, to name: String) {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasText(value) else { return }
+        editList(id) { $0.name = value }
+    }
+
+    func sortList(_ id: String, by sort: ListSort) {
+        editList(id) { $0.sort = sort }
+    }
+
+    func group(_ list: String, in group: String) {
+        editList(list) { $0.groupId = group }
+    }
+
+    func ungroup(_ id: String) {
+        change(intent: .removeGroup(id)) { $0.ungroup(id) }
+    }
+
+    func moveList(_ list: TaskList, direction: Int) {
+        change(intent: .reorder(.list, list.id)) { $0.moveList(list, direction: direction) }
+    }
+
+    func removeList(_ id: String, moveTo target: String?) -> Bool {
+        change(intent: .removeList(id, target), undoable: true) { $0.removeList(id, moveTo: target) }
+    }
+
+    func addTask(_ title: String, to view: String, due: Date) -> Bool {
+        guard let task = workspace?.newTask(title, in: view, today: today, due: dates.day(due)) else {
+            return false
+        }
+        return change(intent: .edit(.task, task.id)) { $0.tasks.append(task) }
+    }
+
+    private func editTask(_ id: String, update: (inout TaskRecord) -> Void) {
+        change(intent: .edit(.task, id)) { data in
+            guard let index = data.tasks.firstIndex(where: { $0.id == id }) else { return }
+            update(&data.tasks[index])
+        }
+    }
+
+    func dismissReminder(_ id: String) {
+        editTask(id) {
+            $0.reminderDelivered = true
+            $0.reminderDismissed = true
+        }
+    }
+
+    func togglePriority(_ id: String) {
+        editTask(id) { $0.priority.toggle() }
+    }
+
+    func selectToday(_ id: String) {
+        editTask(id) { $0.selectedDate = today }
+    }
+
+    func complete(_ id: String) {
+        change(intent: .completion(id, dates.calendar.timeZone), undoable: true) {
+            $0.complete(id, now: now, dates: dates)
+        }
+    }
+
+    func reopen(_ id: String) {
+        change(intent: .completion(id, dates.calendar.timeZone), undoable: true) {
+            try $0.reopen(id)
+        }
+    }
+
     func refreshReminders(requestPermission: Bool = false) {
         refreshTask?.cancel()
         refreshTask = Task {
-            let center = UNUserNotificationCenter.current()
-            if requestPermission, await center.notificationSettings().authorizationStatus == .notDetermined {
-                _ = try? await center.requestAuthorization(options: [.alert, .sound])
-            }
-            let status = await center.notificationSettings().authorizationStatus
-            let pending = await center.pendingNotificationRequests()
+            await updateReminders(using: UNUserNotificationCenter.current(), requestPermission: requestPermission)
+        }
+    }
+
+    func updateReminders(using center: any ReminderCenter, requestPermission: Bool) async {
+        if requestPermission, await center.reminderAuthorization() == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+        }
+        let status = await center.reminderAuthorization()
+        let pending = await center.pendingNotificationRequests()
+        guard !Task.isCancelled else { return }
+        guard status == .authorized || status == .provisional else {
+            center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier))
+            return
+        }
+        let plan = ReminderPlan(workspace: workspace, scope: reminderScope, pending: pending, now: Date())
+        center.removePendingNotificationRequests(withIdentifiers: plan.removed)
+        for request in plan.added {
             guard !Task.isCancelled else { return }
-            guard status == .authorized || status == .provisional else {
-                center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier))
-                return
-            }
-            let future = (workspace?.tasks ?? []).filter {
-                $0.completedAt == nil && ($0.reminder ?? 0) > Date().milliseconds
-            }.sorted { ($0.reminder ?? 0) < ($1.reminder ?? 0) }.prefix(60)
-            let wanted = Dictionary(uniqueKeysWithValues: future.map { ($0.id, $0.reminder ?? 0) })
-            let unchanged = Set(pending.compactMap { request -> String? in
-                guard request.content.userInfo["scope"] as? String == reminderScope,
-                      let time = request.content.userInfo["reminder"] as? Int64,
-                      time == wanted[request.identifier] else { return nil }
-                return request.identifier
-            })
-            center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier).filter { !unchanged.contains($0) })
-            for task in future where !unchanged.contains(task.id) {
-                guard !Task.isCancelled else { return }
-                guard let time = task.reminder else { continue }
-                let content = UNMutableNotificationContent()
-                content.title = "YouDo"
-                content.body = "A task reminder is due."
-                content.userInfo = ["scope": reminderScope, "reminder": time]
-                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, Date(milliseconds: time).timeIntervalSinceNow), repeats: false)
-                try? await center.add(UNNotificationRequest(identifier: task.id, content: content, trigger: trigger))
-            }
+            try? await center.add(request)
+        }
+    }
+}
+
+@MainActor
+protocol ReminderCenter {
+    func reminderAuthorization() async -> UNAuthorizationStatus
+    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
+    func pendingNotificationRequests() async -> [UNNotificationRequest]
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+    func add(_ request: UNNotificationRequest) async throws
+}
+
+extension UNUserNotificationCenter: ReminderCenter {
+    func reminderAuthorization() async -> UNAuthorizationStatus {
+        await notificationSettings().authorizationStatus
+    }
+}
+
+struct ReminderPlan {
+    let removed: [String]
+    let added: [UNNotificationRequest]
+
+    init(workspace: Workspace?, scope: String, pending: [UNNotificationRequest], now: Date) {
+        let future = workspace?.upcomingReminders(at: now) ?? []
+        let wanted = Dictionary(uniqueKeysWithValues: future.map { ($0.id, $0.reminderTime) })
+        let unchanged = Set(pending.compactMap { request -> String? in
+            guard request.content.userInfo["scope"] as? String == scope,
+                  let time = request.content.userInfo["reminder"] as? Int64,
+                  time == wanted[request.identifier] else { return nil }
+            return request.identifier
+        })
+        removed = pending.map(\.identifier).filter { !unchanged.contains($0) }
+        added = future.compactMap { task in
+            guard !unchanged.contains(task.id), let time = task.reminder else { return nil }
+            let content = UNMutableNotificationContent()
+            content.title = "YouDo"
+            content.body = "A task reminder is due."
+            content.userInfo = ["scope": scope, "reminder": time]
+            let delay = max(1, Date(milliseconds: time).timeIntervalSince(now))
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+            return UNNotificationRequest(identifier: task.id, content: content, trigger: trigger)
         }
     }
 }
@@ -646,25 +777,45 @@ final class WorkspaceModel {
 struct WorkspaceView: View {
     let notifications: ReminderDelegate
     @AppStorage("guestWorkspaceEnabled") private var started = false
+    @State private var navigation: WorkspaceNavigation
+    @State private var model: WorkspaceModel
+
+    init(notifications: ReminderDelegate, model: WorkspaceModel = WorkspaceModel(), selection: String = "today") {
+        _navigation = State(initialValue: WorkspaceNavigation(selection: selection))
+        self.notifications = notifications
+        _model = State(initialValue: model)
+    }
+
+    var body: WorkspaceContent {
+        WorkspaceContent(model: model, notifications: notifications, navigation: navigation, started: $started)
+    }
+}
+
+@MainActor @Observable
+final class WorkspaceNavigation {
+    var compactColumn: NavigationSplitViewColumn = .detail
+    var selected: String?
+    var taskID: String?
+    var title = ""
+    var due = Date()
+    var query = ""
+    var showSuggestions = false
+    var showCompleted = false
+    var reopening: TaskRecord?
+    var showSignOut = false
+    var showDataSettings = false
+
+    init(selection: String) {
+        selected = selection
+    }
+}
+
+struct WorkspaceContent: View {
+    let model: WorkspaceModel
+    let notifications: ReminderDelegate
+    @Bindable var navigation: WorkspaceNavigation
+    @Binding var started: Bool
     @Environment(\.scenePhase) private var phase
-    @State private var model = WorkspaceModel()
-    @State private var compactColumn: NavigationSplitViewColumn = .detail
-    @State private var selected: String? = "today"
-    @State private var taskID: String?
-    @State private var title = ""
-    @State private var due = Date()
-    @State private var query = ""
-    @State private var showSuggestions = false
-    @State private var newItem: String?
-    @State private var itemName = ""
-    @State private var showCompleted = false
-    @State private var reopening: TaskRecord?
-    @State private var showSignOut = false
-    @State private var showDataSettings = false
-    @State private var listToRename: TaskList?
-    @State private var listToDelete: TaskList?
-    @State private var deleteContents: TaskList?
-    @State private var renameName = ""
     @FocusState private var captureFocused: Bool
 
     var body: some View {
@@ -677,27 +828,20 @@ struct WorkspaceView: View {
                          ? "Keep your tasks on this device."
                          : "Start on this device or sign in to sync your tasks.")
                 } actions: {
-                    Button("Use on this device") { started = true; model.open() }.buttonStyle(.borderedProminent)
+                    Button("Use on this device", action: useDevice).buttonStyle(.borderedProminent)
                     if model.accountService != nil {
-                        Button("Continue with Apple") { Task { await model.signIn("apple") } }.disabled(model.accountBusy)
-                        Button("Continue with Microsoft") { Task { await model.signIn("microsoft") } }.disabled(model.accountBusy)
+                        Button("Continue with Apple", action: signIn("apple")).disabled(model.accountBusy)
+                        Button("Continue with Microsoft", action: signIn("microsoft")).disabled(model.accountBusy)
                     }
                     if let issue = model.accountIssue { Text(issue).foregroundStyle(.secondary) }
                 }
             } else if let workspace = model.workspace {
-                NavigationSplitView(preferredCompactColumn: $compactColumn) {
-                    sidebar(workspace)
+                NavigationSplitView(preferredCompactColumn: $navigation.compactColumn) {
+                    WorkspaceSidebar(model: model, workspace: workspace, selected: $navigation.selected)
                 } detail: {
                     NavigationStack {
                         worklist(workspace)
-                            .navigationDestination(item: $taskID) { id in
-                                if let task = model.workspace?.tasks.first(where: { $0.id == id }) {
-                                    TaskEditor(task: task, lists: model.workspace?.lists ?? [], today: model.today, model: model)
-                                        .id(id)
-                                } else {
-                                    ContentUnavailableView("Task unavailable", systemImage: "checkmark.square")
-                                }
-                            }
+                            .navigationDestination(item: $navigation.taskID, destination: destination)
                     }
                 }
             } else if model.loadingAccount {
@@ -706,11 +850,11 @@ struct WorkspaceView: View {
                 ContentUnavailableView {
                     Label("Couldn’t open your tasks", systemImage: "folder")
                 } description: {
-                    Text(model.error ?? model.accountIssue ?? "Open your workspace to see your tasks.")
+                    Text(openFailure)
                 } actions: {
                     Button("Try again", action: model.open)
                     if model.signedIn {
-                        Button("Sign out") { Task { await model.signOut() } }
+                        Button("Sign out", action: signOut)
                     }
                 }
             }
@@ -732,86 +876,454 @@ struct WorkspaceView: View {
         .onChange(of: phase) {
             if phase == .active { model.now = Date(); model.refreshReminders(); model.scheduleSync() }
         }
-        .onChange(of: model.signedIn) {
-            if model.signedIn { started = true }
-            taskID = nil
-            selected = "today"
-        }
-        .onChange(of: notifications.destination) { openReminderIfReady() }
-        .onChange(of: model.workspace != nil) { openReminderIfReady() }
+        .onChange(of: model.signedIn, accountChanged)
+        .onChange(of: notifications.destination, openReminderIfReady)
+        .onChange(of: model.workspace != nil, openReminderIfReady)
         .overlay {
             if phase != .active { Rectangle().fill(.background).ignoresSafeArea().accessibilityHidden(true) }
         }
     }
 
-    private func openReminderIfReady() {
-        guard notifications.destinationScope == model.reminderScope, let destination = notifications.destination, let workspace = model.workspace else { return }
-        notifications.destination = nil
-        if let task = workspace.tasks.first(where: { $0.id == destination && $0.completedAt == nil }) {
-            selected = task.listId
-            compactColumn = .detail
-            taskID = task.id
+    @ViewBuilder func destination(_ id: String) -> some View {
+        if let workspace = model.workspace, let task = workspace.tasks.first(where: { $0.id == id }) {
+            TaskEditor(task: task, lists: workspace.lists, today: model.today, model: model).id(id)
+        } else {
+            ContentUnavailableView("Task unavailable", systemImage: "checkmark.square")
         }
     }
 
-    private func sidebar(_ workspace: Workspace) -> some View {
-        sidebarList(workspace)
-        .navigationTitle("Lists")
+    var openFailure: String {
+        model.error ?? model.accountIssue ?? "Open your workspace to see your tasks."
+    }
+
+    func useDevice() {
+        started = true
+        model.open()
+    }
+
+    func signIn(_ provider: String) -> () -> Void {
+        { Task { await model.signIn(provider) } }
+    }
+
+    func signOut() { Task { await model.signOut() } }
+    func discardAndSignOut() { Task { await model.signOut(discardPending: true) } }
+    func confirmSignOut() { navigation.showSignOut = true }
+    func showSuggestions() { navigation.showSuggestions = true }
+    func hideSuggestions() { navigation.showSuggestions = false }
+    func showSettings() { navigation.showDataSettings = true }
+    func settings() -> DataSettings { DataSettings(model: model) }
+
+    func openTask(_ task: TaskRecord) -> () -> Void {
+        { navigation.taskID = task.id }
+    }
+
+    func dismissReminder(_ task: TaskRecord) -> () -> Void {
+        { model.dismissReminder(task.id) }
+    }
+
+    func reopen(_ task: TaskRecord) -> () -> Void {
+        { model.reopen(task.id) }
+    }
+
+    func move(_ list: TaskList, to group: String) -> () -> Void {
+        { model.group(list.id, in: group) }
+    }
+
+    func accountChanged() {
+        if model.signedIn { started = true }
+        navigation.taskID = nil
+        navigation.selected = "today"
+    }
+
+    func openReminderIfReady() {
+        if let task = notifications.takeDestination(scope: model.reminderScope, workspace: model.workspace) {
+            navigation.selected = task.listId
+            navigation.compactColumn = .detail
+            navigation.taskID = task.id
+        }
+    }
+
+    @ViewBuilder var conflictReview: some View {
+        if let conflict = model.itemConflict {
+            reviewConflict(conflict)
+        }
+    }
+
+    func keepEdit() { model.resolveItemConflict(keep: true) }
+    func takeCurrent() { model.resolveItemConflict(keep: false) }
+    func useLocal() { model.resolveConflict(useRemote: false) }
+    func useRemote() { model.resolveConflict(useRemote: true) }
+
+    @ViewBuilder func reviewConflict(_ conflict: SyncAction) -> some View {
+        Text("An edit needs your review.").foregroundStyle(.secondary)
+        if let value = conflict.changes.first?.desired?["title"].text { Text("Your edit: " + value) }
+        if let value = conflict.remote?["title"].text { Text("Current task: " + value) }
+        if conflict.operation == "patch", conflict.remote != nil {
+            Button("Keep my edit", action: keepEdit)
+        }
+        Button("Use current version", action: takeCurrent)
+    }
+
+    @ViewBuilder func accountActions() -> some View {
+        if model.signedIn {
+            Button("Sync now", action: model.scheduleSync)
+            Button("Sign out", action: confirmSignOut)
+        } else {
+            Button("Continue with Apple", action: signIn("apple"))
+            Button("Continue with Microsoft", action: signIn("microsoft"))
+        }
+    }
+
+    @ViewBuilder func listOptions(_ list: TaskList, workspace: Workspace) -> some View {
+        Picker("Sort tasks", selection: sortOrder(list)) {
+            sortOptions
+        }
+        Menu("Move to group") {
+            Button("No group", action: move(list, to: ""))
+            groupOptions(list, groups: workspace.groups)
+        }
+    }
+
+    var sortOptions: ForEach<[ListSort], String, some View> {
+        ForEach(ListSort.allCases) { Text($0.label).tag($0) }
+    }
+
+    func sortOrder(_ list: TaskList) -> Binding<ListSort> {
+        Binding(get: { list.sort }, set: { model.sortList(list.id, by: $0) })
+    }
+
+    func groupOptions(_ list: TaskList, groups: [ListGroup]) -> ForEach<[ListGroup], String, some View> {
+        ForEach(groups) { group in
+            Button(group.name, action: move(list, to: group.id))
+        }
+    }
+
+    func selectSuggestion(_ task: TaskRecord) -> () -> Void {
+        { model.selectToday(task.id) }
+    }
+
+    var proposedTasks: [(TaskRecord, String)] {
+        model.workspace?.suggestions(now: model.now, dates: model.dates) ?? []
+    }
+
+    func suggestions() -> some View {
+        NavigationStack {
+            List {
+                let proposed = proposedTasks
+                if proposed.isEmpty { Text("No more suggestions.").foregroundStyle(.secondary) }
+                ForEach(proposed, id: \.0.id, content: suggestion)
+            }
+            .navigationTitle("Suggestions")
+            .toolbar { Button("Done", action: hideSuggestions) }
+        }
+    }
+
+    func suggestion(_ item: (TaskRecord, String)) -> some View {
+        Button(action: selectSuggestion(item.0)) {
+            VStack(alignment: .leading) { Text(item.0.title); Text(item.1).font(.caption) }
+        }
+    }
+
+    func toggleCompletion(_ task: TaskRecord) -> () -> Void {
+        {
+            if task.completedAt == nil {
+                model.complete(task.id)
+            } else if task.successorId != nil {
+                navigation.reopening = task
+            } else {
+                model.reopen(task.id)
+            }
+        }
+    }
+
+    var selectedView: String { navigation.selected ?? "today" }
+
+    func dayOrToday(_ date: Date?) -> String {
+        date.map(model.dates.day) ?? model.today
+    }
+
+    func completedRows(_ tasks: [TaskRecord]) -> ForEach<[TaskRecord], String, some View> {
+        ForEach(tasks) { row($0) }
+    }
+
+    private func worklist(_ workspace: Workspace) -> some View {
+        let view = selectedView
+        let list = workspace.lists.first { $0.id == view }
+        let tasks = workspace.visibleTasks(view: view, sort: list?.sort ?? .manual, query: navigation.query,
+                                           today: model.today, dates: model.dates)
+        let done = tasks.filter { $0.completedAt != nil }
+        return List {
+            if view == "search" {
+                TextField("Search tasks", text: $navigation.query).autocorrectionDisabled()
+            } else if view != "completed" {
+                Section {
+                    TextField("Add a task", text: $navigation.title)
+                        .focused($captureFocused)
+                        .submitLabel(.done)
+                        .onSubmit(add(to: view))
+                    if view == "upcoming" { DatePicker("Due date", selection: $navigation.due, displayedComponents: .date) }
+                    Button("Add task", action: add(to: view)).disabled(!hasText(navigation.title))
+                }
+            }
+            if let error = model.error { Text(error).foregroundStyle(.red) }
+            if let issue = model.accountIssue { Text(issue).foregroundStyle(.secondary) }
+            if model.conflict != nil {
+                Section("Review conflicting edits") {
+                    Text("An edit was made on this device and on another device.")
+                    Button("Keep this device version", action: useLocal)
+                    Button("Use synced version", action: useRemote)
+                }
+            }
+            conflictReview
+            if model.canUndo { Button("Undo", action: model.undoEdit) }
+            let reminders = workspace.tasks.filter {
+                $0.completedAt == nil && $0.reminderDismissed != true && ($0.reminder ?? .max) <= model.now.milliseconds
+            }
+            if view == "today", !reminders.isEmpty {
+                Section("Reminders") {
+                    ForEach(reminders) { task in
+                        Button(task.title, action: openTask(task))
+                        Button("Dismiss reminder", action: dismissReminder(task))
+                    }
+                }
+            }
+            if view == "upcoming" {
+                let tomorrow = dayOrToday(model.dates.calendar.date(byAdding: .day, value: 1, to: model.now))
+                ForEach(["Overdue", "Today", "Tomorrow", "Later"], id: \.self) { section in
+                    let rows = tasks.filter { task in
+                        let day = task.scheduledDay(model.dates)
+                        return section == (day < model.today ? "Overdue" : day == model.today ? "Today" : day == tomorrow ? "Tomorrow" : "Later")
+                    }
+                    if !rows.isEmpty { Section(section) { ForEach(rows) { row($0) } } }
+                }
+            } else if view == "completed" || view == "search" {
+                ForEach(tasks) { row($0) }
+            } else {
+                ForEach(tasks.filter { $0.completedAt == nil }) { row($0) }
+                if !done.isEmpty {
+                    DisclosureGroup("Completed (\(done.count))", isExpanded: $navigation.showCompleted) {
+                        completedRows(done)
+                    }
+                }
+            }
+            if tasks.isEmpty { Text(view == "search" ? "Search titles, notes, and steps." : "No tasks here yet.").foregroundStyle(.secondary) }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(list?.name ?? Builtin(rawValue: view)?.title ?? "Search")
         .toolbar {
-            Menu("Add", systemImage: "plus") {
-                Button("New list") { itemName = ""; newItem = "list" }
-                Button("New group") { itemName = ""; newItem = "group" }
+            if view == "today" { Button("Suggestions", action: showSuggestions) }
+            Button("Data settings", systemImage: "gearshape", action: showSettings)
+            if model.accountService != nil {
+                Menu("Account", systemImage: "person.crop.circle") {
+                    accountActions()
+                }.disabled(model.accountBusy)
+            }
+            if let list {
+                Menu("List options", systemImage: "ellipsis.circle") {
+                    listOptions(list, workspace: workspace)
+                }
             }
         }
-        .alert(newItem == "group" ? "New group" : "New list", isPresented: Binding(
-            get: { newItem != nil }, set: { if !$0 { newItem = nil } }
-        )) {
-            TextField("Name", text: $itemName)
-            Button("Cancel", role: .cancel) {}
-            Button("Create") {
-                let value = itemName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard hasText(value) else { return }
-                if newItem == "group" {
-                    let group = ListGroup(name: value)
-                    model.change(intent: .edit(.group, group.id)) { $0.groups.append(group) }
-                }
-                else {
-                    let list = TaskList(name: value)
-                    if model.change(intent: .edit(.list, list.id), { $0.lists.append(list) }) { selected = list.id }
-                }
-            }.disabled(!hasText(itemName))
+        .confirmationDialog("Sign out?", isPresented: $navigation.showSignOut) {
+            signOutActions(pending: model.hasPendingEdits)
+        } message: {
+            Text(model.hasPendingEdits
+                 ? "Some edits are still waiting to sync. Edits the server already received may appear on other devices."
+                 : "Saved edits stay on this device. Sign in again to continue syncing.")
         }
-        .alert("Rename list", isPresented: Binding(
-            get: { listToRename != nil }, set: { if !$0 { listToRename = nil } }
-        ), presenting: listToRename) { list in
-            TextField("List name", text: $renameName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save name") {
-                let name = renameName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard hasText(name) else { return }
-                model.change(intent: .edit(.list, list.id)) { data in
-                    if let index = data.lists.firstIndex(where: { $0.id == list.id }) { data.lists[index].name = name }
-                }
-            }.disabled(!hasText(renameName))
+        .sheet(isPresented: $navigation.showDataSettings, content: settings)
+        .sheet(isPresented: $navigation.showSuggestions, content: suggestions)
+        .confirmationDialog("Reopen repeating task?", isPresented: $navigation.reopening.isPresented(),
+                            presenting: navigation.reopening, actions: reopenAction, message: reopenMessage)
+    }
+
+    @ViewBuilder func signOutActions(pending: Bool) -> some View {
+        Button("Sign out", action: signOut)
+        if pending {
+            Button("Stay signed in and sync", action: model.scheduleSync)
+            Button("Discard local edits and sign out", role: .destructive, action: discardAndSignOut)
         }
-        .confirmationDialog("Delete list?", isPresented: Binding(
-            get: { listToDelete != nil }, set: { if !$0 { listToDelete = nil } }
-        ), presenting: listToDelete) { list in
-            Button("Move tasks to Inbox") { removeList(list, moveTo: "inbox") }
-            ForEach(workspace.lists.filter { $0.id != list.id }) { target in
-                Button("Move tasks to \(target.name)") { removeList(list, moveTo: target.id) }
+    }
+
+    func reopenAction(_ task: TaskRecord) -> some View {
+        Button("Reopen task", role: .destructive, action: reopen(task))
+    }
+
+    func reopenMessage(_ task: TaskRecord) -> Text {
+        Text("Remove the next occurrence of \(task.title) and reopen this task?")
+    }
+
+    func togglePriority(_ task: TaskRecord) -> () -> Void {
+        { model.togglePriority(task.id) }
+    }
+
+    private func row(_ task: TaskRecord) -> some View {
+        HStack(spacing: 8) {
+            Button(action: toggleCompletion(task)) {
+                Image(systemName: task.completedAt == nil ? "square" : "checkmark.square.fill")
+                    .frame(minWidth: 44, minHeight: 44)
             }
-            Button("Delete list and tasks", role: .destructive) { deleteContents = list }
-        } message: { list in
-            Text("Choose what happens to the tasks in \(list.name).")
+            .accessibilityLabel(task.completedAt == nil ? "Complete \(task.title)" : "Reopen \(task.title)")
+            Button(action: openTask(task)) {
+                VStack(alignment: .leading) {
+                    Text(task.title).foregroundStyle(.primary)
+                    if !task.due.isEmpty { Text((task.due < model.today && task.completedAt == nil ? "Overdue · " : "Due ") + task.due)
+                        .font(.caption).foregroundStyle(.secondary) }
+                    if !task.steps.isEmpty { Text("\(task.steps.filter(\.done).count) of \(task.steps.count) steps")
+                        .font(.caption).foregroundStyle(.secondary) }
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            Button(action: togglePriority(task)) {
+                Image(systemName: task.priority ? "flag.fill" : "flag").frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel(task.priority ? "Clear priority for \(task.title)" : "Set priority for \(task.title)")
         }
-        .alert("Delete list and tasks?", isPresented: Binding(
-            get: { deleteContents != nil }, set: { if !$0 { deleteContents = nil } }
-        ), presenting: deleteContents) { list in
-            Button("Cancel", role: .cancel) {}
-            Button("Delete list and tasks", role: .destructive) { removeList(list, moveTo: nil) }
-        } message: { list in
-            Text("This will delete \(list.name) and every task in it.")
+        .buttonStyle(.borderless)
+    }
+
+    func add(to view: String) -> () -> Void {
+        {
+            if model.addTask(navigation.title, to: view, due: navigation.due) {
+                navigation.title = ""
+                captureFocused = true
+            }
+        }
+    }
+}
+
+@MainActor @Observable
+final class ListPrompts {
+    enum Creation { case list, group }
+
+    var creating: Creation?
+    var name = ""
+    var renaming: TaskList?
+    var removing: TaskList?
+    var deletingContents: TaskList?
+
+    func cancelCreation() { creating = nil }
+    func cancelRename() { renaming = nil }
+    func cancelDeletion() { deletingContents = nil }
+
+    func begin(_ creation: Creation) {
+        name = ""
+        creating = creation
+    }
+
+    func rename(_ list: TaskList) {
+        name = list.name
+        renaming = list
+    }
+}
+
+extension Binding {
+    func isPresented<T: Sendable>() -> Binding<Bool> where Value == T? {
+        Binding<Bool>(get: { wrappedValue != nil }, set: {
+            if !$0 { wrappedValue = nil }
+        })
+    }
+}
+
+struct WorkspaceSidebar: View {
+    let model: WorkspaceModel
+    let workspace: Workspace
+    @Binding var selected: String?
+    @State private var prompts = ListPrompts()
+
+    var body: ListMenu {
+        ListMenu(model: model, workspace: workspace, selected: $selected, prompts: prompts)
+    }
+}
+
+struct ListMenu: View {
+    let model: WorkspaceModel
+    let workspace: Workspace
+    @Binding var selected: String?
+    @Bindable var prompts: ListPrompts
+
+    var body: some View {
+        sidebarList(workspace)
+            .navigationTitle("Lists")
+            .toolbar {
+                Menu("Add", systemImage: "plus") {
+                    Button("New list", action: begin(.list))
+                    Button("New group", action: begin(.group))
+                }
+            }
+            .alert(prompts.creating == .group ? "New group" : "New list",
+                   isPresented: $prompts.creating.isPresented()) {
+                TextField("Name", text: $prompts.name)
+                Button("Cancel", role: .cancel, action: prompts.cancelCreation)
+                Button("Create", action: create).disabled(!hasText(prompts.name))
+            }
+            .alert("Rename list", isPresented: $prompts.renaming.isPresented(),
+                   presenting: prompts.renaming, actions: renameActions)
+            .confirmationDialog("Delete list?", isPresented: $prompts.removing.isPresented(),
+                                presenting: prompts.removing, actions: removalActions, message: removalMessage)
+            .alert("Delete list and tasks?", isPresented: $prompts.deletingContents.isPresented(),
+                   presenting: prompts.deletingContents, actions: deleteActions, message: deleteMessage)
+    }
+
+    func begin(_ creation: ListPrompts.Creation) -> () -> Void {
+        { prompts.begin(creation) }
+    }
+
+    func create() {
+        if prompts.creating == .group {
+            model.createGroup(prompts.name)
+        } else if let id = model.createList(prompts.name) {
+            selected = id
+        }
+    }
+
+    @ViewBuilder func renameActions(_ list: TaskList) -> some View {
+        TextField("List name", text: $prompts.name)
+        Button("Cancel", role: .cancel, action: prompts.cancelRename)
+        Button("Save name", action: saveName(list)).disabled(!hasText(prompts.name))
+    }
+
+    func saveName(_ list: TaskList) -> () -> Void {
+        { model.renameList(list.id, to: prompts.name) }
+    }
+
+    @ViewBuilder func removalActions(_ list: TaskList) -> some View {
+        Button("Move tasks to Inbox", action: remove(list, to: "inbox"))
+        destinationButtons(list)
+        Button("Delete list and tasks", role: .destructive, action: confirmDeletion(list))
+    }
+
+    func destinationButtons(_ list: TaskList) -> ForEach<[TaskList], String, some View> {
+        ForEach(destinations(for: list)) { target in
+            Button("Move tasks to \(target.name)", action: remove(list, to: target.id))
+        }
+    }
+
+    func destinations(for list: TaskList) -> [TaskList] {
+        workspace.lists.filter { $0.id != list.id }
+    }
+
+    func confirmDeletion(_ list: TaskList) -> () -> Void {
+        { prompts.deletingContents = list }
+    }
+
+    func removalMessage(_ list: TaskList) -> Text {
+        Text("Choose what happens to the tasks in \(list.name).")
+    }
+
+    @ViewBuilder func deleteActions(_ list: TaskList) -> some View {
+        Button("Cancel", role: .cancel, action: prompts.cancelDeletion)
+        Button("Delete list and tasks", role: .destructive, action: remove(list, to: nil))
+    }
+
+    func deleteMessage(_ list: TaskList) -> Text {
+        Text("This will delete \(list.name) and every task in it.")
+    }
+
+    func remove(_ list: TaskList, to target: String?) -> () -> Void {
+        {
+            if model.removeList(list.id, moveTo: target), selected == list.id {
+                selected = target ?? "inbox"
+            }
         }
     }
 
@@ -829,22 +1341,23 @@ struct WorkspaceView: View {
                 }
                 ForEach(workspace.groups) { group in
                     DisclosureGroup(group.name) {
-                        ForEach(workspace.lists.filter { $0.groupId == group.id }) { list in
-                            sidebarRow(list)
-                        }
+                        groupedLists(group)
                     }.contextMenu {
-                        Button("Ungroup lists") {
-                            model.change(intent: .removeGroup(group.id)) { data in
-                                data.groups.removeAll { $0.id == group.id }
-                                for index in data.lists.indices where data.lists[index].groupId == group.id {
-                                    data.lists[index].groupId = ""
-                                }
-                            }
-                        }
+                        Button("Ungroup lists", action: ungroup(group))
                     }
                 }
             }
         }
+    }
+
+    func groupedLists(_ group: ListGroup) -> ForEach<[TaskList], String, some View> {
+        ForEach(workspace.lists.filter { $0.groupId == group.id }) { list in
+            sidebarRow(list)
+        }
+    }
+
+    func ungroup(_ group: ListGroup) -> () -> Void {
+        { model.ungroup(group.id) }
     }
 
     private func sidebarRow(_ list: TaskList) -> some View {
@@ -852,275 +1365,22 @@ struct WorkspaceView: View {
             .contextMenu { listActions(list) }
     }
 
-    @ViewBuilder private func listActions(_ list: TaskList) -> some View {
-        Button("Rename list") { renameName = list.name; listToRename = list }
-        Button("Move list up") { moveList(list, direction: -1) }
-        Button("Move list down") { moveList(list, direction: 1) }
-        Button("Delete list", role: .destructive) { listToDelete = list }
+    @ViewBuilder func listActions(_ list: TaskList) -> some View {
+        Button("Rename list", action: rename(list))
+        Button("Move list up", action: move(list, direction: -1))
+        Button("Move list down", action: move(list, direction: 1))
+        Button("Delete list", role: .destructive, action: requestRemoval(list))
     }
 
-    private func moveList(_ list: TaskList, direction: Int) {
-        model.change(intent: .reorder(.list, list.id)) { data in
-            let siblings = data.lists.indices.filter { data.lists[$0].groupId == list.groupId }
-            guard let position = siblings.firstIndex(where: { data.lists[$0].id == list.id }),
-                  siblings.indices.contains(position + direction) else { return }
-            data.lists.swapAt(siblings[position], siblings[position + direction])
-        }
+    func rename(_ list: TaskList) -> () -> Void {
+        { prompts.rename(list) }
     }
 
-    private func removeList(_ list: TaskList, moveTo target: String?) {
-        if model.change(intent: .removeList(list.id, target), undoable: true, { data in
-            if let target {
-                for index in data.tasks.indices where data.tasks[index].listId == list.id {
-                    data.tasks[index].listId = target
-                }
-            } else {
-                data.tasks.removeAll { $0.listId == list.id }
-            }
-            data.lists.removeAll { $0.id == list.id }
-        }), selected == list.id { selected = target ?? "inbox" }
+    func move(_ list: TaskList, direction: Int) -> () -> Void {
+        { model.moveList(list, direction: direction) }
     }
 
-    private func worklist(_ workspace: Workspace) -> some View {
-        let view = selected ?? "today"
-        let list = workspace.lists.first { $0.id == view }
-        let tasks = visibleTasks(workspace, view: view, sort: list?.sort ?? .manual)
-        let done = tasks.filter { $0.completedAt != nil }
-        return List {
-            if view == "search" {
-                TextField("Search tasks", text: $query).autocorrectionDisabled()
-            } else if view != "completed" {
-                Section {
-                    TextField("Add a task", text: $title)
-                        .focused($captureFocused)
-                        .submitLabel(.done)
-                        .onSubmit { add(to: view) }
-                    if view == "upcoming" { DatePicker("Due date", selection: $due, displayedComponents: .date) }
-                    Button("Add task") { add(to: view) }.disabled(!hasText(title))
-                }
-            }
-            if let error = model.error { Text(error).foregroundStyle(.red) }
-            if let issue = model.accountIssue { Text(issue).foregroundStyle(.secondary) }
-            if model.conflict != nil {
-                Section("Review conflicting edits") {
-                    Text("An edit was made on this device and on another device.")
-                    Button("Keep this device version") { model.resolveConflict(useRemote: false) }
-                    Button("Use synced version") { model.resolveConflict(useRemote: true) }
-                }
-            }
-            if let conflict = model.itemConflict {
-                Text("An edit needs your review.").foregroundStyle(.secondary)
-                if let value = conflict.changes.first?.desired?["title"].text { Text("Your edit: " + value) }
-                if let value = conflict.remote?["title"].text { Text("Current task: " + value) }
-                if conflict.operation == "patch", conflict.remote != nil {
-                    Button("Keep my edit") { model.resolveItemConflict(keep: true) }
-                }
-                Button("Use current version") { model.resolveItemConflict(keep: false) }
-            }
-            if model.canUndo { Button("Undo", action: model.undoEdit) }
-            let reminders = workspace.tasks.filter {
-                $0.completedAt == nil && $0.reminderDismissed != true && ($0.reminder ?? .max) <= model.now.milliseconds
-            }
-            if view == "today", !reminders.isEmpty {
-                Section("Reminders") {
-                    ForEach(reminders) { task in
-                        Button(task.title) { taskID = task.id }
-                        Button("Dismiss reminder") { model.change(intent: .edit(.task, task.id)) { data in
-                            guard let index = data.tasks.firstIndex(where: { $0.id == task.id }) else { return }
-                            data.tasks[index].reminderDelivered = true
-                            data.tasks[index].reminderDismissed = true
-                        } }
-                    }
-                }
-            }
-            if view == "upcoming" {
-                let tomorrow = model.dates.calendar.date(byAdding: .day, value: 1, to: model.now).map(model.dates.day) ?? model.today
-                ForEach(["Overdue", "Today", "Tomorrow", "Later"], id: \.self) { section in
-                    let rows = tasks.filter { task in
-                        let day = task.scheduledDay(model.dates)
-                        return section == (day < model.today ? "Overdue" : day == model.today ? "Today" : day == tomorrow ? "Tomorrow" : "Later")
-                    }
-                    if !rows.isEmpty { Section(section) { ForEach(rows) { row($0) } } }
-                }
-            } else if view == "completed" || view == "search" {
-                ForEach(tasks) { row($0) }
-            } else {
-                ForEach(tasks.filter { $0.completedAt == nil }) { row($0) }
-                if !done.isEmpty {
-                    DisclosureGroup("Completed (\(done.count))", isExpanded: $showCompleted) {
-                        ForEach(done) { row($0) }
-                    }
-                }
-            }
-            if tasks.isEmpty { Text(view == "search" ? "Search titles, notes, and steps." : "No tasks here yet.").foregroundStyle(.secondary) }
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle(list?.name ?? Builtin(rawValue: view)?.title ?? "Search")
-        .toolbar {
-            if view == "today" { Button("Suggestions") { showSuggestions = true } }
-            Button("Data settings", systemImage: "gearshape") { showDataSettings = true }
-            if model.accountService != nil {
-                Menu("Account", systemImage: "person.crop.circle") {
-                    if model.signedIn {
-                        Button("Sync now") { model.scheduleSync() }
-                        Button("Sign out") { showSignOut = true }
-                    } else {
-                        Button("Continue with Apple") { Task { await model.signIn("apple") } }
-                        Button("Continue with Microsoft") { Task { await model.signIn("microsoft") } }
-                    }
-                }.disabled(model.accountBusy)
-            }
-            if let list {
-                Menu("List options", systemImage: "ellipsis.circle") {
-                    Picker("Sort tasks", selection: Binding(get: { list.sort }, set: { sort in
-                        model.change(intent: .edit(.list, list.id)) { data in
-                            if let index = data.lists.firstIndex(where: { $0.id == list.id }) { data.lists[index].sort = sort }
-                        }
-                    })) {
-                        ForEach(ListSort.allCases) { Text($0.label).tag($0) }
-                    }
-                    Menu("Move to group") {
-                        Button("No group") { group(list.id, in: "") }
-                        ForEach(workspace.groups) { group in
-                            Button(group.name) { self.group(list.id, in: group.id) }
-                        }
-                    }
-                }
-            }
-        }
-        .confirmationDialog("Sign out?", isPresented: $showSignOut) {
-            Button("Sign out") { Task { await model.signOut() } }
-            if model.hasPendingEdits {
-                Button("Stay signed in and sync") { model.scheduleSync() }
-                Button("Discard local edits and sign out", role: .destructive) { Task { await model.signOut(discardPending: true) } }
-            }
-        } message: {
-            Text(model.hasPendingEdits
-                 ? "Some edits are still waiting to sync. Edits the server already received may appear on other devices."
-                 : "Saved edits stay on this device. Sign in again to continue syncing.")
-        }
-        .sheet(isPresented: $showDataSettings) { DataSettings(model: model) }
-        .sheet(isPresented: $showSuggestions) {
-            NavigationStack {
-                List {
-                    let proposed = suggestions(workspace)
-                    if proposed.isEmpty { Text("No more suggestions.").foregroundStyle(.secondary) }
-                    ForEach(proposed, id: \.0.id) { task, reason in
-                        Button {
-                            model.change(intent: .edit(.task, task.id)) { data in
-                                if let index = data.tasks.firstIndex(where: { $0.id == task.id }) {
-                                    data.tasks[index].selectedDate = model.today
-                                }
-                            }
-                        } label: {
-                            VStack(alignment: .leading) { Text(task.title); Text(reason).font(.caption) }
-                        }
-                    }
-                }
-                .navigationTitle("Suggestions")
-                .toolbar { Button("Done") { showSuggestions = false } }
-            }
-        }
-        .confirmationDialog("Reopen repeating task?", isPresented: Binding(
-            get: { reopening != nil }, set: { if !$0 { reopening = nil } }
-        ), presenting: reopening) { task in
-            Button("Reopen task", role: .destructive) { model.change(intent: .completion(task.id, model.dates.calendar.timeZone), undoable: true) { try $0.reopen(task.id) } }
-        } message: { task in
-            Text("Remove the next occurrence of \(task.title) and reopen this task?")
-        }
-    }
-
-    private func group(_ list: String, in group: String) {
-        model.change(intent: .edit(.list, list)) { workspace in
-            if let index = workspace.lists.firstIndex(where: { $0.id == list }) { workspace.lists[index].groupId = group }
-        }
-    }
-
-    private func row(_ task: TaskRecord) -> some View {
-        HStack(spacing: 8) {
-            Button {
-                if task.completedAt == nil {
-                    model.change(intent: .completion(task.id, model.dates.calendar.timeZone), undoable: true) { $0.complete(task.id, now: model.now, dates: model.dates) }
-                } else if task.successorId != nil { reopening = task }
-                else { model.change(intent: .completion(task.id, model.dates.calendar.timeZone), undoable: true) { try $0.reopen(task.id) } }
-            } label: {
-                Image(systemName: task.completedAt == nil ? "square" : "checkmark.square.fill")
-                    .frame(minWidth: 44, minHeight: 44)
-            }
-            .accessibilityLabel(task.completedAt == nil ? "Complete \(task.title)" : "Reopen \(task.title)")
-            Button { taskID = task.id } label: {
-                VStack(alignment: .leading) {
-                    Text(task.title).foregroundStyle(.primary)
-                    if !task.due.isEmpty { Text((task.due < model.today && task.completedAt == nil ? "Overdue · " : "Due ") + task.due)
-                        .font(.caption).foregroundStyle(.secondary) }
-                    if !task.steps.isEmpty { Text("\(task.steps.filter(\.done).count) of \(task.steps.count) steps")
-                        .font(.caption).foregroundStyle(.secondary) }
-                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            }
-            Button {
-                model.change(intent: .edit(.task, task.id)) { workspace in
-                    if let index = workspace.tasks.firstIndex(where: { $0.id == task.id }) { workspace.tasks[index].priority.toggle() }
-                }
-            } label: {
-                Image(systemName: task.priority ? "flag.fill" : "flag").frame(minWidth: 44, minHeight: 44)
-            }
-            .accessibilityLabel(task.priority ? "Clear priority for \(task.title)" : "Set priority for \(task.title)")
-        }
-        .buttonStyle(.borderless)
-    }
-
-    private func add(to view: String) {
-        let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard hasText(value) else { return }
-        var task = TaskRecord(title: value)
-        if view == "today" { task.selectedDate = model.today }
-        if view == "priority" { task.priority = true }
-        if view == "upcoming" { task.due = model.dates.day(due) }
-        if model.workspace?.lists.contains(where: { $0.id == view }) == true { task.listId = view }
-        if model.change(intent: .edit(.task, task.id), { $0.tasks.append(task) }) { title = ""; captureFocused = true }
-    }
-
-    private func visibleTasks(_ workspace: Workspace, view: String, sort: ListSort) -> [TaskRecord] {
-        switch view {
-        case "today": return workspace.tasks.filter { $0.selectedDate == model.today }
-        case "upcoming": return workspace.tasks.filter { $0.completedAt == nil && !$0.scheduledDay(model.dates).isEmpty }
-            .sorted { $0.scheduledDay(model.dates) < $1.scheduledDay(model.dates) }
-        case "priority": return workspace.tasks.filter { $0.priority && $0.completedAt == nil }
-        case "completed": return workspace.tasks.filter { $0.completedAt != nil }.sorted { ($0.completedAt ?? 0) > ($1.completedAt ?? 0) }
-        case "search":
-            let term = searchKey(query)
-            guard !term.isEmpty else { return [] }
-            return workspace.tasks.filter { task in ([task.title, task.notes] + task.steps.map(\.title)).contains {
-                searchKey($0).contains(term)
-            } }
-        default:
-            let tasks = workspace.tasks.filter { $0.listId == view }
-            switch sort {
-            case .manual: return tasks
-            case .date: return tasks.sorted { ($0.due.isEmpty ? "9999-99-99" : $0.due) < ($1.due.isEmpty ? "9999-99-99" : $1.due) }
-            case .priority: return tasks.sorted { $0.priority && !$1.priority }
-            case .title: return tasks.sorted { $0.title.localizedCompare($1.title) == .orderedAscending }
-            }
-        }
-    }
-
-    private func searchKey(_ value: String) -> String {
-        value.split(whereSeparator: \.isWhitespace).joined(separator: " ").localizedLowercase
-    }
-
-    private func suggestions(_ workspace: Workspace) -> [(TaskRecord, String)] {
-        let yesterday = model.dates.calendar.date(byAdding: .day, value: -1, to: model.now).map(model.dates.day) ?? ""
-        let reasons: [(String, (TaskRecord) -> Bool)] = [
-            ("From yesterday", { $0.selectedDate == yesterday }),
-            ("Overdue", { !$0.due.isEmpty && $0.due < model.today }),
-            ("Due today", { $0.due == model.today }),
-            ("Priority", { $0.priority })
-        ]
-        var eligible = workspace.tasks.filter { $0.completedAt == nil && $0.selectedDate != model.today }
-        return reasons.flatMap { reason, matches in
-            let found = eligible.filter(matches)
-            eligible.removeAll(where: matches)
-            return found.map { ($0, reason) }
-        }
+    func requestRemoval(_ list: TaskList) -> () -> Void {
+        { prompts.removing = list }
     }
 }

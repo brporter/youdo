@@ -29,11 +29,38 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
     let origin: URL
     private var authorization: ASWebAuthenticationSession?
 
-    init(origin: URL) { self.origin = origin }
+    typealias Browser = @MainActor (URL, String, String) async throws -> URL
+    typealias SessionFactory = @MainActor (
+        URL, ASWebAuthenticationSession.Callback, @escaping ASWebAuthenticationSession.CompletionHandler
+    ) -> ASWebAuthenticationSession
+    static let systemSession: SessionFactory = ASWebAuthenticationSession.init(url:callback:completionHandler:)
+    private let makeSession: SessionFactory
+    private let browser: Browser?
+    private let injectedSession: URLSession?
+
+    convenience init(origin: URL, session: URLSession? = nil, browser: Browser? = nil) {
+        self.init(origin: origin, session: session, browser: browser,
+                  makeSession: Self.systemSession)
+    }
+
+    init(origin: URL, session: URLSession? = nil, browser: Browser? = nil, makeSession: @escaping SessionFactory) {
+        self.makeSession = makeSession
+        self.origin = origin
+        self.injectedSession = session
+        self.browser = browser
+    }
+
+    func transport(for credential: NativeCredential) -> SyncTransport {
+        SyncTransport(origin: origin, credential: credential, injectedSession: injectedSession)
+    }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows).first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return Self.anchor(in: scenes.flatMap(\.windows))
+    }
+
+    static func anchor(in windows: [UIWindow]) -> ASPresentationAnchor {
+        windows.first(where: \.isKeyWindow) ?? ASPresentationAnchor()
     }
 
     func signIn(provider: String) async throws -> NativeCredential {
@@ -64,9 +91,10 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
     }
 
     private func authenticateInBrowser(_ url: URL, host: String, path: String) async throws -> URL {
+        if let browser { return try await browser(url, host, path) }
         defer { authorization = nil }
         return try await withCheckedThrowingContinuation { (result: CheckedContinuation<URL, Error>) in
-            let session = ASWebAuthenticationSession(url: url, callback: .https(host: host, path: path)) {
+            let session = makeSession(url, .https(host: host, path: path)) {
                 callback, error in
                 if let callback { result.resume(returning: callback) }
                 else { result.resume(throwing: error ?? AccountError.invalidResponse) }
@@ -131,8 +159,8 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
 
     private func request(_ path: String, method: String = "GET", credential: NativeCredential? = nil,
                          body: Data? = nil, deletionClaim: String? = nil) async throws -> Data {
-        let session = SyncTransport.session()
-        defer { session.finishTasksAndInvalidate() }
+        let session = injectedSession ?? SyncTransport.session()
+        defer { if injectedSession == nil { session.finishTasksAndInvalidate() } }
         var request = URLRequest(url: origin.appending(path: path), timeoutInterval: 15)
         request.httpMethod = method
         request.httpBody = body
@@ -180,7 +208,8 @@ struct KeychainEntry {
     }
 
     func read() throws -> Data? {
-        let lookup = query.merging([kSecReturnData as String: true]) { _, new in new }
+        var lookup = query
+        lookup[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(lookup as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
@@ -193,9 +222,9 @@ struct KeychainEntry {
         let update = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if update == errSecSuccess { return }
         guard update == errSecItemNotFound else { throw WorkspaceError.storage }
-        let item = query.merging(attributes) { _, new in new }.merging([
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        ]) { _, new in new }
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw WorkspaceError.storage }
     }
 
