@@ -259,6 +259,9 @@ extension WorkspaceModelTests {
                 reopened.conflict = model.conflict
                 reopened.open()
                 XCTAssertEqual(reopened.itemConflict?.id, pending.id)
+                let view = WorkspaceContent(model: reopened, notifications: ReminderDelegate(),
+                                            navigation: WorkspaceNavigation(selection: "today"), started: .constant(true))
+                _ = view.conflictReview
                 reopened.resolveItemConflict(keep: keep)
                 XCTAssertNil(reopened.itemConflict)
                 if keep {

@@ -124,7 +124,7 @@ extension WorkspaceActionTests {
             XCTAssertTrue(creating.wrappedValue)
             creating.wrappedValue = false
             XCTAssertNil(prompts.creating)
-            prompts.rename(list)
+            menu.rename(list)()
             XCTAssertEqual(prompts.name, "New")
             _ = menu.renameActions(list)
             prompts.name = "Updated"
@@ -147,7 +147,11 @@ extension WorkspaceActionTests {
             let selected = Binding<String?>(get: { selection.id }, set: { selection.id = $0 })
             let menu = ListMenu(model: model, workspace: workspace, selected: selected, prompts: prompts)
             XCTAssertEqual(menu.destinations(for: list).map(\.id), [target])
-            prompts.removing = list
+            _ = menu.listActions(list)
+            menu.move(list, direction: 1)()
+            XCTAssertEqual(model.workspace?.lists.first?.id, target)
+            menu.move(list, direction: -1)()
+            menu.requestRemoval(list)()
             _ = menu.removalActions(list)
             _ = menu.destinationButtons(list).content(workspace.lists[1])
             _ = menu.removalMessage(list)
@@ -180,7 +184,7 @@ extension WorkspaceActionTests {
             let view = WorkspaceContent(model: model, notifications: notifications,
                                         navigation: navigation, started: .constant(true))
             navigation.title = "Walk"
-            view.add(to: "inbox")
+            view.add(to: "inbox")()
             XCTAssertTrue(navigation.title.isEmpty)
             let task = try XCTUnwrap(model.workspace?.tasks.first)
             notifications.destination = task.id
@@ -196,21 +200,28 @@ extension WorkspaceActionTests {
             view.openReminderIfReady()
             XCTAssertNil(navigation.taskID)
 
+            view.openTask(task)()
+            XCTAssertEqual(navigation.taskID, task.id)
+            view.dismissReminder(task)()
+            XCTAssertEqual(model.workspace?.tasks.first?.reminderDismissed, true)
             view.togglePriority(task)()
             XCTAssertTrue(try XCTUnwrap(model.workspace?.tasks.first).priority)
             view.selectSuggestion(task)()
             XCTAssertEqual(model.workspace?.tasks.first?.selectedDate, model.today)
-            view.toggleCompletion(task)
+            view.toggleCompletion(task)()
             let completed = try XCTUnwrap(model.workspace?.tasks.first)
             XCTAssertNotNil(completed.completedAt)
             var repeating = completed
             repeating.successorId = "next"
-            view.toggleCompletion(repeating)
+            view.toggleCompletion(repeating)()
             XCTAssertEqual(navigation.reopening, repeating)
             _ = view.reopenAction(repeating)
             _ = view.reopenMessage(repeating)
             XCTAssertEqual(model.workspace?.tasks.first, completed)
-            view.toggleCompletion(completed)
+            view.reopen(completed)()
+            XCTAssertNil(model.workspace?.tasks.first?.completedAt)
+            view.toggleCompletion(task)()
+            view.toggleCompletion(completed)()
             XCTAssertNil(model.workspace?.tasks.first?.completedAt)
         }
     }
@@ -235,6 +246,10 @@ extension WorkspaceActionTests {
             let rows = menu.groupedLists(group)
             XCTAssertEqual(rows.data, [list])
             _ = rows.content(list)
+            view.move(list, to: "")()
+            XCTAssertEqual(model.workspace?.lists.first?.groupId, "")
+            view.move(list, to: group.id)()
+            XCTAssertEqual(model.workspace?.lists.first?.groupId, group.id)
             menu.ungroup(group)()
             XCTAssertEqual(model.workspace?.lists.first?.groupId, "")
         }
@@ -252,13 +267,47 @@ extension WorkspaceActionTests {
         conflict.remote = try SyncValue.encode(TaskRecord(id: task.id, title: "New"))
         _ = view.reviewConflict(conflict)
         _ = view.reviewConflict(SyncAction(operation: "create", changes: []))
+        _ = view.suggestion((task, "Priority"))
         for data in [workspace, Workspace()] {
-            let host = UIHostingController(rootView: view.suggestions(data))
+            model.workspace = data
+            let host = UIHostingController(rootView: view.suggestions())
             let size = CGSize(width: 390, height: 844)
             host.view.frame = CGRect(origin: .zero, size: size)
             host.view.layoutIfNeeded()
             XCTAssertGreaterThan(host.sizeThatFits(in: size).height, 0)
+            XCTAssertEqual(model.workspace, data)
         }
-        XCTAssertEqual(model.workspace, workspace)
+    }
+}
+
+extension WorkspaceActionTests {
+    func testGuestMenuActions() async throws {
+        try withGuest { model in
+            let navigation = WorkspaceNavigation(selection: "today")
+            let view = WorkspaceContent(model: model, notifications: ReminderDelegate(),
+                                        navigation: navigation, started: .constant(false))
+            view.useDevice()
+            XCTAssertNotNil(model.workspace)
+            view.showSuggestions()
+            XCTAssertTrue(navigation.showSuggestions)
+            view.hideSuggestions()
+            XCTAssertFalse(navigation.showSuggestions)
+            view.showSettings()
+            XCTAssertTrue(navigation.showDataSettings)
+            XCTAssertTrue(view.settings().model === model)
+            view.confirmSignOut()
+            XCTAssertTrue(navigation.showSignOut)
+        }
+
+        let guest = WorkspaceModel()
+        let view = WorkspaceContent(model: guest, notifications: ReminderDelegate(),
+                                    navigation: WorkspaceNavigation(selection: "today"), started: .constant(false))
+        view.signIn("apple")()
+        view.signOut()
+        view.discardAndSignOut()
+        await Task.yield()
+        XCTAssertFalse(guest.signedIn)
+        XCTAssertFalse(guest.accountBusy)
+        XCTAssertNil(guest.workspace)
     }
 }

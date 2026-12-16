@@ -20,6 +20,9 @@ for path in sorted(sources):
         missed = True
         lines = [row["line"] for row in archive.get(str(path), [])
                  if row["isExecutable"] and row["executionCount"] == 0]
+        for function in counts.get("functions", []):
+            if function["coveredLines"] < function["executableLines"]:
+                print("Partial function", path.name, function["lineNumber"], function["name"])
         if lines:
             print("Uncovered lines", path.name, *lines)
 if not sources or not app["executableLines"] or missed or app["coveredLines"] != app["executableLines"]:

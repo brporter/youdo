@@ -221,3 +221,20 @@ final class SyncCoordinatorTests: XCTestCase {
         }
     }
 }
+
+extension SyncCoordinatorTests {
+    func testCancelledProjection() async throws {
+        var delivered = false
+        let model = WorkspaceModel(checkSyncCancellation: {
+            delivered = true
+            throw CancellationError()
+        })
+        let original = Workspace(tasks: [TaskRecord(title: "Local")])
+        model.workspace = original
+        let local = try store()
+        await model.syncItems(coordinator("normal", local))
+        XCTAssertTrue(delivered)
+        XCTAssertEqual(model.workspace, original)
+        XCTAssertNil(model.accountIssue)
+    }
+}

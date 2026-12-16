@@ -43,7 +43,7 @@ private final class RecoveryProtocol: URLProtocol, @unchecked Sendable {
 
 @MainActor
 final class WorkspaceRecoveryTests: XCTestCase {
-    private func withAccount(_ test: (WorkspaceModel, GuestStore) async throws -> Void) async throws {
+    private func withAccount(model: WorkspaceModel = WorkspaceModel(), _ test: (WorkspaceModel, GuestStore) async throws -> Void) async throws {
         let origin = try XCTUnwrap(URL(string: "https://\(UUID().uuidString).invalid/legacy"))
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RecoveryProtocol.self]
@@ -60,7 +60,6 @@ final class WorkspaceRecoveryTests: XCTestCase {
 
         let account = NativeCredential.Account(id: "27", provider: "test")
         try CredentialStore.save(NativeCredential(token: "fixture", account: account), origin: origin)
-        let model = WorkspaceModel()
         model.configureAccount { AccountService(origin: $0, session: session) }
         let scope = model.reminderScope
         guard scope != "guest" else { return XCTFail("Expected isolated account storage") }
@@ -163,6 +162,23 @@ extension WorkspaceRecoveryTests {
             guest.accountIssue = "Try signing in again"
             renderAccount(guest, started: false)
             XCTAssertFalse(guest.signedIn)
+        }
+    }
+}
+
+extension WorkspaceRecoveryTests {
+    func testCancelledSnapshot() async throws {
+        var delivered = false
+        let model = WorkspaceModel(checkSyncCancellation: {
+            delivered = true
+            throw CancellationError()
+        })
+        try await withAccount(model: model) { model, _ in
+            model.open()
+            try await waitUntil { delivered && !model.loadingAccount }
+            XCTAssertNil(model.workspace)
+            XCTAssertNil(model.accountIssue)
+            XCTAssertTrue(model.signedIn)
         }
     }
 }
