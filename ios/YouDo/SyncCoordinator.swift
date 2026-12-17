@@ -28,15 +28,20 @@ actor SyncCoordinator {
             let replica = try store.load()
             var blocked = Set<String>()
             let ready = replica.actions.first { action in
-                let keys = Set(action.changes.map(\.key))
+                var keys = Set(action.changes.map(\.key))
+                // A later task must wait for its parent even during backoff.
+                for edit in action.changes where edit.kind == .task {
+                    if let list = edit.desired?["listId"].text { keys.insert("list/" + list) }
+                }
                 let available = action.problem == nil && action.receipt == nil && blocked.isDisjoint(with: keys)
                     && action.retryDate.map { $0 <= Date() } != false
-                if !available { blocked.formUnion(keys) }
+                if !available { blocked.formUnion(action.changes.map(\.key)) }
                 return available
             }
             guard var action = ready else { return replica }
             guard let baseline = replica.baseline else { throw WorkspaceError.changed }
             if action.frozen == nil {
+                let children = SyncActions.bundleTasks(&action, replica: replica)
                 action.frozen = try SyncActions.freeze(&action, replica: replica)
                 action.generation = baseline.generation
                 if action.frozen == nil {
@@ -44,7 +49,7 @@ actor SyncCoordinator {
                     else { try store.update(action) }
                     continue
                 }
-                try store.update(action)
+                try store.update(action, absorbing: children)
             }
             do {
                 let receipt = try await send(&action)
@@ -53,7 +58,10 @@ actor SyncCoordinator {
                 action.receipt = receipt
                 try store.update(action)
                 try await pull()
-            } catch let error as SyncHTTPError where error.status == 412 && ["patch", "completeRecurring", "reopenRecurring"].contains(action.operation) && action.retries < 2 {
+            } catch let error as SyncHTTPError where action.retries < 2 && (
+                (error.status == 412 && ["patch", "completeRecurring", "reopenRecurring"].contains(action.operation)) ||
+                (error.code == "structural_conflict" && action.operation == SyncActions.listBundle)
+            ) {
                 try await pull()
                 try Task.checkCancellation()
                 let latest = try store.load()

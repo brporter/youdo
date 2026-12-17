@@ -22,12 +22,19 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
             case "expired": response = (401, "")
             case "legacy": response = (404, "")
             case "offline": response = (503, "")
-            case "items", "locked", "broken": response = (200, #"{"itemSync":true}"#)
+            case "items", "locked", "broken", "bundle": response = (200, #"{"itemSync":true}"#)
             default: response = (200, #"{"itemSync":false}"#)
             }
         case "snapshot", "changes":
             let page = #"{"mode":"\#(url.lastPathComponent)","scope":{"type":"personal"},"readId":"00000000-0000-0000-0000-000000000001","generation":"00000000-0000-0000-0000-000000000002","through":"1","cursor":"cursor","pageIndex":0,"nextPage":null,"changes":[],"metadata":[]}"#
             response = (mode == "locked" ? 401 : mode == "broken" ? 503 : 200, page)
+        case "uploads" where mode == "bundle":
+            response = (201, #"{"uploadId":"00000000-0000-0000-0000-000000000003"}"#)
+        case "0" where mode == "bundle":
+            response = (200, "{}")
+        case "commit" where mode == "bundle":
+            let mutation = request.value(forHTTPHeaderField: "Idempotency-Key")!
+            response = (200, #"{"mutationId":"\#(mutation)","committedThrough":"1","affected":[]}"#)
         case "workspace":
             let snapshot = #"{"revision":1,"workspace":{"tasks":[],"groups":[],"lists":[]}}"#
             response = (Int(mode.dropFirst()) ?? 200, snapshot)
@@ -170,6 +177,69 @@ final class AccountLifecycleTests: XCTestCase {
                     XCTAssertTrue(model.deletionMessage?.contains("Apple") == true)
                 }
             }
+        }
+    }
+}
+
+@MainActor
+private final class TestWindow: UploadWindow {
+    var expirationHandler: (() -> Void)?
+    private(set) var results: [Bool] = []
+
+    func setTaskCompleted(success: Bool) {
+        results.append(success)
+    }
+
+    func waitForCompletion() async throws {
+        for _ in 0..<200 where results.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(results.count, 1)
+    }
+}
+
+extension AccountLifecycleTests {
+    func testBackgroundUploadLifecycle() async throws {
+        let model = WorkspaceModel()
+        let locked = TestWindow()
+        model.startUpload(locked, access: .locked)
+        XCTAssertEqual(locked.results, [false])
+        XCTAssertNil(model.workspace)
+        let guest = TestWindow()
+        model.startUpload(guest, access: .available)
+        XCTAssertEqual(guest.results, [true])
+
+        try await fixture("items") { model, _ in
+            let expired = TestWindow()
+            model.runUpload(expired)
+            expired.expirationHandler?()
+            try await expired.waitForCompletion()
+            XCTAssertEqual(expired.results, [false])
+
+            let resumed = TestWindow()
+            model.runUpload(resumed)
+            try await resumed.waitForCompletion()
+            XCTAssertEqual(resumed.results, [true])
+        }
+    }
+
+    func testBackgroundReopensAccount() async throws {
+        try await fixture("bundle") { model, _ in
+            // Hold foreground sync while saving the offline work.
+            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
+            let list = try XCTUnwrap(model.createList("Shopping"))
+            XCTAssertTrue(model.addTask("Bread", to: list, due: Date()))
+            XCTAssertTrue(model.addTask("Milk", to: list, due: Date()))
+
+            let cold = WorkspaceModel()
+            cold.configureAccount { _ in model.accountService! }
+            let window = TestWindow()
+            cold.runUpload(window)
+            XCTAssertEqual(cold.workspace, model.workspace)
+            XCTAssertTrue(cold.hasPendingEdits)
+            try await window.waitForCompletion()
+            XCTAssertEqual(window.results, [true])
+            XCTAssertFalse(cold.hasPendingEdits)
         }
     }
 }

@@ -8,16 +8,18 @@ struct YouDoApp: App {
     @UIApplicationDelegateAdaptor(ReminderDelegate.self) private var notifications
 
     var body: some Scene {
-        WindowGroup { WorkspaceView(notifications: notifications).tint(Color(red: 0.08, green: 0.37, blue: 0.35)) }
+        WindowGroup { WorkspaceView(notifications: notifications, model: notifications.model).tint(Color(red: 0.08, green: 0.37, blue: 0.35)) }
     }
 }
 
 @MainActor @Observable
 final class ReminderDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    let model = WorkspaceModel()
     var destination: String?
     var destinationScope: String?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        BackgroundUpload.register(model)
         UNUserNotificationCenter.current().delegate = self
         return true
     }
@@ -67,6 +69,7 @@ final class WorkspaceModel {
     private(set) var accountService: AccountService?
     private(set) var credential: NativeCredential?
     private var accountCache: AccountCache?
+    private let uploadLease = UploadLease()
     private var syncTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     var accountIssue: String?
@@ -224,6 +227,7 @@ final class WorkspaceModel {
             if discardPending, let itemStore {
                 syncTask?.cancel()
                 syncTask = nil
+                uploadLease.end()
                 try itemStore.discardPending()
                 let current = try itemStore.load()
                 replica = current
@@ -248,6 +252,8 @@ final class WorkspaceModel {
     }
 
     private func clearAccount() {
+        BackgroundUpload.cancel()
+        uploadLease.end()
         syncTask?.cancel()
         syncTask = nil
         itemStore = nil
@@ -267,15 +273,62 @@ final class WorkspaceModel {
         undo = nil
     }
 
+    private var needsUpload: Bool {
+        if let replica { return replica.actions.contains { $0.problem == nil } }
+        return accountCache?.workspace != accountCache?.base
+    }
+
+    enum UploadAccess { case locked, available }
+
+    func runUpload(_ window: any UploadWindow) {
+        startUpload(window, access: UIApplication.shared.isProtectedDataAvailable ? .available : .locked)
+    }
+
+    // Schedule recovery before opening protected data or attempting the network.
+    func startUpload(_ window: any UploadWindow, access: UploadAccess) {
+        BackgroundUpload.request()
+        guard access == .available else {
+            window.setTaskCompleted(success: false)
+            return
+        }
+        configureAccount()
+        guard signedIn else {
+            if accountIssue == nil { BackgroundUpload.cancel() }
+            window.setTaskCompleted(success: accountIssue == nil)
+            return
+        }
+
+        // Cold launches and live scenes use the same account and sync worker.
+        if store == nil { open() }
+        else { scheduleSync() }
+        let work = syncTask
+        window.expirationHandler = { @Sendable in work?.cancel() }
+        Task {
+            await work?.value
+            if work?.isCancelled == true && syncTask == work {
+                syncTask = nil
+                uploadLease.end()
+            }
+            window.setTaskCompleted(success: work?.isCancelled == false && accountIssue == nil && !needsUpload)
+        }
+    }
+
     func scheduleSync() {
-        guard signedIn, store != nil, conflict == nil else { return }
+        guard signedIn, store != nil else { return }
+        if needsUpload { BackgroundUpload.request() }
+        guard conflict == nil else { return }
+        if needsUpload { uploadLease.begin() }
         if syncTask != nil { rerunSync = true; return }
         syncTask = Task {
             repeat {
                 rerunSync = false
                 await syncAccount()
             } while rerunSync && !Task.isCancelled
-            if !Task.isCancelled { syncTask = nil }
+            if !Task.isCancelled {
+                syncTask = nil
+                uploadLease.end()
+                if !needsUpload && accountIssue == nil { BackgroundUpload.cancel() }
+            }
         }
     }
 

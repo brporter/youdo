@@ -146,8 +146,18 @@ struct AccountSyncStore: Sendable {
         }
     }
 
-    func update(_ action: SyncAction) throws {
+    func update(_ action: SyncAction, absorbing children: [SyncAction] = []) throws {
         try transaction { db in
+            // Either the entire frozen upload survives a restart, or the original edits do.
+            if !children.isEmpty {
+                let queued: [SyncAction] = try rows(db, .actions, as: SyncAction.self)
+                let unsent = Dictionary(uniqueKeysWithValues: queued.filter { $0.frozen == nil }.map { ($0.sequence, $0.id) })
+                guard unsent[action.sequence] == action.id else { throw WorkspaceError.changed }
+                for child in children {
+                    guard unsent[child.sequence] == child.id else { throw WorkspaceError.changed }
+                    try delete(db, .actions, String(child.sequence))
+                }
+            }
             try put(db, .actions, String(action.sequence), action, sequence: action.sequence)
         }
     }

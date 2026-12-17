@@ -55,6 +55,7 @@ private final class ReplicaProtocol: URLProtocol, @unchecked Sendable {
         }
 
         switch mode {
+        case "head": return reject(409, "structural_conflict")
         case "stale": return reject(412, "version_mismatch")
         case "generation": return reject(409, "generation_changed")
         case "rate": return reject(429, "throttled")
@@ -236,5 +237,77 @@ extension SyncCoordinatorTests {
         XCTAssertTrue(delivered)
         XCTAssertEqual(model.workspace, original)
         XCTAssertNil(model.accountIssue)
+    }
+}
+
+extension SyncCoordinatorTests {
+    func testBundleHeadConflict() async throws {
+        let local = try store()
+        let client = coordinator("head", local)
+        let initial = try await client.sync()
+        let list = TaskList(id: "books", name: "Books")
+        let task = TaskRecord(id: "read", title: "Read", listId: list.id)
+        let parent = Workspace(lists: [list])
+        let child = Workspace(tasks: [task], lists: [list])
+        let first = try XCTUnwrap(SyncActions.prepare(.edit(.list, list.id), before: Workspace(), after: parent, replica: initial))
+        let second = try XCTUnwrap(SyncActions.prepare(.edit(.task, task.id), before: parent, after: child, replica: initial))
+        _ = try local.enqueue(first)
+        _ = try local.enqueue(second)
+
+        let blocked = try await client.sync()
+        XCTAssertEqual(blocked.actions.count, 1)
+        XCTAssertEqual(blocked.actions.first?.retries, 2)
+        XCTAssertEqual(blocked.actions.first?.problem, "structural_conflict")
+        XCTAssertEqual(blocked.actions.first?.changes.map(\.id), [list.id, task.id])
+        XCTAssertEqual(try blocked.workspace().lists, [list])
+    }
+
+    func testListCreationBundle() async throws {
+        let local = try store()
+        let client = coordinator("rate", local)
+        let initial = try await client.sync()
+        let list = TaskList(id: "newlist", name: "Groceries")
+        let groceries = ["tea", "coffee"].map { TaskRecord(id: $0, title: $0, listId: list.id) }
+        var workspace = try initial.workspace()
+        func queue(_ kind: SyncKind, _ id: String, _ edit: (inout Workspace) -> Void) throws {
+            let before = workspace
+            edit(&workspace)
+            let action = try XCTUnwrap(SyncActions.prepare(.edit(kind, id), before: before, after: workspace, replica: initial))
+            _ = try local.enqueue(action)
+        }
+
+        try queue(.list, list.id) { $0.lists.append(list) }
+        try queue(.task, "tea") { $0.tasks.append(groceries[0]) }
+        try queue(.task, "other") { $0.tasks.append(TaskRecord(id: "other", title: "Inbox")) }
+        try queue(.task, "coffee") { $0.tasks.append(groceries[1]) }
+        do {
+            _ = try await client.sync()
+            XCTFail("Expected throttling")
+        } catch let error as SyncHTTPError {
+            XCTAssertEqual(error.status, 429)
+        }
+
+        let restored = try AccountSyncStore(backing: local.backing).load()
+        XCTAssertEqual(restored.actions.count, 2)
+        let bundle = try XCTUnwrap(restored.actions.first)
+        XCTAssertEqual(bundle.changes.map(\.id), ["newlist", "tea", "coffee"])
+        XCTAssertEqual(bundle.frozen?.upload?.operation, "mergeBackup")
+        let body = try XCTUnwrap(bundle.frozen?.body)
+        let payload = try JSONDecoder().decode(Workspace.self, from: body)
+        XCTAssertEqual(payload, Workspace(tasks: groceries, lists: [list]))
+        XCTAssertEqual(try restored.workspace().tasks.count, workspace.tasks.count)
+
+        // A new child waits for its parent. Unrelated Inbox work can proceed.
+        try queue(.task, "late") { $0.tasks.append(TaskRecord(id: "late", title: "Milk", listId: list.id)) }
+        let retry = coordinator("ok", local)
+        let blocked = try await retry.sync()
+        XCTAssertEqual(blocked.actions.map(\.id).first, bundle.id)
+        XCTAssertEqual(blocked.actions.count, 2)
+        XCTAssertNil(blocked.actions.last?.frozen)
+        var due = bundle
+        due.retryDate = nil
+        try local.update(due)
+        let finished = try await retry.sync()
+        XCTAssertTrue(finished.actions.isEmpty)
     }
 }

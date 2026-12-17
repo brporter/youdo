@@ -155,6 +155,25 @@ enum SyncActions {
         return try JSONDecoder().decode(TaskRecord.self, from: JSONEncoder().encode(fields))
     }
 
+    static let listBundle = "createListWithTasks"
+
+    // Include only unsent creates. Never change the payload of an attempted request.
+    static func bundleTasks(_ action: inout SyncAction, replica: SyncReplica) -> [SyncAction] {
+        guard action.operation == "create", let list = action.changes.first, list.kind == .list,
+              !replica.nodes.contains(where: { $0.key == list.key }) else { return [] }
+        let children = replica.actions.filter { child in
+            guard child.sequence > action.sequence, child.operation == "create", child.generation == action.generation,
+                  child.frozen == nil, child.receipt == nil, child.problem == nil,
+                  let task = child.changes.first, task.kind == .task else { return false }
+            return task.desired?["listId"].text == list.id
+        }
+        if !children.isEmpty {
+            action.operation = listBundle
+            action.changes += children.flatMap(\.changes)
+        }
+        return children
+    }
+
     static func freeze(_ action: inout SyncAction, replica: SyncReplica) throws -> FrozenSyncRequest? {
         guard let edit = action.changes.first, let baseline = replica.baseline else { throw WorkspaceError.changed }
         let records = Dictionary(uniqueKeysWithValues: replica.nodes.map { ($0.key, $0) })
@@ -208,7 +227,7 @@ enum SyncActions {
             guard let row else { return nil }
             guard recordMatches(edit, row.value) else { action.problem = "field_conflict"; action.remote = row.value; return nil }
             return FrozenSyncRequest(method: "DELETE", segments: path, body: nil, version: row.version)
-        case "mergeBackup", "mergeGuest", "restoreSelection":
+        case "mergeBackup", "mergeGuest", "restoreSelection", listBundle:
             let payload: Data
             if operation == "restoreSelection" {
                 payload = try encoder.encode(SyncValue.object(["records": fields["records"] ?? .array([])]))
@@ -217,9 +236,11 @@ enum SyncActions {
                 for changed in action.changes { if let desired = changed.desired { document[changed.kind.collection]?.append(desired) } }
                 payload = try encoder.encode(document)
             }
+            // The server validates and inserts this partial workspace in one transaction.
+            let uploadOperation = operation == listBundle ? "mergeBackup" : operation
             let pieces = (payload.count + 1_048_575) / 1_048_576
             return FrozenSyncRequest(method: "POST", segments: ["uploads"], body: payload,
-                                     upload: SyncUpload(operation: operation, expectedHead: baseline.through, start: UUID(),
+                                     upload: SyncUpload(operation: uploadOperation, expectedHead: baseline.through, start: UUID(),
                                                         parts: (0..<pieces).map { _ in UUID() }))
         case "restoreTask":
             break
