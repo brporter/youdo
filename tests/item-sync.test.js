@@ -5,7 +5,7 @@ import { buildAction, freezeAction, migrateLegacy } from '../src/sync/actions.js
 import { counter, readPage, readReceipt, SyncError, transport } from '../src/sync/protocol.js';
 import { ordered, project } from '../src/sync/project.js';
 import { createRunner } from '../src/sync/runner.js';
-import { metadataKey, openStore, storeFor, transact } from '../src/sync/store.js';
+import { metadataKey, openStore, purgeAccount, storeFor, transact } from '../src/sync/store.js';
 import { createTask } from '../src/tasks.js';
 import * as telemetry from '../src/telemetry.js';
 
@@ -870,4 +870,19 @@ describe('polling and projection edge cases',()=>{
     const local=buildAction(editHint,empty,base,{...replica,entities:[]});
     expect(project({...base,tasks:[competing]},[local]).tasks).toEqual([task]);
   });
+});
+
+it('account deletion revokes personal and shared caches for just that account', async () => {
+  const db = await openStore();
+  const scopes = ['123/personal', '123/share/8', '1234/personal'];
+  const replicas = scopes.map(scope => storeFor(db, scope));
+  for (const store of replicas) {
+    await store.enqueue(edit(edited({ title: 'Draft' })));
+  }
+  await purgeAccount('123');
+  for (const store of replicas.slice(0, 2)) {
+    expect(await store.load()).toMatchObject({ baseline: { revoked: true }, actions: [] });
+  }
+  expect((await replicas[2].load()).actions).toHaveLength(1);
+  db.close();
 });

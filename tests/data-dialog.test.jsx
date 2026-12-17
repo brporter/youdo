@@ -63,6 +63,10 @@ test('settings export creates a JSON download and releases the object URL', () =
   });
   const { sync } = setup();
   click('Export workspace');
+  click('Cancel export');
+  expect(download).not.toHaveBeenCalled();
+  click('Export workspace');
+  click('Download backup');
   expect(download).toHaveBeenCalledOnce();
   expect(create.mock.calls[0][0].type).toBe('application/json');
   vi.advanceTimersByTime(1000);
@@ -74,4 +78,33 @@ test('settings expose explicit device conflict resolution', () => {
   const { sync } = setup({ kind: 'conflict' });
   click('Keep this device');
   expect(sync.resolve).toHaveBeenCalledWith('device');
+});
+
+test('manual sync is available even after a successful sync', () => {
+  const { sync } = setup({ kind: 'synced' });
+  click('Sync now');
+  expect(sync.retry).toHaveBeenCalledOnce();
+});
+
+test('deletion retries failed requests and handles expired confirmation', async () => {
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ id: '../invalid', claim: 'invalid' }))
+    .mockResolvedValueOnce(Response.json({ id: 'a'.repeat(43), claim: 'b'.repeat(43) }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 })));
+  const session = { account: { id: '9', provider: 'microsoft' } };
+  render(<DataDialog data={emptyWorkspace()} session={session} sync={{ status: { kind: 'synced' } }} />);
+  click('Delete account');
+  for (let i = 0; i < 2; i++) {
+    click('Confirm identity and delete');
+    await screen.findByText(/Could not start/);
+  }
+  click('Confirm identity and delete');
+  await screen.findByText('Continue account deletion');
+  click('Check deletion status');
+  await screen.findByText(/Could not check/);
+  click('Check deletion status');
+  await screen.findByText(/Deletion request expired/);
+  expect(screen.getByText('Delete account')).toBeTruthy();
 });
