@@ -43,7 +43,7 @@ pub(super) async fn mode(
 }
 
 pub(super) async fn transaction(pool: &PgPool, writing: bool) -> Result<Transaction<'_, Postgres>> {
-    let mut tx = telemetry::client("db.begin", pool.begin()).await?;
+    let mut tx = telemetry::begin(pool).await?;
     if !writing {
         telemetry::client(
             "db.transaction.isolation",

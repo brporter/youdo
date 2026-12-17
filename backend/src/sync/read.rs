@@ -305,7 +305,7 @@ impl Reader<'_> {
         loop {
             let rows: Vec<(i64, String, String, String)> =
                 if let Some(list) = &self.access.list_id {
-                    telemetry::client(
+                    telemetry::fetch(
                         "db.order.shared",
                         sqlx::query_as(
                             "SELECT version,kind,scope_id,section FROM order_scopes
@@ -321,7 +321,7 @@ impl Reader<'_> {
                     )
                     .await?
                 } else {
-                    telemetry::client("db.order.workspace", sqlx::query_as(
+                    telemetry::fetch("db.order.workspace", sqlx::query_as(
                     "SELECT version,kind,scope_id,section FROM order_scopes WHERE owner_id=$1
                      AND (version,kind,scope_id,section)>($2,$3,$4,$5)
                      ORDER BY version,kind,scope_id,section LIMIT $6",
@@ -338,15 +338,19 @@ impl Reader<'_> {
             if rows.is_empty() {
                 break;
             }
-            for row in rows {
-                self.add(
-                    json!({"kind":"order","collection":format!("{}s",row.1),
+            telemetry::internal("sync.assemble_page", async {
+                for row in rows {
+                    self.add(
+                        json!({"kind":"order","collection":format!("{}s",row.1),
                     "scopeId":row.2,"section":row.3,"version":row.0.to_string()}),
-                    true,
-                )
-                .await?;
-                key = row;
-            }
+                        true,
+                    )
+                    .await?;
+                    key = row;
+                }
+                Ok::<_, ApiError>(())
+            })
+            .await?;
         }
         if let Some(list) = &self.access.list_id {
             let row: (i64, Value) = telemetry::client(
@@ -370,21 +374,25 @@ impl Reader<'_> {
         } else {
             let mut key = (after + 1, String::new());
             loop {
-                let rows: Vec<(i64, String)> = telemetry::client("db.list.versions", sqlx::query_as(
+                let rows: Vec<(i64, String)> = telemetry::fetch("db.list.versions", sqlx::query_as(
                     "SELECT content_version,id FROM workspace_lists WHERE owner_id=$1 AND (content_version,id)>($2,$3)
                     ORDER BY content_version,id LIMIT $4")
                     .bind(self.access.owner).bind(key.0).bind(&key.1).bind(BATCH).fetch_all(&mut *self.db)).await?;
                 if rows.is_empty() {
                     break;
                 }
-                for row in rows {
-                    self.add(
-                        json!({"kind":"content","listId":row.1,"version":row.0.to_string()}),
-                        true,
-                    )
-                    .await?;
-                    key = row;
-                }
+                telemetry::internal("sync.assemble_page", async {
+                    for row in rows {
+                        self.add(
+                            json!({"kind":"content","listId":row.1,"version":row.0.to_string()}),
+                            true,
+                        )
+                        .await?;
+                        key = row;
+                    }
+                    Ok::<_, ApiError>(())
+                })
+                .await?;
             }
         }
         Ok(())
@@ -415,15 +423,19 @@ impl Reader<'_> {
                     query = query.bind(list);
                 }
                 let rows =
-                    telemetry::client("db.sync.snapshot_batch", query.fetch_all(&mut *self.db))
+                    telemetry::fetch("db.sync.snapshot_batch", query.fetch_all(&mut *self.db))
                         .await?;
                 if rows.is_empty() {
                     break;
                 }
-                for row in rows {
-                    self.add(row.envelope(kind), false).await?;
-                    position = Some(row.position);
-                }
+                telemetry::internal("sync.assemble_page", async {
+                    for row in rows {
+                        self.add(row.envelope(kind), false).await?;
+                        position = Some(row.position);
+                    }
+                    Ok::<_, ApiError>(())
+                })
+                .await?;
             }
         }
         Ok(())
@@ -433,7 +445,7 @@ impl Reader<'_> {
         if let Some(list) = &self.access.list_id {
             let mut key = (after + 1, String::new());
             loop {
-                let rows: Vec<(i64, String, bool, Option<i64>, Option<Value>)> = telemetry::client("db.sync.shared_delta", sqlx::query_as(
+                let rows: Vec<(i64, String, bool, Option<i64>, Option<Value>)> = telemetry::fetch("db.sync.shared_delta", sqlx::query_as(
                     "WITH batch AS MATERIALIZED (
                         SELECT revision,task_id,removed FROM list_changes WHERE owner_id=$1 AND list_id=$2
                         AND (revision,task_id)>($3,$4) ORDER BY revision,task_id LIMIT $5)
@@ -448,19 +460,23 @@ impl Reader<'_> {
                 if rows.is_empty() {
                     break;
                 }
-                for (version, id, removed, position, value) in rows {
-                    self.add(
-                        delta_value(Kind::Task, &id, version, removed, position, value)?,
-                        false,
-                    )
-                    .await?;
-                    key = (version, id);
-                }
+                telemetry::internal("sync.assemble_page", async {
+                    for (version, id, removed, position, value) in rows {
+                        self.add(
+                            delta_value(Kind::Task, &id, version, removed, position, value)?,
+                            false,
+                        )
+                        .await?;
+                        key = (version, id);
+                    }
+                    Ok::<_, ApiError>(())
+                })
+                .await?;
             }
         } else {
             let mut key = (after + 1, String::new(), String::new());
             loop {
-                let rows: Vec<(i64, String, String, bool, Option<i64>, Option<Value>)> = telemetry::client("db.sync.workspace_delta", sqlx::query_as(
+                let rows: Vec<(i64, String, String, bool, Option<i64>, Option<Value>)> = telemetry::fetch("db.sync.workspace_delta", sqlx::query_as(
                     "WITH batch AS MATERIALIZED (
                         SELECT revision,kind,id,deleted FROM workspace_changes WHERE owner_id=$1 AND (revision,kind,id)>($2,$3,$4)
                         ORDER BY revision,kind,id LIMIT $5)
@@ -475,18 +491,22 @@ impl Reader<'_> {
                 if rows.is_empty() {
                     break;
                 }
-                for (version, kind, id, deleted, position, value) in rows {
-                    let entity = Kind::ALL
-                        .into_iter()
-                        .find(|candidate| candidate.name() == kind)
-                        .expect("constrained kind");
-                    self.add(
-                        delta_value(entity, &id, version, deleted, position, value)?,
-                        false,
-                    )
-                    .await?;
-                    key = (version, kind, id);
-                }
+                telemetry::internal("sync.assemble_page", async {
+                    for (version, kind, id, deleted, position, value) in rows {
+                        let entity = Kind::ALL
+                            .into_iter()
+                            .find(|candidate| candidate.name() == kind)
+                            .expect("constrained kind");
+                        self.add(
+                            delta_value(entity, &id, version, deleted, position, value)?,
+                            false,
+                        )
+                        .await?;
+                        key = (version, kind, id);
+                    }
+                    Ok::<_, ApiError>(())
+                })
+                .await?;
             }
         }
         Ok(())

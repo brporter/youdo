@@ -1,12 +1,13 @@
 use crate::telemetry::{self, MailKind};
 mod mail;
+use crate::telemetry::TracedJson as Json;
 use crate::{
     WORKSPACE_LIMIT,
     auth::{self, Account, Auth},
     sync, unavailable, workspace,
 };
 use axum::{
-    Extension, Json, Router,
+    Extension, Router,
     extract::{DefaultBodyLimit, Path, State},
     http::StatusCode,
     middleware::from_fn_with_state,
@@ -55,7 +56,7 @@ async fn catalog(
     Extension(account): Extension<Account>,
 ) -> Result<Json<Value>> {
     telemetry::internal("share.catalog", async {
-    let mut tx = telemetry::client("db.begin", s.pool.begin()).await.map_err(unavailable)?;
+    let mut tx = telemetry::begin(&s.pool).await.map_err(unavailable)?;
     telemetry::client("db.transaction.isolation", sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx))
         .await
@@ -67,7 +68,7 @@ async fn catalog(
         telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
         return Ok(Json(json!(rows)));
     }
-    let rows: Vec<Value> = telemetry::client("db.share.catalog", sqlx::query_scalar("SELECT jsonb_build_object('id',s.id::text,'listId',s.list_id,'name',l->>'name','sort',l->>'sort','owned',s.owner_id=$1,'email',CASE WHEN s.owner_id=$1 THEN s.email END,'pending',s.recipient_id IS NULL) FROM list_shares s JOIN account_workspaces w ON w.account_id=s.owner_id CROSS JOIN LATERAL jsonb_array_elements(w.document->'lists') l WHERE l->>'id'=s.list_id AND (s.owner_id=$1 OR s.recipient_id=$1) AND (s.recipient_id IS NOT NULL OR s.expires_at>now()) ORDER BY s.id")
+    let rows: Vec<Value> = telemetry::fetch("db.share.catalog", sqlx::query_scalar("SELECT jsonb_build_object('id',s.id::text,'listId',s.list_id,'name',l->>'name','sort',l->>'sort','owned',s.owner_id=$1,'email',CASE WHEN s.owner_id=$1 THEN s.email END,'pending',s.recipient_id IS NULL) FROM list_shares s JOIN account_workspaces w ON w.account_id=s.owner_id CROSS JOIN LATERAL jsonb_array_elements(w.document->'lists') l WHERE l->>'id'=s.list_id AND (s.owner_id=$1 OR s.recipient_id=$1) AND (s.recipient_id IS NOT NULL OR s.expires_at>now()) ORDER BY s.id")
         .bind(account.id).fetch_all(&mut *tx)).await.map_err(unavailable)?;
     telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
     Ok(Json(json!(rows)))
@@ -101,7 +102,7 @@ async fn invite(
     }
     let mailer = s.mailer.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let token = auth::new_session()?;
-    let mut tx = telemetry::client("db.begin", s.pool.begin()).await.map_err(unavailable)?;
+    let mut tx = telemetry::begin(&s.pool).await.map_err(unavailable)?;
     let rows = sync::legacy_mode(&mut tx, true).await?;
     let sql = if rows {
         "SELECT l.value->>'name' FROM account_workspaces w JOIN workspace_lists l ON l.owner_id=w.account_id
@@ -159,7 +160,7 @@ async fn accept(
     Json(input): Json<Redemption>,
 ) -> Result<Json<Value>> {
     telemetry::internal("share.accept", async {
-    let mut tx = telemetry::client("db.begin", s.pool.begin()).await.map_err(unavailable)?;
+    let mut tx = telemetry::begin(&s.pool).await.map_err(unavailable)?;
     sync::legacy_mode(&mut tx, true).await?;
     let hash = auth::digest(input.token);
     let owner: Option<i64> = telemetry::client("db.share.invitation", sqlx::query_scalar(
@@ -189,9 +190,7 @@ async fn revoke(
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
     telemetry::internal("share.revoke", async {
-        let mut tx = telemetry::client("db.begin", s.pool.begin())
-            .await
-            .map_err(unavailable)?;
+        let mut tx = telemetry::begin(&s.pool).await.map_err(unavailable)?;
         sync::legacy_mode(&mut tx, true).await?;
         telemetry::client(
             "db.workspace.lock",
@@ -256,7 +255,7 @@ async fn read(
     Path(id): Path<i64>,
 ) -> Result<Json<Value>> {
     telemetry::internal("share.read", async {
-    let mut tx = telemetry::client("db.begin", s.pool.begin()).await.map_err(unavailable)?;
+    let mut tx = telemetry::begin(&s.pool).await.map_err(unavailable)?;
     telemetry::client("db.transaction.isolation", sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx))
         .await
@@ -266,7 +265,7 @@ async fn read(
             "SELECT s.owner_id,s.list_id,w.revision FROM list_shares s JOIN account_workspaces w ON w.account_id=s.owner_id
              WHERE s.id=$1 AND s.recipient_id=$2")
             .bind(id).bind(account.id).fetch_optional(&mut *tx)).await.map_err(unavailable)?.ok_or(StatusCode::NOT_FOUND)?;
-        let tasks: Vec<Value> = telemetry::client("db.share.tasks", sqlx::query_scalar(
+        let tasks: Vec<Value> = telemetry::fetch("db.share.tasks", sqlx::query_scalar(
             "SELECT CASE WHEN successor.id IS NULL THEN jsonb_set(t.value,'{successorId}','null') ELSE t.value END
              FROM workspace_tasks t LEFT JOIN workspace_tasks successor ON (successor.owner_id,successor.list_id,successor.id)=(t.owner_id,t.list_id,t.successor_id)
              WHERE t.owner_id=$1 AND t.list_id=$2 ORDER BY t.position")
@@ -301,9 +300,7 @@ async fn save(
     Json(input): Json<TaskUpdate>,
 ) -> Result<Json<Value>> {
     telemetry::internal("share.save", async {
-        let mut tx = telemetry::client("db.begin", s.pool.begin())
-            .await
-            .map_err(unavailable)?;
+        let mut tx = telemetry::begin(&s.pool).await.map_err(unavailable)?;
         let rows = sync::legacy_mode(&mut tx, true).await?;
         let owner: Option<i64> = telemetry::client(
             "db.share.owner",
@@ -338,58 +335,63 @@ async fn save(
         if rows {
             shared.document = sync::assemble(&mut tx, shared.owner_id).await?;
         }
-        let members: std::collections::HashSet<_> =
-            input.tasks.iter().map(|t| t["id"].clone()).collect();
-        let original = shared.document["tasks"].as_array_mut().unwrap();
-        let visible_ids: HashSet<_> = original
-            .iter()
-            .filter(|t| t["listId"] == shared.list_id)
-            .map(|t| t["id"].as_str().unwrap())
-            .collect();
-        let hidden_links: HashMap<_, _> = original
-            .iter()
-            .filter(|t| {
-                t["listId"] == shared.list_id
-                    && t["successorId"]
-                        .as_str()
-                        .is_some_and(|id| !visible_ids.contains(id))
-            })
-            .map(|t| (t["id"].as_str().unwrap(), t))
-            .collect();
-        let mut edits = input.tasks;
-        for task in &mut edits {
-            if task["listId"] != shared.list_id
-                || (!task["successorId"].is_null() && !members.contains(&task["successorId"]))
-            {
-                return Err(StatusCode::UNPROCESSABLE_ENTITY);
-            }
-            if let Some(previous) = task["id"].as_str().and_then(|id| hidden_links.get(id)) {
-                if task["completedAt"] != previous["completedAt"] {
-                    return Err(StatusCode::CONFLICT);
+        telemetry::local("share.reconcile", || {
+            let members: std::collections::HashSet<_> =
+                input.tasks.iter().map(|t| t["id"].clone()).collect();
+            let original = shared.document["tasks"].as_array_mut().unwrap();
+            let visible_ids: HashSet<_> = original
+                .iter()
+                .filter(|t| t["listId"] == shared.list_id)
+                .map(|t| t["id"].as_str().unwrap())
+                .collect();
+            let hidden_links: HashMap<_, _> = original
+                .iter()
+                .filter(|t| {
+                    t["listId"] == shared.list_id
+                        && t["successorId"]
+                            .as_str()
+                            .is_some_and(|id| !visible_ids.contains(id))
+                })
+                .map(|t| (t["id"].as_str().unwrap(), t))
+                .collect();
+            let mut edits = input.tasks;
+            for task in &mut edits {
+                if task["listId"] != shared.list_id
+                    || (!task["successorId"].is_null() && !members.contains(&task["successorId"]))
+                {
+                    return Err(StatusCode::UNPROCESSABLE_ENTITY);
                 }
-                task["successorId"] = previous["successorId"].clone();
+                if let Some(previous) = task["id"].as_str().and_then(|id| hidden_links.get(id)) {
+                    if task["completedAt"] != previous["completedAt"] {
+                        return Err(StatusCode::CONFLICT);
+                    }
+                    task["successorId"] = previous["successorId"].clone();
+                }
             }
-        }
-        // Replace shared slots in place so unrelated tasks keep their relative positions.
-        let mut replacements = edits.into_iter();
-        original.retain_mut(|t| {
-            if t["listId"] != shared.list_id {
-                return true;
-            }
-            if let Some(next) = replacements.next() {
-                *t = next;
-                true
-            } else {
-                false
-            }
-        });
-        original.extend(replacements);
+            // Replace shared slots in place so unrelated tasks keep their relative positions.
+            let mut replacements = edits.into_iter();
+            original.retain_mut(|t| {
+                if t["listId"] != shared.list_id {
+                    return true;
+                }
+                if let Some(next) = replacements.next() {
+                    *t = next;
+                    true
+                } else {
+                    false
+                }
+            });
+            original.extend(replacements);
+            Ok(())
+        })?;
         if !telemetry::local("workspace.validate", || {
             workspace::validate(&shared.document)
         }) {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
-        if shared.document.to_string().len() + 64 > WORKSPACE_LIMIT {
+        if telemetry::local("workspace.measure", || shared.document.to_string().len()) + 64
+            > WORKSPACE_LIMIT
+        {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
         let revision = if rows {

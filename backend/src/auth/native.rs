@@ -44,7 +44,7 @@ pub(super) async fn handoff(
 ) -> ResultStatus<String> {
     telemetry::internal("native.handoff", async {
     let code = new_session()?;
-    let mut tx = telemetry::client("db.begin", auth.pool.begin()).await.map_err(unavailable)?;
+    let mut tx = telemetry::begin(&auth.pool).await.map_err(unavailable)?;
     let account_id = Auth::ensure_account(&mut tx, provider, issuer, subject).await?;
     telemetry::client("db.native.cleanup_codes", sqlx::query("DELETE FROM native_login_codes WHERE expires_at<=now()")
         .execute(&mut *tx))
@@ -82,9 +82,7 @@ pub(super) async fn exchange(
         return Err(StatusCode::BAD_REQUEST);
     }
     let challenge = URL_SAFE_NO_PAD.encode(digest(input.verifier));
-    let mut tx = telemetry::client("db.begin", auth.pool.begin())
-        .await
-        .map_err(unavailable)?;
+    let mut tx = telemetry::begin(&auth.pool).await.map_err(unavailable)?;
     let account: Option<Account> = telemetry::client(
         "db.native.consume_code",
         sqlx::query_as(
@@ -144,7 +142,7 @@ pub(crate) async fn authenticate(
              WHERE s.token_hash=$1 AND s.expires_at>now()",
         )
         .bind(digest(token).as_slice())
-        .fetch_optional(&auth.pool))
+        .fetch_optional(&mut *telemetry::acquire(&auth.pool).await.map_err(unavailable)?))
         .await
         .map_err(unavailable)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
@@ -170,7 +168,7 @@ pub(super) async fn revoke(
         "db.native.delete_session",
         sqlx::query("DELETE FROM native_sessions WHERE token_hash=$1")
             .bind(digest(token).as_slice())
-            .execute(&auth.pool),
+            .execute(&mut *telemetry::acquire(&auth.pool).await.map_err(unavailable)?),
     )
     .await
     .map_err(unavailable)?;

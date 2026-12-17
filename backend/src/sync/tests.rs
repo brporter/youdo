@@ -43,22 +43,18 @@ fn task(id: &str, list: &str) -> Value {
 }
 
 fn app(pool: PgPool) -> Router {
-    configured_app(pool, None)
+    crate::app_router(test_auth(pool, None), ".", crate::SiteOptions::default())
 }
 
-fn configured_app(pool: PgPool, legacy_key: Option<[u8; 32]>) -> Router {
-    crate::app_router(
-        Auth {
-            pool,
-            origin: "https://youdo.example".into(),
-            base_path: String::new(),
-            development_login: false,
-            legacy_key,
-            providers: Arc::new(Vec::new()),
-        },
-        ".",
-        crate::SiteOptions::default(),
-    )
+fn test_auth(pool: PgPool, legacy_key: Option<[u8; 32]>) -> Auth {
+    Auth {
+        pool,
+        origin: "https://youdo.example".into(),
+        base_path: String::new(),
+        development_login: false,
+        legacy_key,
+        providers: Arc::new(Vec::new()),
+    }
 }
 
 async fn request(
@@ -157,7 +153,7 @@ async fn completion_replay_and_missed_changes(pool: PgPool) {
         "tasks":tasks});
     let actor = seed(&pool, &doc, 105).await;
     session(&pool, actor).await;
-    let app = app(pool.clone());
+    let (app, trace) = telemetry::trace_app(test_auth(pool.clone(), None));
     assert_eq!(
         request(&app, actor, "GET", "/api/v2/snapshot", "", "", "")
             .await
@@ -175,6 +171,9 @@ async fn completion_replay_and_missed_changes(pool: PgPool) {
         .await
         .unwrap();
 
+    let caps = request(&app, actor, "GET", "/api/v2/capabilities", "", "", "").await;
+    assert_eq!(caps.0, StatusCode::OK);
+    trace("GET /api/v2/capabilities", &["db.acquire", "db.sync.mode"]);
     let first = request(&app, actor, "GET", "/api/v2/snapshot", "", "", "").await;
     assert_eq!(
         first.0,
@@ -342,6 +341,25 @@ async fn completion_replay_and_missed_changes(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(writes, 1);
+    trace(
+        "GET /api/v2/snapshot",
+        &[
+            "db.sync.snapshot_batch",
+            "sync.assemble_page",
+            "sync.serialize_page",
+        ],
+    );
+    trace("GET /api/v2/pages/{token}", &["db.sync.page"]);
+    trace("GET /api/v2/changes", &["db.sync.workspace_delta"]);
+    trace(
+        "PATCH /api/v2/tasks/{id}",
+        &[
+            "db.item.read",
+            "db.item.upsert",
+            "db.workspace.index_change",
+            "db.list.index_change",
+        ],
+    );
     assert_eq!(
         request(&app, actor, "GET", "/api/workspace", "", "", "")
             .await
@@ -383,7 +401,7 @@ async fn share_projection_order_and_revocation(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let router = app(pool.clone());
+    let (router, trace) = telemetry::trace_app(test_auth(pool.clone(), None));
     operate(&pool, "maintenance").await.unwrap();
     operate(&pool, "convert").await.unwrap();
     operate(&pool, "rows").await.unwrap();
@@ -480,6 +498,15 @@ async fn share_projection_order_and_revocation(pool: PgPool) {
         )
         .await
         .unwrap();
+    trace(
+        "POST /api/v2/shares/{share}/commands",
+        &["sync.reorder", "sync.persist"],
+    );
+    trace(
+        "GET /api/v2/shares/{share}/snapshot",
+        &["db.share.access", "db.sync.snapshot_batch"],
+    );
+    trace("DELETE /api/shares/{id}", &["db.share.revoke"]);
     assert_eq!(revoke.status(), StatusCode::NO_CONTENT);
     assert_eq!(
         request(
@@ -510,7 +537,7 @@ async fn staged_import_is_atomic_and_legacy_edits_become_deltas(pool: PgPool) {
         "lists":[{"id":"work","name":"Work","sort":"manual","groupId":""}],"tasks":[],"groups":[]
     }), 0).await;
     session(&pool, owner).await;
-    let router = app(pool.clone());
+    let (router, trace) = telemetry::trace_app(test_auth(pool.clone(), None));
     operate(&pool, "maintenance").await.unwrap();
     operate(&pool, "convert").await.unwrap();
     operate(&pool, "rows").await.unwrap();
@@ -583,6 +610,15 @@ async fn staged_import_is_atomic_and_legacy_edits_become_deltas(pool: PgPool) {
     }
     let committed = request(&router, owner, "POST", &commit, commit_key, "", "{}").await;
     assert_eq!(committed.0, StatusCode::OK);
+    trace("POST /api/v2/uploads", &["db.upload.create"]);
+    trace(
+        "PUT /api/v2/uploads/{upload}/parts/{index}",
+        &["upload.digest", "db.upload.store_part"],
+    );
+    trace(
+        "POST /api/v2/uploads/{upload}/commit",
+        &["upload.merge", "sync.replace", "workspace.diff"],
+    );
     assert_replay(
         committed,
         request(&router, owner, "POST", &commit, commit_key, "", "{}").await,
@@ -647,7 +683,7 @@ async fn concurrent_item_versions_recurrence_and_cursor_retention(pool: PgPool) 
     )
     .await;
     session(&pool, owner).await;
-    let router = app(pool.clone());
+    let (router, trace) = telemetry::trace_app(test_auth(pool.clone(), None));
     operate(&pool, "maintenance").await.unwrap();
     operate(&pool, "convert").await.unwrap();
     operate(&pool, "rows").await.unwrap();
@@ -716,6 +752,15 @@ async fn concurrent_item_versions_recurrence_and_cursor_retention(pool: PgPool) 
     )
     .await;
     assert_eq!(completed.0, StatusCode::OK);
+    trace(
+        "POST /api/v2/commands",
+        &[
+            "http.read_body",
+            "sync.parse",
+            "sync.recurrence",
+            "sync.persist",
+        ],
+    );
     let reopened = json!({"type":"reopenRecurring","taskId":"r1","expectedVersion":"6",
         "successorId":"r2","expectedSuccessorVersion":"6"});
     let reopen_key = "20000000-0000-4000-8000-000000000003";
@@ -1207,6 +1252,17 @@ async fn structural_commands_move_or_delete_records_and_reject_stale_intents(poo
     .await;
 
     for (id, version, goal, order, kind, section, group_id, list_id, status) in [
+        (
+            "g1",
+            "3",
+            Some("missing"),
+            "3",
+            "group",
+            "all",
+            None,
+            None,
+            409,
+        ),
         ("g1", "3", Some("g1"), "3", "group", "all", None, None, 200),
         ("g2", "3", None, "3", "group", "all", None, None, 200),
         ("g1", "3", None, "2", "group", "all", None, None, 409),
@@ -1300,6 +1356,9 @@ async fn structural_commands_move_or_delete_records_and_reject_stale_intents(poo
         .await;
     let complete = |successor: &str| json!({"type":"completeRecurring","taskId":"late","expectedVersion":"3","completedAt":1,"timeZone":"UTC","successorId":successor});
     client.command(complete("bad id"), 400).await;
+    let mut invalid_zone = complete("future");
+    invalid_zone["timeZone"] = json!("invalid");
+    client.command(invalid_zone, 422).await;
     assert_eq!(
         client.command(complete("future"), 200).await["affected"]
             .as_array()
@@ -1339,7 +1398,8 @@ async fn legacy_claim_and_shared_edits_use_the_normalized_records(pool: PgPool) 
         .bind(auth::digest(TOKEN).as_slice()).bind(owner)
         .bind(auth::digest("A".repeat(43)).as_slice()).bind(recipient).execute(&pool).await.unwrap();
 
-    let router = configured_app(pool.clone(), Some(auth::digest("claim key")));
+    let (router, trace) =
+        telemetry::trace_app(test_auth(pool.clone(), Some(auth::digest("claim key"))));
     operate(&pool, "maintenance").await.unwrap();
     let client = Client {
         app: router.clone(),
@@ -1445,6 +1505,15 @@ async fn legacy_claim_and_shared_edits_use_the_normalized_records(pool: PgPool) 
     .await
     .unwrap();
     assert_eq!(edit.status(), StatusCode::OK);
+    trace(
+        "POST /api/workspace/claim",
+        &["workspace.claim", "workspace.validate", "sync.replace"],
+    );
+    trace("GET /api/shares", &["share.catalog", "db.share.catalog"]);
+    trace(
+        "PUT /api/shares/{id}",
+        &["share.reconcile", "share.project", "http.serialize_json"],
+    );
     assert_eq!(
         client.get("/api/workspace", 200).await["workspace"]["tasks"],
         json!([task("hidden", "private")])

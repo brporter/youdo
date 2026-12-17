@@ -211,8 +211,9 @@ pub(super) async fn apply(
                 return Err(ApiError::invalid());
             }
             let before = checked(db, access, Kind::Task, &task_id, &expected_version).await?;
-            let successor =
-                recurrence::successor(&before.value, &successor_id, completed_at, &time_zone)?;
+            let successor = crate::telemetry::local("sync.recurrence", || {
+                recurrence::successor(&before.value, &successor_id, completed_at, &time_zone)
+            })?;
             let mut value = before.value.clone();
             value["completedAt"] = json!(completed_at);
             let next = if let Some(successor) = successor {
@@ -335,19 +336,21 @@ pub(super) async fn apply(
                 }
                 _ => return Err(ApiError::invalid()),
             };
-            let tasks: Vec<Record> = crate::telemetry::client("db.list.tasks", sqlx::query_as("SELECT id,version,position,value FROM workspace_tasks WHERE owner_id=$1 AND list_id=$2 ORDER BY position")
+            let tasks: Vec<Record> = crate::telemetry::fetch("db.list.tasks", sqlx::query_as("SELECT id,version,position,value FROM workspace_tasks WHERE owner_id=$1 AND list_id=$2 ORDER BY position")
                 .bind(access.owner).bind(&list_id).fetch_all(&mut *db)).await?;
-            let mut changes = tasks
-                .into_iter()
-                .map(|task| {
-                    let next = destination.as_ref().map(|id| {
-                        let mut value = task.value.clone();
-                        value["listId"] = json!(id);
-                        (value, task.position)
-                    });
-                    (Kind::Task, Some(task), next)
-                })
-                .collect::<Vec<_>>();
+            let mut changes = crate::telemetry::local("sync.reassign", || {
+                tasks
+                    .into_iter()
+                    .map(|task| {
+                        let next = destination.as_ref().map(|id| {
+                            let mut value = task.value.clone();
+                            value["listId"] = json!(id);
+                            (value, task.position)
+                        });
+                        (Kind::Task, Some(task), next)
+                    })
+                    .collect::<Vec<_>>()
+            });
             changes.push((Kind::List, Some(list), None));
             changes
         }
@@ -367,17 +370,19 @@ pub(super) async fn apply(
                 &member_order_version,
             )
             .await?;
-            let lists: Vec<Record> = crate::telemetry::client("db.group.lists", sqlx::query_as("SELECT id,version,position,value FROM workspace_lists WHERE owner_id=$1 AND group_id=$2 ORDER BY position")
+            let lists: Vec<Record> = crate::telemetry::fetch("db.group.lists", sqlx::query_as("SELECT id,version,position,value FROM workspace_lists WHERE owner_id=$1 AND group_id=$2 ORDER BY position")
                 .bind(access.owner).bind(&group_id).fetch_all(&mut *db)).await?;
-            let mut changes = lists
-                .into_iter()
-                .map(|list| {
-                    let mut value = list.value.clone();
-                    value["groupId"] = json!("");
-                    let pos = list.position;
-                    (Kind::List, Some(list), Some((value, pos)))
-                })
-                .collect::<Vec<_>>();
+            let mut changes = crate::telemetry::local("sync.reassign", || {
+                lists
+                    .into_iter()
+                    .map(|list| {
+                        let mut value = list.value.clone();
+                        value["groupId"] = json!("");
+                        let pos = list.position;
+                        (Kind::List, Some(list), Some((value, pos)))
+                    })
+                    .collect::<Vec<_>>()
+            });
             changes.push((Kind::Group, Some(group), None));
             changes
         }
@@ -434,8 +439,7 @@ pub(super) async fn apply(
                 query = query.bind(section == "done");
             }
             let mut records =
-                crate::telemetry::client("db.order.records", query.fetch_all(&mut *db)).await?;
-            let positions: Vec<i64> = records.iter().map(|record| record.position).collect();
+                crate::telemetry::fetch("db.order.records", query.fetch_all(&mut *db)).await?;
             let from = records
                 .iter()
                 .position(|record| record.id == id)
@@ -449,27 +453,37 @@ pub(super) async fn apply(
                     StatusCode::OK,
                 ));
             }
-            let moving = records.remove(from);
-            let to = if let Some(before_id) = before_id {
-                records
-                    .iter()
-                    .position(|record| record.id == before_id)
-                    .ok_or_else(ApiError::structural)?
-            } else {
-                records.len()
-            };
-            records.insert(to, moving);
-            records
-                .into_iter()
-                .zip(positions)
-                .filter_map(|(record, position)| {
-                    (record.position != position).then(|| {
-                        let next = Some((record.value.clone(), position));
-                        (kind, Some(record), next)
-                    })
-                })
-                .collect()
+            crate::telemetry::local("sync.reorder", || {
+                let positions: Vec<i64> = records.iter().map(|record| record.position).collect();
+                let moving = records.remove(from);
+                let to = if let Some(before_id) = before_id {
+                    records
+                        .iter()
+                        .position(|record| record.id == before_id)
+                        .ok_or_else(ApiError::structural)?
+                } else {
+                    records.len()
+                };
+                records.insert(to, moving);
+                Ok::<_, ApiError>(
+                    records
+                        .into_iter()
+                        .zip(positions)
+                        .filter_map(|(record, position)| {
+                            (record.position != position).then(|| {
+                                let next = Some((record.value.clone(), position));
+                                (kind, Some(record), next)
+                            })
+                        })
+                        .collect(),
+                )
+            })?
         }
     };
-    crate::telemetry::internal("sync.persist", apply_records(db, access, mutation, changes)).await
+    crate::telemetry::bulk(
+        "sync.persist",
+        changes.len(),
+        apply_records(db, access, mutation, changes),
+    )
+    .await
 }

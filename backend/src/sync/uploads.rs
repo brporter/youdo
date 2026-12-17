@@ -246,29 +246,31 @@ pub(super) async fn commit(
         return Err(ApiError::structural());
     }
     let mut data = Vec::with_capacity(manifest.bytes);
-    for part in &manifest.parts {
-        let bytes: Option<Vec<u8>> = crate::telemetry::client(
-            "db.upload.read_part",
-            sqlx::query_scalar(
-                "SELECT data FROM sync_upload_parts WHERE upload_id=$1 AND part_index=$2",
+    crate::telemetry::bulk("upload.assemble", manifest.parts.len(), async {
+        for part in &manifest.parts {
+            let bytes: Option<Vec<u8>> = crate::telemetry::query(
+                "db.upload.read_part",
+                sqlx::query_scalar(
+                    "SELECT data FROM sync_upload_parts WHERE upload_id=$1 AND part_index=$2",
+                )
+                .bind(id)
+                .bind(part.index as i32)
+                .fetch_optional(&mut *db),
             )
-            .bind(id)
-            .bind(part.index as i32)
-            .fetch_optional(&mut *db),
-        )
-        .await?;
-        let bytes = bytes.ok_or_else(ApiError::structural)?;
-        let hex: String = crate::telemetry::local("upload.digest", || {
-            auth::digest(&bytes)
+            .await?;
+            let bytes = bytes.ok_or_else(ApiError::structural)?;
+            let hex: String = auth::digest(&bytes)
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
-                .collect()
-        });
-        if bytes.len() != part.bytes || hex != part.sha256 {
-            return Err(ApiError::structural());
+                .collect();
+            if bytes.len() != part.bytes || hex != part.sha256 {
+                return Err(ApiError::structural());
+            }
+            data.extend(bytes);
         }
-        data.extend(bytes);
-    }
+        Ok::<_, ApiError>(())
+    })
+    .await?;
     let payload = protocol::parse(&data)?;
     let result = match manifest.operation {
         Operation::MergeBackup | Operation::MergeGuest => {
@@ -283,7 +285,7 @@ pub(super) async fn commit(
             let inserted =
                 crate::telemetry::local("upload.merge", || merge(&mut current, payload))?;
             // Time bulk checks together to keep trace size independent of item count.
-            crate::telemetry::internal("upload.check_items", async {
+            crate::telemetry::bulk("upload.check_items", inserted.len(), async {
                 for (kind, id) in &inserted {
                     write::available(db, access, *kind, id).await?;
                 }
@@ -357,7 +359,10 @@ async fn restore_selection(
     struct Selection {
         records: Vec<Restoration>,
     }
-    let Selection { records } = serde_json::from_value(payload).map_err(|_| ApiError::invalid())?;
+    let Selection { records } = crate::telemetry::local("upload.decode_selection", || {
+        serde_json::from_value(payload)
+    })
+    .map_err(|_| ApiError::invalid())?;
     let count = |kind| records.iter().filter(|record| record.kind == kind).count();
     if manifest.counts
         != (Counts {
@@ -371,69 +376,77 @@ async fn restore_selection(
     let mut document = repository::assemble(db, access.owner).await?;
     let mut affected = Vec::with_capacity(records.len());
     let mut seen = std::collections::HashSet::new();
-    for record in records {
-        let id = record.value["id"]
-            .as_str()
-            .filter(|id| workspace::valid_id(id))
-            .ok_or_else(ApiError::invalid)?
-            .to_owned();
-        if !seen.insert((record.kind.name(), id.clone())) {
-            return Err(ApiError::invalid());
-        }
-        let collection = document[record.kind.collection()]
-            .as_array_mut()
-            .expect("assembled collection");
-        let old = collection.iter().position(|value| value["id"] == id);
-        match (old, record.expected_version, record.deleted_version) {
-            (Some(index), Some(expected), None) => {
-                write::checked_record(
-                    db,
-                    access,
-                    record.kind,
-                    &id,
-                    protocol::counter(&expected).ok_or_else(ApiError::invalid)?,
-                )
-                .await?;
-                collection.remove(index);
-            }
-            (None, None, Some(deleted)) => {
-                let expected = protocol::counter(&deleted).ok_or_else(ApiError::invalid)?;
-                if repository::retired(db, access.owner, record.kind, &id).await? != Some(expected)
-                {
-                    return Err(ApiError::structural());
-                }
-            }
-            _ => return Err(ApiError::structural()),
-        }
-        let position = if let Some(anchor) = record.after_id {
-            collection
-                .iter()
-                .position(|value| value["id"] == anchor)
-                .ok_or_else(ApiError::structural)?
-                + 1
-        } else {
-            0
-        };
-        collection.insert(position, record.value);
-        affected.push((record.kind, id));
-    }
-    let tasks = document["tasks"].as_array().expect("assembled collection");
-    let ids: std::collections::HashSet<_> = tasks
-        .iter()
-        .filter_map(|task| task["id"].as_str())
-        .collect();
-    let changed: std::collections::HashSet<_> = affected
-        .iter()
-        .filter_map(|(kind, id)| (*kind == Kind::Task).then_some(id.as_str()))
-        .collect();
-    if tasks.iter().any(|task| {
-        task["id"].as_str().is_some_and(|id| changed.contains(id))
-            && task["successorId"]
+    crate::telemetry::bulk("upload.restore", records.len(), async {
+        for record in records {
+            let id = record.value["id"]
                 .as_str()
-                .is_some_and(|id| !ids.contains(id))
-    }) {
-        return Err(ApiError::structural());
-    }
+                .filter(|id| workspace::valid_id(id))
+                .ok_or_else(ApiError::invalid)?
+                .to_owned();
+            if !seen.insert((record.kind.name(), id.clone())) {
+                return Err(ApiError::invalid());
+            }
+            let collection = document[record.kind.collection()]
+                .as_array_mut()
+                .expect("assembled collection");
+            let old = collection.iter().position(|value| value["id"] == id);
+            match (old, record.expected_version, record.deleted_version) {
+                (Some(index), Some(expected), None) => {
+                    write::checked_record(
+                        db,
+                        access,
+                        record.kind,
+                        &id,
+                        protocol::counter(&expected).ok_or_else(ApiError::invalid)?,
+                    )
+                    .await?;
+                    collection.remove(index);
+                }
+                (None, None, Some(deleted)) => {
+                    let expected = protocol::counter(&deleted).ok_or_else(ApiError::invalid)?;
+                    if repository::retired(db, access.owner, record.kind, &id).await?
+                        != Some(expected)
+                    {
+                        return Err(ApiError::structural());
+                    }
+                }
+                _ => return Err(ApiError::structural()),
+            }
+            let position = if let Some(anchor) = record.after_id {
+                collection
+                    .iter()
+                    .position(|value| value["id"] == anchor)
+                    .ok_or_else(ApiError::structural)?
+                    + 1
+            } else {
+                0
+            };
+            collection.insert(position, record.value);
+            affected.push((record.kind, id));
+        }
+        Ok::<_, ApiError>(())
+    })
+    .await?;
+    crate::telemetry::local("upload.dependencies", || {
+        let tasks = document["tasks"].as_array().expect("assembled collection");
+        let ids: std::collections::HashSet<_> = tasks
+            .iter()
+            .filter_map(|task| task["id"].as_str())
+            .collect();
+        let changed: std::collections::HashSet<_> = affected
+            .iter()
+            .filter_map(|(kind, id)| (*kind == Kind::Task).then_some(id.as_str()))
+            .collect();
+        if tasks.iter().any(|task| {
+            task["id"].as_str().is_some_and(|id| changed.contains(id))
+                && task["successorId"]
+                    .as_str()
+                    .is_some_and(|id| !ids.contains(id))
+        }) {
+            return Err(ApiError::structural());
+        }
+        Ok(())
+    })?;
     let version = crate::telemetry::internal(
         "sync.replace",
         conversion::replace(db, access.owner, &document, false),

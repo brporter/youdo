@@ -275,12 +275,9 @@ pub(super) async fn point(
     }
     let mut tx = access::transaction(pool, false).await?;
     let access = access::resolve(&mut tx, actor, share, false).await?;
-    let mut record = telemetry::client(
-        "db.item.read",
-        repository::record(&mut tx, access.owner, kind, id),
-    )
-    .await?
-    .ok_or_else(ApiError::unavailable)?;
+    let mut record = repository::record(&mut tx, access.owner, kind, id)
+        .await?
+        .ok_or_else(ApiError::unavailable)?;
     visible(&access, kind, &record)?;
     if let Some(list) = &access.list_id {
         repository::project(&mut tx, access.owner, list, &mut record).await?;
@@ -620,7 +617,7 @@ async fn reserve(
     );
     let mut capacity = 32_i64;
     loop {
-        let mut records: Vec<Record> = telemetry::client(
+        let mut records: Vec<Record> = telemetry::fetch(
             "db.order.window",
             sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(owner)
@@ -654,21 +651,25 @@ async fn reserve(
                 i64::try_from(if forward { coordinate } else { -coordinate })
                     .expect("position within insertion bounds")
             };
-            for (index, record) in records.into_iter().enumerate() {
-                let slot = position(index as i128 + 2);
-                if record.position != slot {
-                    repository::persist(
-                        db,
-                        owner,
-                        kind,
-                        &record.id,
-                        version,
-                        Some(&record),
-                        Some((&record.value, slot)),
-                    )
-                    .await?;
+            telemetry::bulk("sync.rebalance", records.len(), async {
+                for (index, record) in records.into_iter().enumerate() {
+                    let slot = position(index as i128 + 2);
+                    if record.position != slot {
+                        repository::persist(
+                            db,
+                            owner,
+                            kind,
+                            &record.id,
+                            version,
+                            Some(&record),
+                            Some((&record.value, slot)),
+                        )
+                        .await?;
+                    }
                 }
-            }
+                Ok::<_, ApiError>(())
+            })
+            .await?;
             return Ok(position(1));
         }
         capacity = capacity.checked_mul(2).ok_or_else(ApiError::structural)?;

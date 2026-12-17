@@ -115,7 +115,7 @@ impl Auth {
             )
             .bind(digest(token).as_slice())
             .bind(cfg!(debug_assertions) && self.development_login)
-            .fetch_optional(&self.pool))
+            .fetch_optional(&mut *telemetry::acquire(&self.pool).await.map_err(unavailable)?))
             .await
             .map_err(unavailable)
         }).await
@@ -161,7 +161,7 @@ impl Auth {
     ) -> ResultStatus<String> {
         telemetry::internal("session.create", async {
         let token = new_session()?;
-        let mut transaction = telemetry::client("db.begin", self.pool.begin()).await.map_err(unavailable)?;
+        let mut transaction = telemetry::begin(&self.pool).await.map_err(unavailable)?;
         let id = Self::ensure_account(&mut transaction, provider, issuer, subject).await?;
         telemetry::client("db.session.cleanup", sqlx::query("DELETE FROM sessions WHERE expires_at <= now() OR token_hash = $1")
             .bind(previous.map(digest).as_ref().map(<[u8; 32]>::as_slice))
@@ -255,7 +255,7 @@ async fn logout(
             "db.session.delete",
             sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
                 .bind(digest(token.value()).as_slice())
-                .execute(&auth.pool),
+                .execute(&mut *telemetry::acquire(&auth.pool).await.map_err(unavailable)?),
         )
         .await
         .map_err(unavailable)?;
@@ -300,9 +300,7 @@ async fn start_login(
             eprintln!("{} authorization unavailable: {error}", provider.name);
             StatusCode::SERVICE_UNAVAILABLE
         })?;
-    let mut transaction = telemetry::client("db.begin", auth.pool.begin())
-        .await
-        .map_err(unavailable)?;
+    let mut transaction = telemetry::begin(&auth.pool).await.map_err(unavailable)?;
     // Serialize the cap check and insertion across application instances.
     telemetry::client(
         "db.login.lock",
@@ -397,7 +395,7 @@ async fn consume_attempt<'a>(
     )
     .bind(digest(state).as_slice())
     .bind(provider.name)
-    .fetch_optional(&auth.pool))
+    .fetch_optional(&mut *telemetry::acquire(&auth.pool).await.map_err(unavailable)?))
     .await
     .map_err(unavailable)?;
     let attempt = attempt.ok_or(StatusCode::BAD_REQUEST)?;

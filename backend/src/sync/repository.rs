@@ -32,11 +32,14 @@ pub(super) async fn record(
         "SELECT id, version, position, value FROM {} WHERE owner_id=$1 AND id=$2",
         kind.table()
     );
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(owner)
-        .bind(id)
-        .fetch_optional(db)
-        .await?)
+    Ok(crate::telemetry::query(
+        "db.item.read",
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(owner)
+            .bind(id)
+            .fetch_optional(db),
+    )
+    .await?)
 }
 
 pub(super) async fn project(
@@ -46,8 +49,8 @@ pub(super) async fn project(
     record: &mut Record,
 ) -> Result<()> {
     if let Some(id) = record.value["successorId"].as_str() {
-        let visible: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_tasks WHERE owner_id=$1 AND id=$2 AND list_id=$3)")
-            .bind(owner).bind(id).bind(list).fetch_one(db).await?;
+        let visible: bool = crate::telemetry::query("db.item.successor_visible", sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_tasks WHERE owner_id=$1 AND id=$2 AND list_id=$3)")
+            .bind(owner).bind(id).bind(list).fetch_one(db)).await?;
         if !visible {
             record.value["successorId"] = Value::Null;
         }
@@ -74,7 +77,7 @@ pub(super) async fn assemble(db: &mut PgConnection, owner: i64) -> Result<Value>
 }
 
 pub(super) async fn bump_head(db: &mut PgConnection, owner: i64) -> Result<i64> {
-    Ok(crate::telemetry::client("db.workspace.bump_revision", sqlx::query_scalar(
+    Ok(crate::telemetry::query("db.workspace.bump_revision", sqlx::query_scalar(
         "UPDATE account_workspaces SET revision=revision+1 WHERE account_id=$1 RETURNING revision",
     )
     .bind(owner)
@@ -90,7 +93,7 @@ pub(super) async fn order(
     section: &str,
     version: i64,
 ) -> Result<()> {
-    sqlx::query(
+    crate::telemetry::query("db.order.update", sqlx::query(
         "INSERT INTO order_scopes(owner_id,kind,scope_id,section,version) VALUES($1,$2,$3,$4,$5)
         ON CONFLICT(owner_id,kind,scope_id,section) DO UPDATE SET version=EXCLUDED.version",
     )
@@ -99,7 +102,7 @@ pub(super) async fn order(
     .bind(scope)
     .bind(section)
     .bind(version)
-    .execute(db)
+    .execute(db))
     .await?;
     Ok(())
 }
@@ -127,9 +130,9 @@ async fn index_change(
     version: i64,
     removed: bool,
 ) -> Result<()> {
-    sqlx::query("INSERT INTO workspace_changes(owner_id,kind,id,revision,deleted) VALUES($1,$2,$3,$4,$5)
+    crate::telemetry::query("db.workspace.index_change", sqlx::query("INSERT INTO workspace_changes(owner_id,kind,id,revision,deleted) VALUES($1,$2,$3,$4,$5)
         ON CONFLICT(owner_id,kind,id) DO UPDATE SET revision=EXCLUDED.revision,deleted=EXCLUDED.deleted,changed_at=now()")
-        .bind(owner).bind(kind.name()).bind(id).bind(version).bind(removed).execute(db).await?;
+        .bind(owner).bind(kind.name()).bind(id).bind(version).bind(removed).execute(db)).await?;
     Ok(())
 }
 
@@ -142,15 +145,20 @@ async fn list_change(
     removed: bool,
 ) -> Result<()> {
     if list != "inbox" {
-        sqlx::query("UPDATE workspace_lists SET content_version=$3 WHERE owner_id=$1 AND id=$2")
+        crate::telemetry::query(
+            "db.list.update_version",
+            sqlx::query(
+                "UPDATE workspace_lists SET content_version=$3 WHERE owner_id=$1 AND id=$2",
+            )
             .bind(owner)
             .bind(list)
             .bind(version)
-            .execute(&mut *db)
-            .await?;
-        sqlx::query("INSERT INTO list_changes(owner_id,list_id,task_id,revision,removed) VALUES($1,$2,$3,$4,$5)
+            .execute(&mut *db),
+        )
+        .await?;
+        crate::telemetry::query("db.list.index_change", sqlx::query("INSERT INTO list_changes(owner_id,list_id,task_id,revision,removed) VALUES($1,$2,$3,$4,$5)
             ON CONFLICT(owner_id,list_id,task_id) DO UPDATE SET revision=EXCLUDED.revision,removed=EXCLUDED.removed,changed_at=now()")
-            .bind(owner).bind(list).bind(id).bind(version).bind(removed).execute(db).await?;
+            .bind(owner).bind(list).bind(id).bind(version).bind(removed).execute(db)).await?;
     }
     Ok(())
 }
@@ -180,60 +188,81 @@ pub(super) async fn persist(
         };
         let sql = format!("INSERT INTO {}(owner_id,id,version,position,value{columns}) VALUES($1,$2,$3,$4,$5{content})
             ON CONFLICT(owner_id,id) DO UPDATE SET version=$3,position=$4,value=$5{update}", kind.table());
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(owner)
-            .bind(id)
-            .bind(version)
-            .bind(position)
-            .bind(value)
-            .execute(&mut *db)
-            .await?;
-        if before.is_none() {
-            sqlx::query("DELETE FROM retired_items WHERE owner_id=$1 AND kind=$2 AND id=$3")
+        crate::telemetry::query(
+            "db.item.upsert",
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(owner)
-                .bind(kind.name())
                 .bind(id)
-                .execute(&mut *db)
-                .await?;
+                .bind(version)
+                .bind(position)
+                .bind(value)
+                .execute(&mut *db),
+        )
+        .await?;
+        if before.is_none() {
+            crate::telemetry::query(
+                "db.item.unretire",
+                sqlx::query("DELETE FROM retired_items WHERE owner_id=$1 AND kind=$2 AND id=$3")
+                    .bind(owner)
+                    .bind(kind.name())
+                    .bind(id)
+                    .execute(&mut *db),
+            )
+            .await?;
         }
     } else {
         if kind == Kind::List {
-            sqlx::query("DELETE FROM list_shares WHERE owner_id=$1 AND list_id=$2")
+            crate::telemetry::query(
+                "db.share.delete_list",
+                sqlx::query("DELETE FROM list_shares WHERE owner_id=$1 AND list_id=$2")
+                    .bind(owner)
+                    .bind(id)
+                    .execute(&mut *db),
+            )
+            .await?;
+            crate::telemetry::query(
+                "db.order.delete_list",
+                sqlx::query(
+                    "DELETE FROM order_scopes WHERE owner_id=$1 AND kind='task' AND scope_id=$2",
+                )
                 .bind(owner)
                 .bind(id)
-                .execute(&mut *db)
-                .await?;
-            sqlx::query(
-                "DELETE FROM order_scopes WHERE owner_id=$1 AND kind='task' AND scope_id=$2",
+                .execute(&mut *db),
             )
-            .bind(owner)
-            .bind(id)
-            .execute(&mut *db)
             .await?;
         } else if kind == Kind::Group {
-            sqlx::query(
-                "DELETE FROM order_scopes WHERE owner_id=$1 AND kind='list' AND scope_id=$2",
+            crate::telemetry::query(
+                "db.order.delete_group",
+                sqlx::query(
+                    "DELETE FROM order_scopes WHERE owner_id=$1 AND kind='list' AND scope_id=$2",
+                )
+                .bind(owner)
+                .bind(id)
+                .execute(&mut *db),
             )
-            .bind(owner)
-            .bind(id)
-            .execute(&mut *db)
             .await?;
         }
         let sql = format!("DELETE FROM {} WHERE owner_id=$1 AND id=$2", kind.table());
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(owner)
-            .bind(id)
-            .execute(&mut *db)
-            .await?;
-        sqlx::query(
-            "INSERT INTO retired_items(owner_id,kind,id,last_version) VALUES($1,$2,$3,$4)
-            ON CONFLICT(owner_id,kind,id) DO UPDATE SET last_version=$4",
+        crate::telemetry::query(
+            "db.item.delete",
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(owner)
+                .bind(id)
+                .execute(&mut *db),
         )
-        .bind(owner)
-        .bind(kind.name())
-        .bind(id)
-        .bind(version)
-        .execute(&mut *db)
+        .await?;
+        crate::telemetry::query(
+            "db.item.retire",
+            sqlx::query(
+                "INSERT INTO retired_items(owner_id,kind,id,last_version) VALUES($1,$2,$3,$4)
+            ON CONFLICT(owner_id,kind,id) DO UPDATE SET last_version=$4",
+            )
+            .bind(owner)
+            .bind(kind.name())
+            .bind(id)
+            .bind(version)
+            .execute(&mut *db),
+        )
         .await?;
     }
     index_change(db, owner, kind, id, version, after.is_none()).await?;
@@ -261,22 +290,29 @@ pub(super) async fn persist(
             list_change(db, owner, list, id, version, false).await?;
         }
         if old_list != new_list {
-            let predecessors: Vec<(String, String)> = sqlx::query_as(
-                "UPDATE workspace_tasks SET version=$3
+            let predecessors: Vec<(String, String)> = crate::telemetry::query(
+                "db.item.update_predecessors",
+                sqlx::query_as(
+                    "UPDATE workspace_tasks SET version=$3
                 WHERE owner_id=$1 AND successor_id=$2 AND list_id IS NOT NULL AND list_id IN ($4,$5)
                 RETURNING id,list_id",
+                )
+                .bind(owner)
+                .bind(id)
+                .bind(version)
+                .bind(old_list)
+                .bind(new_list)
+                .fetch_all(&mut *db),
             )
-            .bind(owner)
-            .bind(id)
-            .bind(version)
-            .bind(old_list)
-            .bind(new_list)
-            .fetch_all(&mut *db)
             .await?;
-            for (id, list) in predecessors {
-                list_change(db, owner, &list, &id, version, false).await?;
-                index_change(db, owner, Kind::Task, &id, version, false).await?;
-            }
+            crate::telemetry::bulk("sync.predecessors", predecessors.len(), async {
+                for (id, list) in predecessors {
+                    list_change(db, owner, &list, &id, version, false).await?;
+                    index_change(db, owner, Kind::Task, &id, version, false).await?;
+                }
+                Ok::<_, super::protocol::ApiError>(())
+            })
+            .await?;
         }
     }
     Ok(())
@@ -288,12 +324,15 @@ pub(super) async fn retired(
     kind: Kind,
     id: &str,
 ) -> Result<Option<i64>> {
-    Ok(sqlx::query_scalar(
-        "SELECT last_version FROM retired_items WHERE owner_id=$1 AND kind=$2 AND id=$3",
+    Ok(crate::telemetry::query(
+        "db.item.retired",
+        sqlx::query_scalar(
+            "SELECT last_version FROM retired_items WHERE owner_id=$1 AND kind=$2 AND id=$3",
+        )
+        .bind(owner)
+        .bind(kind.name())
+        .bind(id)
+        .fetch_optional(db),
     )
-    .bind(owner)
-    .bind(kind.name())
-    .bind(id)
-    .fetch_optional(db)
     .await?)
 }

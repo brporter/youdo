@@ -7,8 +7,9 @@ mod workspace;
 
 use std::{env, net::SocketAddr, sync::Arc};
 
+use crate::telemetry::TracedJson as Json;
 use axum::{
-    Extension, Json, Router,
+    Extension, Router,
     extract::{DefaultBodyLimit, MatchedPath, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{Next, from_fn, from_fn_with_state},
@@ -51,9 +52,7 @@ async fn read_workspace(
     Extension(account): Extension<auth::Account>,
 ) -> ApiResult {
     telemetry::internal("workspace.read", async {
-        let mut tx = telemetry::client("db.begin", pool.begin())
-            .await
-            .map_err(unavailable)?;
+        let mut tx = telemetry::begin(&pool).await.map_err(unavailable)?;
         telemetry::client(
             "db.transaction.isolation",
             sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx),
@@ -106,9 +105,7 @@ async fn save_workspace(
         {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
-        let mut tx = telemetry::client("db.begin", pool.begin())
-            .await
-            .map_err(unavailable)?;
+        let mut tx = telemetry::begin(&pool).await.map_err(unavailable)?;
         if sync::legacy_mode(&mut tx, true).await? {
             let revision = telemetry::client(
                 "db.workspace.lock",
@@ -169,7 +166,7 @@ async fn claim_legacy(
     if !bool::from(auth::digest(claim.key).ct_eq(&expected)) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let mut transaction = telemetry::client("db.begin", auth.pool.begin()).await.map_err(unavailable)?;
+    let mut transaction = telemetry::begin(&auth.pool).await.map_err(unavailable)?;
     let rows = sync::legacy_mode(&mut transaction, true).await?;
     let eligible: Option<bool> = telemetry::client("db.workspace.lock", sqlx::query_scalar(r#"SELECT revision=0 AND document='{"tasks":[],"lists":[],"groups":[]}'::jsonb FROM account_workspaces WHERE account_id=$1 FOR UPDATE"#)
         .bind(account.id).fetch_optional(&mut *transaction)).await.map_err(unavailable)?;
@@ -180,7 +177,7 @@ async fn claim_legacy(
     {
         return Err(StatusCode::CONFLICT);
     }
-    let document: Option<Value> = telemetry::client("workspace.persist", sqlx::query_scalar(
+    let document: Option<Value> = telemetry::client("db.claim.assign", sqlx::query_scalar(
         "UPDATE workspace SET claimed_by = $1 WHERE singleton AND claimed_by IS NULL RETURNING document",
     )
     .bind(account.id)
@@ -252,11 +249,15 @@ async fn response_headers(req: Request, next: Next) -> Response {
 }
 
 async fn ready(State(pool): State<PgPool>) -> StatusCode {
-    match telemetry::client(
-        "db.ready",
-        sqlx::query_scalar::<_, i32>("SELECT 1 FROM sync_deployment WHERE singleton")
-            .fetch_one(&pool),
-    )
+    match telemetry::internal("ready", async {
+        let mut connection = telemetry::acquire(&pool).await?;
+        telemetry::client(
+            "db.ready",
+            sqlx::query_scalar::<_, i32>("SELECT 1 FROM sync_deployment WHERE singleton")
+                .fetch_one(&mut *connection),
+        )
+        .await
+    })
     .await
     {
         Ok(1) => StatusCode::OK,

@@ -37,6 +37,7 @@ pub(super) fn phase(name: &'static str, seconds: f64) {
     if matches!(
         name,
         "sync.validate"
+            | "db.acquire"
             | "db.begin"
             | "sync.resolve"
             | "db.workspace.lock"

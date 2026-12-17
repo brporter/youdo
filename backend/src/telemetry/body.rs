@@ -4,8 +4,36 @@ use std::{
     task::{Context, Poll},
 };
 
-use axum::body::{Body, Bytes};
+use axum::{
+    body::{Body, Bytes},
+    extract::{FromRequest, Request, rejection::JsonRejection},
+    response::{IntoResponse, Response},
+};
 use http_body::{Body as _, Frame, SizeHint};
+use serde::{Serialize, de::DeserializeOwned};
+
+// Delegate to Axum to retain its body limits and rejection responses.
+#[derive(Debug)]
+pub(crate) struct TracedJson<T>(pub(crate) T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for TracedJson<T> {
+    type Rejection = JsonRejection;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        super::internal(
+            "http.decode_json",
+            axum::Json::<T>::from_request(req, state),
+        )
+        .await
+        .map(|body| Self(body.0))
+    }
+}
+
+impl<T: Serialize> IntoResponse for TracedJson<T> {
+    fn into_response(self) -> Response {
+        super::local("http.serialize_json", || axum::Json(self.0).into_response())
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Size {

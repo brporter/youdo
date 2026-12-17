@@ -230,6 +230,7 @@ pub(crate) async fn measure(
         let slot = Slot(Arc::new(Mutex::new((op, "server"))));
         let parent = Context::new()
             .with_value(export.clone())
+            .with_value(Arc::new(Mutex::new(super::spans::Children::default())))
             .with_value(slot.clone())
             .with_value(Activity::start(op.label()));
         let mut builder = export
@@ -260,7 +261,9 @@ pub(crate) async fn measure(
         let response = next.run(req).with_context(context.clone()).await;
         guard.context.take();
         let status = response.status();
-        let ms = start.elapsed().as_secs_f64();
+        let elapsed = start.elapsed();
+        super::spans::attribution(&context, elapsed);
+        let ms = elapsed.as_secs_f64();
         let (traffic, route) = if traffic == "other" && status.is_success() {
             ("static", "static_file")
         } else {

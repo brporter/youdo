@@ -33,9 +33,7 @@ pub(super) async fn prepare(
     auth.provider(&account.provider)?;
     let id = new_session()?;
     let claim = new_session()?;
-    let mut tx = telemetry::client("db.begin", auth.pool.begin())
-        .await
-        .map_err(unavailable)?;
+    let mut tx = telemetry::begin(&auth.pool).await.map_err(unavailable)?;
     telemetry::client(
         "db.account.lock",
         sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR UPDATE")
@@ -81,7 +79,7 @@ pub(super) async fn begin(
         WHERE d.id=$1 AND d.expires_at>now() AND NOT d.completed",
         )
         .bind(&id)
-        .fetch_optional(&auth.pool),
+        .fetch_optional(&mut *telemetry::acquire(&auth.pool).await.map_err(unavailable)?),
     )
     .await
     .map_err(unavailable)?
@@ -102,7 +100,7 @@ pub(super) async fn status(
         .ok_or(NOT_FOUND)?;
     let (claim, completed, apple_revoked): (Vec<u8>, bool, Option<bool>) =
         telemetry::client("db.deletion.lookup", sqlx::query_as("SELECT claim_hash,completed,apple_revoked FROM account_deletions WHERE id=$1 AND expires_at>now()")
-            .bind(id).fetch_optional(&auth.pool)).await.map_err(unavailable)?.ok_or(NOT_FOUND)?;
+            .bind(id).fetch_optional(&mut *telemetry::acquire(&auth.pool).await.map_err(unavailable)?)).await.map_err(unavailable)?.ok_or(NOT_FOUND)?;
     if !bool::from(claim.ct_eq(&digest(raw))) {
         return Err(NOT_FOUND);
     }
@@ -120,9 +118,7 @@ pub(super) async fn apply(
 ) -> ResultStatus<()> {
     // Also reject attempts issued before a provider was excluded.
     require_supported_provider(provider.name)?;
-    let mut tx = telemetry::client("db.begin", auth.pool.begin())
-        .await
-        .map_err(unavailable)?;
+    let mut tx = telemetry::begin(&auth.pool).await.map_err(unavailable)?;
     crate::sync::legacy_mode(&mut tx, true).await?;
     let account_id: i64 = telemetry::client(
         "db.deletion.lock",
