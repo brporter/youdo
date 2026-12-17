@@ -140,7 +140,7 @@ fn share(path: &[String]) -> Result<Option<i64>> {
 }
 
 async fn capabilities(State(pool): State<PgPool>) -> Result<Json<Value>> {
-    let mut connection = pool.acquire().await?;
+    let mut connection = telemetry::acquire(&pool).await?;
     let mode = access::mode(&mut connection, false).await?;
     Ok(Json(
         json!({"itemSync":mode == "rows" && std::env::var("YOUDO_SYNC_V2_NATIVE").as_deref() == Ok("1")}),
@@ -200,7 +200,7 @@ async fn item(
     Path(mut path): Path<Vec<String>>,
     method: Method,
     headers: HeaderMap,
-    body: std::result::Result<Bytes, BytesRejection>,
+    body: RequestBody,
 ) -> Result<Response> {
     let id = path.pop().ok_or_else(ApiError::invalid)?;
     let share = share(&path)?;
@@ -230,8 +230,21 @@ fn json_content(headers: &HeaderMap) -> bool {
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
 }
 
-fn bounded_body(body: std::result::Result<Bytes, BytesRejection>) -> Result<Bytes> {
-    body.map_err(|error| {
+// Preserve the route's validation order even when extraction fails.
+struct RequestBody(std::result::Result<Bytes, BytesRejection>);
+
+impl<S: Send + Sync> axum::extract::FromRequest<S> for RequestBody {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request(req: Request, state: &S) -> std::result::Result<Self, Self::Rejection> {
+        Ok(Self(
+            telemetry::internal("http.read_body", Bytes::from_request(req, state)).await,
+        ))
+    }
+}
+
+fn bounded_body(body: RequestBody) -> Result<Bytes> {
+    body.0.map_err(|error| {
         if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
             ApiError::new(error.status(), "request_too_large")
         } else {
@@ -246,7 +259,7 @@ async fn command(
     path: Option<Path<Vec<String>>>,
     method: Method,
     headers: HeaderMap,
-    body: std::result::Result<Bytes, BytesRejection>,
+    body: RequestBody,
 ) -> Result<Response> {
     let share = share(&path.map(|Path(path)| path).unwrap_or_default())?;
     let body = bounded_body(body)?;
@@ -280,7 +293,7 @@ async fn start_upload(
     State(pool): State<PgPool>,
     Extension(account): Extension<Account>,
     headers: HeaderMap,
-    body: std::result::Result<Bytes, BytesRejection>,
+    body: RequestBody,
 ) -> Result<Response> {
     telemetry::internal("upload.start", async {
         let body = bounded_body(body)?;
@@ -305,7 +318,7 @@ async fn upload_part(
     Extension(account): Extension<Account>,
     headers: HeaderMap,
     Path((upload, index)): Path<(uuid::Uuid, String)>,
-    body: std::result::Result<Bytes, BytesRejection>,
+    body: RequestBody,
 ) -> Result<Response> {
     telemetry::internal("upload.part", async {
         if headers
@@ -349,7 +362,7 @@ async fn commit_upload(
     Extension(account): Extension<Account>,
     headers: HeaderMap,
     Path(upload): Path<uuid::Uuid>,
-    body: std::result::Result<Bytes, BytesRejection>,
+    body: RequestBody,
 ) -> Result<Response> {
     telemetry::internal("upload.commit", async {
         let body = bounded_body(body)?;
@@ -380,7 +393,7 @@ async fn claim(
     Extension(account): Extension<Account>,
     Extension(auth): Extension<Auth>,
     headers: HeaderMap,
-    body: std::result::Result<Bytes, BytesRejection>,
+    body: RequestBody,
 ) -> Result<Response> {
     use subtle::ConstantTimeEq;
     #[derive(Deserialize)]
@@ -410,17 +423,24 @@ async fn claim(
             {
                 return Err(ApiError::structural());
             }
-            let source: Option<Value> = sqlx::query_scalar(
+            let source: Option<Value> = telemetry::client("db.claim.lock", sqlx::query_scalar(
                 "SELECT document FROM workspace WHERE singleton AND claimed_by IS NULL FOR UPDATE",
             )
-            .fetch_optional(&mut *db)
+            .fetch_optional(&mut *db))
             .await?;
             let source = source.ok_or_else(ApiError::structural)?;
-            let revision = conversion::replace(db, access.owner, &source, false).await?;
-            sqlx::query("UPDATE workspace SET claimed_by=$1 WHERE singleton")
-                .bind(access.owner)
-                .execute(db)
-                .await?;
+            let revision = telemetry::internal(
+                "sync.replace",
+                conversion::replace(db, access.owner, &source, false),
+            )
+            .await?;
+            telemetry::client(
+                "db.claim.assign",
+                sqlx::query("UPDATE workspace SET claimed_by=$1 WHERE singleton")
+                    .bind(access.owner)
+                    .execute(db),
+            )
+            .await?;
             Ok(write::acknowledgment(
                 mutation,
                 revision,
@@ -438,40 +458,45 @@ async fn catalog(
     Extension(account): Extension<Account>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let mut tx = access::transaction(&pool, false).await?;
-    let rows = normalized_catalog(&mut tx, account.id).await?;
-    tx.commit().await?;
-    let tag = format!(
-        "\"{}\"",
-        base64::Engine::encode(
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            auth::digest(serde_json::to_vec(&rows).expect("serializable catalog"))
-        )
-    );
-    let mut response = if headers
-        .get(header::IF_NONE_MATCH)
-        .is_some_and(|value| value.as_bytes() == tag.as_bytes())
-    {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else {
-        Json(json!(rows)).into_response()
-    };
-    response
-        .headers_mut()
-        .insert(header::ETAG, tag.parse().expect("generated ETag"));
-    Ok(response)
+    telemetry::internal("share.catalog", async {
+        let mut tx = access::transaction(&pool, false).await?;
+        let rows = normalized_catalog(&mut tx, account.id).await?;
+        telemetry::client("db.commit", tx.commit()).await?;
+        let tag = telemetry::local("share.etag", || {
+            format!(
+                "\"{}\"",
+                base64::Engine::encode(
+                    &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                    auth::digest(serde_json::to_vec(&rows).expect("serializable catalog"))
+                )
+            )
+        });
+        let mut response = if headers
+            .get(header::IF_NONE_MATCH)
+            .is_some_and(|value| value.as_bytes() == tag.as_bytes())
+        {
+            StatusCode::NOT_MODIFIED.into_response()
+        } else {
+            telemetry::local("share.serialize", || Json(rows).into_response())
+        };
+        response
+            .headers_mut()
+            .insert(header::ETAG, tag.parse().expect("generated ETag"));
+        Ok(response)
+    })
+    .await
 }
 
 pub(crate) async fn normalized_catalog(
     db: &mut PgConnection,
     actor: i64,
 ) -> std::result::Result<Vec<Value>, sqlx::Error> {
-    sqlx::query_scalar("SELECT jsonb_build_object('id',s.id::text,'listId',s.list_id,
+    telemetry::fetch("db.share.catalog", sqlx::query_scalar("SELECT jsonb_build_object('id',s.id::text,'listId',s.list_id,
         'name',l.value->>'name','sort',l.value->>'sort','owned',s.owner_id=$1,
         'email',CASE WHEN s.owner_id=$1 THEN s.email END,'pending',s.recipient_id IS NULL)
         FROM list_shares s JOIN workspace_lists l ON (l.owner_id,l.id)=(s.owner_id,s.list_id)
         WHERE (s.owner_id=$1 OR s.recipient_id=$1) AND (s.recipient_id IS NOT NULL OR s.expires_at>now())
-        ORDER BY s.id").bind(actor).fetch_all(db).await
+        ORDER BY s.id").bind(actor).fetch_all(db)).await
 }
 
 #[cfg(test)]

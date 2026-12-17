@@ -58,7 +58,7 @@ pub(super) async fn replace(
     desired: &Value,
     collaborator: bool,
 ) -> Result<i64> {
-    validate(desired)?;
+    crate::telemetry::local("workspace.validate", || validate(desired))?;
     let revision = repository::bump_head(db, owner).await?;
     let mut removals = Vec::new();
     for kind in Kind::ALL {
@@ -66,67 +66,83 @@ pub(super) async fn replace(
             "SELECT id,version,position,value FROM {} WHERE owner_id=$1 ORDER BY position",
             kind.table()
         );
-        let old: Vec<Record> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(owner)
-            .fetch_all(&mut *db)
-            .await?;
+        let old: Vec<Record> = crate::telemetry::fetch(
+            "db.workspace.existing",
+            sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(owner)
+                .fetch_all(&mut *db),
+        )
+        .await?;
         let new = collection(desired, kind);
-        let keep: HashSet<_> = new.iter().map(id).collect();
-        let old_positions: HashMap<_, _> = old
-            .iter()
-            .map(|record| (record.id.as_str(), record))
-            .collect();
-        let mut previous = None;
-        let mut positions = Vec::with_capacity(new.len());
-        for value in new {
-            let position = old_positions
-                .get(id(value))
-                .map(|record| record.position)
-                .or_else(|| previous.unwrap_or(0_i64).checked_add(1024));
-            let Some(position) =
-                position.filter(|position| previous.is_none_or(|previous| *position > previous))
-            else {
-                positions.clear();
-                break;
-            };
-            positions.push(position);
-            previous = Some(position);
-        }
-        if positions.len() != new.len() {
-            positions = (1..=new.len()).map(|i| i as i64 * 1024).collect();
-        }
-        for (value, position) in new.iter().zip(positions) {
-            let key = id(value);
-            let before = old_positions.get(key).copied();
-            if before.is_some_and(|record| record.value == *value && record.position == position) {
-                continue;
+        let (keep, old_positions, positions) = crate::telemetry::local("workspace.diff", || {
+            let keep: HashSet<_> = new.iter().map(id).collect();
+            let old_positions: HashMap<_, _> = old
+                .iter()
+                .map(|record| (record.id.as_str(), record))
+                .collect();
+            let mut previous = None;
+            let mut positions = Vec::with_capacity(new.len());
+            for value in new {
+                let position = old_positions
+                    .get(id(value))
+                    .map(|record| record.position)
+                    .or_else(|| previous.unwrap_or(0_i64).checked_add(1024));
+                let Some(position) = position
+                    .filter(|position| previous.is_none_or(|previous| *position > previous))
+                else {
+                    positions.clear();
+                    break;
+                };
+                positions.push(position);
+                previous = Some(position);
             }
-            if collaborator
-                && before.is_none()
-                && repository::retired(db, owner, kind, key).await?.is_some()
-            {
-                return Err(ApiError::structural());
+            if positions.len() != new.len() {
+                positions = (1..=new.len()).map(|i| i as i64 * 1024).collect();
             }
-            repository::persist(
-                db,
-                owner,
-                kind,
-                key,
-                revision,
-                before,
-                Some((value, position)),
-            )
-            .await?;
-        }
+            (keep, old_positions, positions)
+        });
+        crate::telemetry::bulk("workspace.apply", new.len(), async {
+            for (value, position) in new.iter().zip(positions) {
+                let key = id(value);
+                let before = old_positions.get(key).copied();
+                if before
+                    .is_some_and(|record| record.value == *value && record.position == position)
+                {
+                    continue;
+                }
+                if collaborator
+                    && before.is_none()
+                    && repository::retired(db, owner, kind, key).await?.is_some()
+                {
+                    return Err(ApiError::structural());
+                }
+                repository::persist(
+                    db,
+                    owner,
+                    kind,
+                    key,
+                    revision,
+                    before,
+                    Some((value, position)),
+                )
+                .await?;
+            }
+            Ok::<_, ApiError>(())
+        })
+        .await?;
         for record in old {
             if !keep.contains(record.id.as_str()) {
                 removals.push((kind, record));
             }
         }
     }
-    for (kind, record) in removals.into_iter().rev() {
-        repository::persist(db, owner, kind, &record.id, revision, Some(&record), None).await?;
-    }
+    crate::telemetry::bulk("workspace.remove", removals.len(), async {
+        for (kind, record) in removals.into_iter().rev() {
+            repository::persist(db, owner, kind, &record.id, revision, Some(&record), None).await?;
+        }
+        Ok::<_, ApiError>(())
+    })
+    .await?;
     Ok(revision)
 }
 

@@ -115,7 +115,7 @@ impl Auth {
             )
             .bind(digest(token).as_slice())
             .bind(cfg!(debug_assertions) && self.development_login)
-            .fetch_optional(&self.pool))
+            .fetch_optional(&mut *telemetry::acquire(&self.pool).await.map_err(unavailable)?))
             .await
             .map_err(unavailable)
         }).await
@@ -129,7 +129,7 @@ impl Auth {
     ) -> ResultStatus<i64> {
         telemetry::internal("account.ensure", async {
         let rows = crate::sync::legacy_mode(connection, true).await?;
-        let id: i64 = sqlx::query_scalar(
+        let id: i64 = telemetry::client("db.account.ensure", sqlx::query_scalar(
             "INSERT INTO accounts(provider, issuer, subject) VALUES ($1, $2, $3)
              ON CONFLICT (provider, issuer, subject) DO UPDATE SET subject = EXCLUDED.subject
              RETURNING id",
@@ -137,15 +137,15 @@ impl Auth {
         .bind(provider)
         .bind(issuer)
         .bind(subject)
-        .fetch_one(&mut *connection)
+        .fetch_one(&mut *connection))
         .await
         .map_err(unavailable)?;
-        sqlx::query(
+        telemetry::client("db.workspace.ensure", sqlx::query(
             "INSERT INTO account_workspaces (account_id, storage_version) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(if rows { 2_i16 } else { 1_i16 })
-        .execute(connection)
+        .execute(connection))
         .await
         .map_err(unavailable)?;
         Ok(id)
@@ -161,16 +161,16 @@ impl Auth {
     ) -> ResultStatus<String> {
         telemetry::internal("session.create", async {
         let token = new_session()?;
-        let mut transaction = telemetry::client("db.begin", self.pool.begin()).await.map_err(unavailable)?;
+        let mut transaction = telemetry::begin(&self.pool).await.map_err(unavailable)?;
         let id = Self::ensure_account(&mut transaction, provider, issuer, subject).await?;
-        sqlx::query("DELETE FROM sessions WHERE expires_at <= now() OR token_hash = $1")
+        telemetry::client("db.session.cleanup", sqlx::query("DELETE FROM sessions WHERE expires_at <= now() OR token_hash = $1")
             .bind(previous.map(digest).as_ref().map(<[u8; 32]>::as_slice))
-            .execute(&mut *transaction)
+            .execute(&mut *transaction))
             .await
             .map_err(unavailable)?;
-        sqlx::query("INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ($1, $2, now() + interval '7 days')")
+        telemetry::client("db.session.create", sqlx::query("INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ($1, $2, now() + interval '7 days')")
             .bind(digest(&token).as_slice()).bind(id)
-            .execute(&mut *transaction).await.map_err(unavailable)?;
+            .execute(&mut *transaction)).await.map_err(unavailable)?;
         telemetry::client("db.commit", transaction.commit()).await.map_err(unavailable)?;
         telemetry::action("sign_in");
         Ok(token)
@@ -251,11 +251,14 @@ async fn logout(
         check_account(&headers, &account)?;
     }
     if let Some(token) = jar.get(SESSION) {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
-            .bind(digest(token.value()).as_slice())
-            .execute(&auth.pool)
-            .await
-            .map_err(unavailable)?;
+        telemetry::client(
+            "db.session.delete",
+            sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+                .bind(digest(token.value()).as_slice())
+                .execute(&mut *telemetry::acquire(&auth.pool).await.map_err(unavailable)?),
+        )
+        .await
+        .map_err(unavailable)?;
     }
     Ok((jar.remove(remove(SESSION)), StatusCode::NO_CONTENT))
 }
@@ -297,26 +300,32 @@ async fn start_login(
             eprintln!("{} authorization unavailable: {error}", provider.name);
             StatusCode::SERVICE_UNAVAILABLE
         })?;
-    let mut transaction = telemetry::client("db.begin", auth.pool.begin())
-        .await
-        .map_err(unavailable)?;
+    let mut transaction = telemetry::begin(&auth.pool).await.map_err(unavailable)?;
     // Serialize the cap check and insertion across application instances.
-    sqlx::query("SELECT pg_advisory_xact_lock(4655151207290294)")
-        .execute(&mut *transaction)
-        .await
-        .map_err(unavailable)?;
-    sqlx::query("DELETE FROM login_attempts WHERE expires_at <= now()")
-        .execute(&mut *transaction)
-        .await
-        .map_err(unavailable)?;
-    if !sqlx::query_scalar::<_, bool>("SELECT count(*) < 2000 FROM login_attempts")
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(unavailable)?
+    telemetry::client(
+        "db.login.lock",
+        sqlx::query("SELECT pg_advisory_xact_lock(4655151207290294)").execute(&mut *transaction),
+    )
+    .await
+    .map_err(unavailable)?;
+    telemetry::client(
+        "db.login.cleanup",
+        sqlx::query("DELETE FROM login_attempts WHERE expires_at <= now()")
+            .execute(&mut *transaction),
+    )
+    .await
+    .map_err(unavailable)?;
+    if !telemetry::client(
+        "db.login.capacity",
+        sqlx::query_scalar::<_, bool>("SELECT count(*) < 2000 FROM login_attempts")
+            .fetch_one(&mut *transaction),
+    )
+    .await
+    .map_err(unavailable)?
     {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
-    sqlx::query(
+    telemetry::client("db.login.create", sqlx::query(
         "INSERT INTO login_attempts (state_hash, provider, nonce, verifier, expires_at, native_challenge, native_state, deletion_id)
          VALUES ($1, $2, $3, $4, now() + interval '10 minutes', $5, $6, $7)",
     )
@@ -327,7 +336,7 @@ async fn start_login(
     .bind(challenge)
     .bind(app_state)
     .bind(deletion_id)
-    .execute(&mut *transaction)
+    .execute(&mut *transaction))
     .await
     .map_err(unavailable)?;
     telemetry::client("db.commit", transaction.commit())
@@ -380,13 +389,13 @@ async fn consume_attempt<'a>(
     if jar.get(ATTEMPT).map(Cookie::value) != Some(state) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let attempt: Option<LoginAttempt> = sqlx::query_as(
+    let attempt: Option<LoginAttempt> = telemetry::client("db.login.consume", sqlx::query_as(
         "DELETE FROM login_attempts WHERE state_hash = $1 AND provider = $2 AND expires_at > now()
          RETURNING nonce, verifier, native_challenge, native_state, deletion_id",
     )
     .bind(digest(state).as_slice())
     .bind(provider.name)
-    .fetch_optional(&auth.pool)
+    .fetch_optional(&mut *telemetry::acquire(&auth.pool).await.map_err(unavailable)?))
     .await
     .map_err(unavailable)?;
     let attempt = attempt.ok_or(StatusCode::BAD_REQUEST)?;

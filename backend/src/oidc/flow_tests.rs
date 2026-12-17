@@ -208,7 +208,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         legacy_key: None,
         providers: Arc::new(vec![google, apple, microsoft, offline]),
     };
-    let app = crate::app_router(auth, ".", crate::SiteOptions::default());
+    let (app, trace) = crate::telemetry::trace_app(auth);
     let get = async |url: &str, cookie: &str| {
         app.clone()
             .oneshot(
@@ -696,6 +696,22 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
     assert_eq!(
         get("/auth/google/start", "").await.status(),
         StatusCode::TOO_MANY_REQUESTS
+    );
+    trace(
+        "GET /auth/{provider}/start",
+        &["oidc.metadata_lock", "oidc.discovery", "oidc.keys"],
+    );
+    trace(
+        "POST /api/v1/account-deletions",
+        &["db.deletion.create", "db.commit"],
+    );
+    trace(
+        "GET /api/v1/account-deletions/{id}",
+        &["db.deletion.lookup"],
+    );
+    trace(
+        "POST /api/v1/native-session",
+        &["db.native.consume_code", "db.native.create_session"],
     );
     server.abort();
 }

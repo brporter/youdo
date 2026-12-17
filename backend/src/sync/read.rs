@@ -145,26 +145,32 @@ impl Traversal {
         let count = self.page.metadata.len() + self.page.changes.len();
         if count > 0 && (count >= PAGE_ITEMS || self.bytes + size > PAGE_TARGET) {
             if self.page.page_index == 0 {
-                let count: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM sync_reads WHERE actor_id=$1 AND expires_at>now()",
+                let count: i64 = telemetry::client(
+                    "db.sync.read_count",
+                    sqlx::query_scalar(
+                        "SELECT count(*) FROM sync_reads WHERE actor_id=$1 AND expires_at>now()",
+                    )
+                    .bind(actor)
+                    .fetch_one(&mut *db),
                 )
-                .bind(actor)
-                .fetch_one(&mut *db)
                 .await?;
                 if count >= 4 {
                     return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "read_limit"));
                 }
-                sqlx::query(
-                    "INSERT INTO sync_reads(id,actor_id,owner_id,share_id,generation,boundary)
+                telemetry::client(
+                    "db.sync.create_read",
+                    sqlx::query(
+                        "INSERT INTO sync_reads(id,actor_id,owner_id,share_id,generation,boundary)
                     VALUES($1,$2,$3,$4,$5,$6)",
+                    )
+                    .bind(self.page.read_id)
+                    .bind(actor)
+                    .bind(access.owner)
+                    .bind(share)
+                    .bind(access.generation)
+                    .bind(access.through)
+                    .execute(&mut *db),
                 )
-                .bind(self.page.read_id)
-                .bind(actor)
-                .bind(access.owner)
-                .bind(share)
-                .bind(access.generation)
-                .bind(access.through)
-                .execute(&mut *db)
                 .await?;
             }
             let token = URL_SAFE_NO_PAD.encode(random_bytes::<32>(getrandom::fill)?);
@@ -297,22 +303,25 @@ impl Reader<'_> {
     async fn metadata(&mut self, after: i64) -> Result<()> {
         let mut key = (after + 1, String::new(), String::new(), String::new());
         loop {
-            let rows: Vec<(i64, String, String, String)> = if let Some(list) = &self.access.list_id
-            {
-                sqlx::query_as(
-                    "SELECT version,kind,scope_id,section FROM order_scopes
+            let rows: Vec<(i64, String, String, String)> =
+                if let Some(list) = &self.access.list_id {
+                    telemetry::fetch(
+                        "db.order.shared",
+                        sqlx::query_as(
+                            "SELECT version,kind,scope_id,section FROM order_scopes
                      WHERE owner_id=$1 AND kind='task' AND scope_id=$2 AND (version,section)>($3,$4)
                      ORDER BY version,section LIMIT $5",
-                )
-                .bind(self.access.owner)
-                .bind(list)
-                .bind(key.0)
-                .bind(&key.3)
-                .bind(BATCH)
-                .fetch_all(&mut *self.db)
-                .await?
-            } else {
-                sqlx::query_as(
+                        )
+                        .bind(self.access.owner)
+                        .bind(list)
+                        .bind(key.0)
+                        .bind(&key.3)
+                        .bind(BATCH)
+                        .fetch_all(&mut *self.db),
+                    )
+                    .await?
+                } else {
+                    telemetry::fetch("db.order.workspace", sqlx::query_as(
                     "SELECT version,kind,scope_id,section FROM order_scopes WHERE owner_id=$1
                      AND (version,kind,scope_id,section)>($2,$3,$4,$5)
                      ORDER BY version,kind,scope_id,section LIMIT $6",
@@ -323,29 +332,36 @@ impl Reader<'_> {
                 .bind(&key.2)
                 .bind(&key.3)
                 .bind(BATCH)
-                .fetch_all(&mut *self.db)
+                .fetch_all(&mut *self.db))
                 .await?
-            };
+                };
             if rows.is_empty() {
                 break;
             }
-            for row in rows {
-                self.add(
-                    json!({"kind":"order","collection":format!("{}s",row.1),
+            telemetry::internal("sync.assemble_page", async {
+                for row in rows {
+                    self.add(
+                        json!({"kind":"order","collection":format!("{}s",row.1),
                     "scopeId":row.2,"section":row.3,"version":row.0.to_string()}),
-                    true,
-                )
-                .await?;
-                key = row;
-            }
+                        true,
+                    )
+                    .await?;
+                    key = row;
+                }
+                Ok::<_, ApiError>(())
+            })
+            .await?;
         }
         if let Some(list) = &self.access.list_id {
-            let row: (i64, Value) = sqlx::query_as(
-                "SELECT version,value FROM workspace_lists WHERE owner_id=$1 AND id=$2",
+            let row: (i64, Value) = telemetry::client(
+                "db.list.info",
+                sqlx::query_as(
+                    "SELECT version,value FROM workspace_lists WHERE owner_id=$1 AND id=$2",
+                )
+                .bind(self.access.owner)
+                .bind(list)
+                .fetch_one(&mut *self.db),
             )
-            .bind(self.access.owner)
-            .bind(list)
-            .fetch_one(&mut *self.db)
             .await?;
             if row.0 > after {
                 self.add(
@@ -358,21 +374,25 @@ impl Reader<'_> {
         } else {
             let mut key = (after + 1, String::new());
             loop {
-                let rows: Vec<(i64, String)> = sqlx::query_as(
+                let rows: Vec<(i64, String)> = telemetry::fetch("db.list.versions", sqlx::query_as(
                     "SELECT content_version,id FROM workspace_lists WHERE owner_id=$1 AND (content_version,id)>($2,$3)
                     ORDER BY content_version,id LIMIT $4")
-                    .bind(self.access.owner).bind(key.0).bind(&key.1).bind(BATCH).fetch_all(&mut *self.db).await?;
+                    .bind(self.access.owner).bind(key.0).bind(&key.1).bind(BATCH).fetch_all(&mut *self.db)).await?;
                 if rows.is_empty() {
                     break;
                 }
-                for row in rows {
-                    self.add(
-                        json!({"kind":"content","listId":row.1,"version":row.0.to_string()}),
-                        true,
-                    )
-                    .await?;
-                    key = row;
-                }
+                telemetry::internal("sync.assemble_page", async {
+                    for row in rows {
+                        self.add(
+                            json!({"kind":"content","listId":row.1,"version":row.0.to_string()}),
+                            true,
+                        )
+                        .await?;
+                        key = row;
+                    }
+                    Ok::<_, ApiError>(())
+                })
+                .await?;
             }
         }
         Ok(())
@@ -402,14 +422,20 @@ impl Reader<'_> {
                 if let Some(list) = shared {
                     query = query.bind(list);
                 }
-                let rows = query.fetch_all(&mut *self.db).await?;
+                let rows =
+                    telemetry::fetch("db.sync.snapshot_batch", query.fetch_all(&mut *self.db))
+                        .await?;
                 if rows.is_empty() {
                     break;
                 }
-                for row in rows {
-                    self.add(row.envelope(kind), false).await?;
-                    position = Some(row.position);
-                }
+                telemetry::internal("sync.assemble_page", async {
+                    for row in rows {
+                        self.add(row.envelope(kind), false).await?;
+                        position = Some(row.position);
+                    }
+                    Ok::<_, ApiError>(())
+                })
+                .await?;
             }
         }
         Ok(())
@@ -419,7 +445,7 @@ impl Reader<'_> {
         if let Some(list) = &self.access.list_id {
             let mut key = (after + 1, String::new());
             loop {
-                let rows: Vec<(i64, String, bool, Option<i64>, Option<Value>)> = sqlx::query_as(
+                let rows: Vec<(i64, String, bool, Option<i64>, Option<Value>)> = telemetry::fetch("db.sync.shared_delta", sqlx::query_as(
                     "WITH batch AS MATERIALIZED (
                         SELECT revision,task_id,removed FROM list_changes WHERE owner_id=$1 AND list_id=$2
                         AND (revision,task_id)>($3,$4) ORDER BY revision,task_id LIMIT $5)
@@ -430,23 +456,27 @@ impl Reader<'_> {
                     LEFT JOIN workspace_tasks t ON NOT c.removed AND t.owner_id=$1 AND t.id=c.task_id AND t.list_id=$2
                     LEFT JOIN workspace_tasks s ON s.owner_id=$1 AND s.id=t.successor_id AND s.list_id=$2
                     ORDER BY c.revision,c.task_id")
-                    .bind(self.access.owner).bind(list).bind(key.0).bind(&key.1).bind(BATCH).fetch_all(&mut *self.db).await?;
+                    .bind(self.access.owner).bind(list).bind(key.0).bind(&key.1).bind(BATCH).fetch_all(&mut *self.db)).await?;
                 if rows.is_empty() {
                     break;
                 }
-                for (version, id, removed, position, value) in rows {
-                    self.add(
-                        delta_value(Kind::Task, &id, version, removed, position, value)?,
-                        false,
-                    )
-                    .await?;
-                    key = (version, id);
-                }
+                telemetry::internal("sync.assemble_page", async {
+                    for (version, id, removed, position, value) in rows {
+                        self.add(
+                            delta_value(Kind::Task, &id, version, removed, position, value)?,
+                            false,
+                        )
+                        .await?;
+                        key = (version, id);
+                    }
+                    Ok::<_, ApiError>(())
+                })
+                .await?;
             }
         } else {
             let mut key = (after + 1, String::new(), String::new());
             loop {
-                let rows: Vec<(i64, String, String, bool, Option<i64>, Option<Value>)> = sqlx::query_as(
+                let rows: Vec<(i64, String, String, bool, Option<i64>, Option<Value>)> = telemetry::fetch("db.sync.workspace_delta", sqlx::query_as(
                     "WITH batch AS MATERIALIZED (
                         SELECT revision,kind,id,deleted FROM workspace_changes WHERE owner_id=$1 AND (revision,kind,id)>($2,$3,$4)
                         ORDER BY revision,kind,id LIMIT $5)
@@ -457,22 +487,26 @@ impl Reader<'_> {
                     LEFT JOIN workspace_lists l ON NOT c.deleted AND c.kind='list' AND l.owner_id=$1 AND l.id=c.id
                     LEFT JOIN workspace_tasks t ON NOT c.deleted AND c.kind='task' AND t.owner_id=$1 AND t.id=c.id
                     ORDER BY c.revision,c.kind,c.id")
-                    .bind(self.access.owner).bind(key.0).bind(&key.1).bind(&key.2).bind(BATCH).fetch_all(&mut *self.db).await?;
+                    .bind(self.access.owner).bind(key.0).bind(&key.1).bind(&key.2).bind(BATCH).fetch_all(&mut *self.db)).await?;
                 if rows.is_empty() {
                     break;
                 }
-                for (version, kind, id, deleted, position, value) in rows {
-                    let entity = Kind::ALL
-                        .into_iter()
-                        .find(|candidate| candidate.name() == kind)
-                        .expect("constrained kind");
-                    self.add(
-                        delta_value(entity, &id, version, deleted, position, value)?,
-                        false,
-                    )
-                    .await?;
-                    key = (version, kind, id);
-                }
+                telemetry::internal("sync.assemble_page", async {
+                    for (version, kind, id, deleted, position, value) in rows {
+                        let entity = Kind::ALL
+                            .into_iter()
+                            .find(|candidate| candidate.name() == kind)
+                            .expect("constrained kind");
+                        self.add(
+                            delta_value(entity, &id, version, deleted, position, value)?,
+                            false,
+                        )
+                        .await?;
+                        key = (version, kind, id);
+                    }
+                    Ok::<_, ApiError>(())
+                })
+                .await?;
             }
         }
         Ok(())
@@ -517,10 +551,10 @@ pub(super) async fn page(
     }
     let mut tx = access::transaction(pool, false).await?;
     let access = access::resolve(&mut tx, actor, share, false).await?;
-    let stored: Option<(Uuid, i64, Vec<u8>)> = sqlx::query_as("SELECT r.generation,r.boundary,p.payload FROM sync_pages p
+    let stored: Option<(Uuid, i64, Vec<u8>)> = telemetry::client("db.sync.page", sqlx::query_as("SELECT r.generation,r.boundary,p.payload FROM sync_pages p
         JOIN sync_reads r ON r.id=p.read_id
         WHERE p.token_hash=$1 AND r.actor_id=$2 AND r.owner_id=$3 AND r.share_id IS NOT DISTINCT FROM $4 AND r.expires_at>now()")
-        .bind(auth::digest(token).as_slice()).bind(actor).bind(access.owner).bind(share).fetch_optional(&mut *tx).await?;
+        .bind(auth::digest(token).as_slice()).bind(actor).bind(access.owner).bind(share).fetch_optional(&mut *tx)).await?;
     let (generation, through, bytes) = stored.ok_or_else(expired)?;
     if generation != access.generation
         || (share.is_some() && through != access.through)

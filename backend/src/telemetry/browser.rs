@@ -165,7 +165,8 @@ async fn report(State(state): State<Browser>, req: Request) -> Response {
             .insert(header::RETRY_AFTER, "1".parse().expect("retry delay"));
         return response;
     }
-    let batch = match Json::<Batch>::from_request(req, &()).await {
+    let batch = match super::internal("browser.decode", Json::<Batch>::from_request(req, &())).await
+    {
         Ok(Json(batch)) if batch.valid() => batch,
         Err(JsonRejection::MissingJsonContentType(_)) => {
             return state.result("invalid", StatusCode::UNSUPPORTED_MEDIA_TYPE);

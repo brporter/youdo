@@ -95,15 +95,18 @@ async fn manifest(
     actor: i64,
     id: Uuid,
 ) -> Result<Manifest> {
-    let data: Option<Json<Manifest>> = sqlx::query_scalar(
-        "SELECT manifest FROM sync_uploads WHERE id=$1 AND actor_id=$2
+    let data: Option<Json<Manifest>> = crate::telemetry::client(
+        "db.upload.manifest",
+        sqlx::query_scalar(
+            "SELECT manifest FROM sync_uploads WHERE id=$1 AND actor_id=$2
         AND owner_id=$3 AND generation=$4 AND expires_at>now()",
+        )
+        .bind(id)
+        .bind(actor)
+        .bind(access.owner)
+        .bind(access.generation)
+        .fetch_optional(db),
     )
-    .bind(id)
-    .bind(actor)
-    .bind(access.owner)
-    .bind(access.generation)
-    .fetch_optional(db)
     .await?;
     data.map(|Json(manifest)| manifest).ok_or_else(expired)
 }
@@ -120,25 +123,31 @@ pub(super) async fn start(
     if protocol::counter(&manifest.expected_head) != Some(access.through) {
         return Err(ApiError::structural());
     }
-    let capacity: (i64, i64) = sqlx::query_as(
-        "SELECT count(*),COALESCE(sum((manifest->>'bytes')::integer),0)
+    let capacity: (i64, i64) = crate::telemetry::client(
+        "db.upload.capacity",
+        sqlx::query_as(
+            "SELECT count(*),COALESCE(sum((manifest->>'bytes')::integer),0)
         FROM sync_uploads WHERE actor_id=$1 AND expires_at>now()",
+        )
+        .bind(actor)
+        .fetch_one(&mut *db),
     )
-    .bind(actor)
-    .fetch_one(&mut *db)
     .await?;
     if capacity.0 >= 4 || capacity.1 + manifest.bytes as i64 > 2 * UPLOAD_BYTES as i64 {
         return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "upload_limit"));
     }
-    let (id, expiry): (Uuid, i64) = sqlx::query_as(
-        "INSERT INTO sync_uploads(actor_id,owner_id,generation,manifest)
+    let (id, expiry): (Uuid, i64) = crate::telemetry::client(
+        "db.upload.create",
+        sqlx::query_as(
+            "INSERT INTO sync_uploads(actor_id,owner_id,generation,manifest)
         VALUES($1,$2,$3,$4) RETURNING id, (extract(epoch from expires_at)*1000)::bigint",
+        )
+        .bind(actor)
+        .bind(access.owner)
+        .bind(access.generation)
+        .bind(value)
+        .fetch_one(db),
     )
-    .bind(actor)
-    .bind(access.owner)
-    .bind(access.generation)
-    .bind(value)
-    .fetch_one(db)
     .await?;
     Ok(Effect {
         response: json!({"uploadId":id,"expiresAt":expiry}),
@@ -159,20 +168,23 @@ pub(super) async fn part(
 ) -> Result<Effect> {
     let manifest = manifest(db, access, actor, id).await?;
     let part = manifest.parts.get(index).ok_or_else(ApiError::invalid)?;
-    let hash = auth::digest(&data);
+    let hash = crate::telemetry::local("upload.digest", || auth::digest(&data));
     let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     if part.bytes != data.len() || part.sha256 != hex {
         return Err(ApiError::structural());
     }
-    sqlx::query(
-        "INSERT INTO sync_upload_parts(upload_id,part_index,digest,data) VALUES($1,$2,$3,$4)
+    crate::telemetry::client(
+        "db.upload.store_part",
+        sqlx::query(
+            "INSERT INTO sync_upload_parts(upload_id,part_index,digest,data) VALUES($1,$2,$3,$4)
         ON CONFLICT(upload_id,part_index) DO NOTHING",
+        )
+        .bind(id)
+        .bind(index as i32)
+        .bind(hash.as_slice())
+        .bind(data)
+        .execute(db),
     )
-    .bind(id)
-    .bind(index as i32)
-    .bind(hash.as_slice())
-    .bind(data)
-    .execute(db)
     .await?;
     Ok(Effect {
         changed: 0,
@@ -234,24 +246,31 @@ pub(super) async fn commit(
         return Err(ApiError::structural());
     }
     let mut data = Vec::with_capacity(manifest.bytes);
-    for part in &manifest.parts {
-        let bytes: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT data FROM sync_upload_parts WHERE upload_id=$1 AND part_index=$2",
-        )
-        .bind(id)
-        .bind(part.index as i32)
-        .fetch_optional(&mut *db)
-        .await?;
-        let bytes = bytes.ok_or_else(ApiError::structural)?;
-        let hex: String = auth::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        if bytes.len() != part.bytes || hex != part.sha256 {
-            return Err(ApiError::structural());
+    crate::telemetry::bulk("upload.assemble", manifest.parts.len(), async {
+        for part in &manifest.parts {
+            let bytes: Option<Vec<u8>> = crate::telemetry::query(
+                "db.upload.read_part",
+                sqlx::query_scalar(
+                    "SELECT data FROM sync_upload_parts WHERE upload_id=$1 AND part_index=$2",
+                )
+                .bind(id)
+                .bind(part.index as i32)
+                .fetch_optional(&mut *db),
+            )
+            .await?;
+            let bytes = bytes.ok_or_else(ApiError::structural)?;
+            let hex: String = auth::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            if bytes.len() != part.bytes || hex != part.sha256 {
+                return Err(ApiError::structural());
+            }
+            data.extend(bytes);
         }
-        data.extend(bytes);
-    }
+        Ok::<_, ApiError>(())
+    })
+    .await?;
     let payload = protocol::parse(&data)?;
     let result = match manifest.operation {
         Operation::MergeBackup | Operation::MergeGuest => {
@@ -263,14 +282,24 @@ pub(super) async fn commit(
                 return Err(ApiError::invalid());
             }
             let mut current = repository::assemble(db, access.owner).await?;
-            let inserted = merge(&mut current, payload)?;
-            for (kind, id) in &inserted {
-                write::available(db, access, *kind, id).await?;
-            }
+            let inserted =
+                crate::telemetry::local("upload.merge", || merge(&mut current, payload))?;
+            // Time bulk checks together to keep trace size independent of item count.
+            crate::telemetry::bulk("upload.check_items", inserted.len(), async {
+                for (kind, id) in &inserted {
+                    write::available(db, access, *kind, id).await?;
+                }
+                Ok::<_, ApiError>(())
+            })
+            .await?;
             let rev = if inserted.is_empty() {
                 access.through
             } else {
-                conversion::replace(db, access.owner, &current, false).await?
+                crate::telemetry::internal(
+                    "sync.replace",
+                    conversion::replace(db, access.owner, &current, false),
+                )
+                .await?
             };
             let changes = inserted
                 .iter()
@@ -298,10 +327,13 @@ pub(super) async fn commit(
             restore_selection(db, access, mutation, payload, &manifest).await?
         }
     };
-    sqlx::query("DELETE FROM sync_uploads WHERE id=$1")
-        .bind(id)
-        .execute(db)
-        .await?;
+    crate::telemetry::client(
+        "db.upload.delete",
+        sqlx::query("DELETE FROM sync_uploads WHERE id=$1")
+            .bind(id)
+            .execute(db),
+    )
+    .await?;
     Ok(result)
 }
 
@@ -327,7 +359,10 @@ async fn restore_selection(
     struct Selection {
         records: Vec<Restoration>,
     }
-    let Selection { records } = serde_json::from_value(payload).map_err(|_| ApiError::invalid())?;
+    let Selection { records } = crate::telemetry::local("upload.decode_selection", || {
+        serde_json::from_value(payload)
+    })
+    .map_err(|_| ApiError::invalid())?;
     let count = |kind| records.iter().filter(|record| record.kind == kind).count();
     if manifest.counts
         != (Counts {
@@ -341,70 +376,82 @@ async fn restore_selection(
     let mut document = repository::assemble(db, access.owner).await?;
     let mut affected = Vec::with_capacity(records.len());
     let mut seen = std::collections::HashSet::new();
-    for record in records {
-        let id = record.value["id"]
-            .as_str()
-            .filter(|id| workspace::valid_id(id))
-            .ok_or_else(ApiError::invalid)?
-            .to_owned();
-        if !seen.insert((record.kind.name(), id.clone())) {
-            return Err(ApiError::invalid());
-        }
-        let collection = document[record.kind.collection()]
-            .as_array_mut()
-            .expect("assembled collection");
-        let old = collection.iter().position(|value| value["id"] == id);
-        match (old, record.expected_version, record.deleted_version) {
-            (Some(index), Some(expected), None) => {
-                write::checked_record(
-                    db,
-                    access,
-                    record.kind,
-                    &id,
-                    protocol::counter(&expected).ok_or_else(ApiError::invalid)?,
-                )
-                .await?;
-                collection.remove(index);
-            }
-            (None, None, Some(deleted)) => {
-                let expected = protocol::counter(&deleted).ok_or_else(ApiError::invalid)?;
-                if repository::retired(db, access.owner, record.kind, &id).await? != Some(expected)
-                {
-                    return Err(ApiError::structural());
-                }
-            }
-            _ => return Err(ApiError::structural()),
-        }
-        let position = if let Some(anchor) = record.after_id {
-            collection
-                .iter()
-                .position(|value| value["id"] == anchor)
-                .ok_or_else(ApiError::structural)?
-                + 1
-        } else {
-            0
-        };
-        collection.insert(position, record.value);
-        affected.push((record.kind, id));
-    }
-    let tasks = document["tasks"].as_array().expect("assembled collection");
-    let ids: std::collections::HashSet<_> = tasks
-        .iter()
-        .filter_map(|task| task["id"].as_str())
-        .collect();
-    let changed: std::collections::HashSet<_> = affected
-        .iter()
-        .filter_map(|(kind, id)| (*kind == Kind::Task).then_some(id.as_str()))
-        .collect();
-    if tasks.iter().any(|task| {
-        task["id"].as_str().is_some_and(|id| changed.contains(id))
-            && task["successorId"]
+    crate::telemetry::bulk("upload.restore", records.len(), async {
+        for record in records {
+            let id = record.value["id"]
                 .as_str()
-                .is_some_and(|id| !ids.contains(id))
-    }) {
-        return Err(ApiError::structural());
-    }
-    let version = conversion::replace(db, access.owner, &document, false).await?;
+                .filter(|id| workspace::valid_id(id))
+                .ok_or_else(ApiError::invalid)?
+                .to_owned();
+            if !seen.insert((record.kind.name(), id.clone())) {
+                return Err(ApiError::invalid());
+            }
+            let collection = document[record.kind.collection()]
+                .as_array_mut()
+                .expect("assembled collection");
+            let old = collection.iter().position(|value| value["id"] == id);
+            match (old, record.expected_version, record.deleted_version) {
+                (Some(index), Some(expected), None) => {
+                    write::checked_record(
+                        db,
+                        access,
+                        record.kind,
+                        &id,
+                        protocol::counter(&expected).ok_or_else(ApiError::invalid)?,
+                    )
+                    .await?;
+                    collection.remove(index);
+                }
+                (None, None, Some(deleted)) => {
+                    let expected = protocol::counter(&deleted).ok_or_else(ApiError::invalid)?;
+                    if repository::retired(db, access.owner, record.kind, &id).await?
+                        != Some(expected)
+                    {
+                        return Err(ApiError::structural());
+                    }
+                }
+                _ => return Err(ApiError::structural()),
+            }
+            let position = if let Some(anchor) = record.after_id {
+                collection
+                    .iter()
+                    .position(|value| value["id"] == anchor)
+                    .ok_or_else(ApiError::structural)?
+                    + 1
+            } else {
+                0
+            };
+            collection.insert(position, record.value);
+            affected.push((record.kind, id));
+        }
+        Ok::<_, ApiError>(())
+    })
+    .await?;
+    crate::telemetry::local("upload.dependencies", || {
+        let tasks = document["tasks"].as_array().expect("assembled collection");
+        let ids: std::collections::HashSet<_> = tasks
+            .iter()
+            .filter_map(|task| task["id"].as_str())
+            .collect();
+        let changed: std::collections::HashSet<_> = affected
+            .iter()
+            .filter_map(|(kind, id)| (*kind == Kind::Task).then_some(id.as_str()))
+            .collect();
+        if tasks.iter().any(|task| {
+            task["id"].as_str().is_some_and(|id| changed.contains(id))
+                && task["successorId"]
+                    .as_str()
+                    .is_some_and(|id| !ids.contains(id))
+        }) {
+            return Err(ApiError::structural());
+        }
+        Ok(())
+    })?;
+    let version = crate::telemetry::internal(
+        "sync.replace",
+        conversion::replace(db, access.owner, &document, false),
+    )
+    .await?;
     Ok(write::acknowledgment(
         mutation,
         version,

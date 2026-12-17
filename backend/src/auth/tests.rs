@@ -43,7 +43,7 @@ async fn account_lifecycle_and_atomic_workspace_updates(pool: PgPool) {
         .session("google", "issuer", "second", None)
         .await
         .unwrap();
-    let app = crate::app_router(auth, ".", crate::SiteOptions::default());
+    let (app, trace) = crate::telemetry::trace_app(auth);
     let request =
         async |method: &str, path: &str, token: &str, account: &str, origin: &str, body: Value| {
             app.clone()
@@ -71,6 +71,10 @@ async fn account_lifecycle_and_atomic_workspace_updates(pool: PgPool) {
     assert_eq!(account["account"]["provider"], "google");
     let read =
         async |token: &str| request("GET", "/api/workspace", token, id, origin, Value::Null).await;
+    trace(
+        "GET /api/session",
+        &["auth.session", "db.acquire", "db.session.lookup"],
+    );
     assert_eq!(read(&original).await.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(read(&other).await.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(json_body(read(&token).await).await["revision"], 0);
@@ -130,6 +134,15 @@ async fn account_lifecycle_and_atomic_workspace_updates(pool: PgPool) {
     assert_eq!(
         json_body(put(origin, update.clone()).await).await["revision"],
         2
+    );
+    trace("GET /ready", &["db.acquire", "db.ready"]);
+    trace(
+        "PUT /api/workspace",
+        &[
+            "http.decode_json",
+            "workspace.validate",
+            "http.serialize_json",
+        ],
     );
     assert_eq!(put(origin, update).await.status(), StatusCode::CONFLICT);
     assert_eq!(

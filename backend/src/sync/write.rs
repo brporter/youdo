@@ -166,7 +166,7 @@ impl WriteRequest<'_> {
             || route.to_owned(),
             |share| format!("shares/{share}/{route}"),
         );
-        let mutation = mutation(self.headers, &self.method, &path, self.actor, self.body)?;
+        let mutation = telemetry::local("sync.mutation", || mutation(self.headers, &self.method, &path, self.actor, self.body))?;
         let mut tx = access::transaction(pool, true).await?;
         let access = access::resolve(&mut tx, self.actor, self.share, true).await?;
         if mutation.generation != access.generation {
@@ -500,29 +500,35 @@ pub(super) async fn insertion(
     };
     let bound = match anchor {
         Anchor::End if access.list_id.is_some() => {
-            sqlx::query_scalar(
-                "SELECT max(position) FROM workspace_tasks WHERE owner_id=$1 AND list_id=$2",
+            telemetry::client(
+                "db.order.last",
+                sqlx::query_scalar(
+                    "SELECT max(position) FROM workspace_tasks WHERE owner_id=$1 AND list_id=$2",
+                )
+                .bind(access.owner)
+                .bind(&access.list_id)
+                .fetch_one(&mut *db),
             )
-            .bind(access.owner)
-            .bind(&access.list_id)
-            .fetch_one(&mut *db)
             .await?
         }
         Anchor::Beginning if access.list_id.is_some() => {
-            let first: Option<i64> = sqlx::query_scalar(
-                "SELECT min(position) FROM workspace_tasks WHERE owner_id=$1 AND list_id=$2",
+            let first: Option<i64> = telemetry::client(
+                "db.order.first",
+                sqlx::query_scalar(
+                    "SELECT min(position) FROM workspace_tasks WHERE owner_id=$1 AND list_id=$2",
+                )
+                .bind(access.owner)
+                .bind(&access.list_id)
+                .fetch_one(&mut *db),
             )
-            .bind(access.owner)
-            .bind(&access.list_id)
-            .fetch_one(&mut *db)
             .await?;
             if let Some(first) = first {
-                let previous: Option<i64> = sqlx::query_scalar(
+                let previous: Option<i64> = telemetry::client("db.order.previous", sqlx::query_scalar(
                     "SELECT max(position) FROM workspace_tasks WHERE owner_id=$1 AND position<$2",
                 )
                 .bind(access.owner)
                 .bind(first)
-                .fetch_one(&mut *db)
+                .fetch_one(&mut *db))
                 .await?;
                 return reserve(db, access.owner, kind, previous, Some(first)).await;
             }
@@ -532,11 +538,14 @@ pub(super) async fn insertion(
     };
     if let Some(bound) = bound {
         let sql = format!("SELECT min(position) FROM {table} WHERE owner_id=$1 AND position>$2");
-        let next = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(access.owner)
-            .bind(bound)
-            .fetch_one(&mut *db)
-            .await?;
+        let next = telemetry::client(
+            "db.order.next",
+            sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(access.owner)
+                .bind(bound)
+                .fetch_one(&mut *db),
+        )
+        .await?;
         return reserve(db, access.owner, kind, Some(bound), next).await;
     }
     let aggregate = if matches!(anchor, Anchor::Beginning) {
@@ -545,10 +554,13 @@ pub(super) async fn insertion(
         "max"
     };
     let sql = format!("SELECT {aggregate}(position) FROM {table} WHERE owner_id=$1");
-    let edge = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .bind(access.owner)
-        .fetch_one(&mut *db)
-        .await?;
+    let edge = telemetry::client(
+        "db.order.edge",
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(access.owner)
+            .fetch_one(&mut *db),
+    )
+    .await?;
     if matches!(anchor, Anchor::Beginning) {
         reserve(db, access.owner, kind, None, edge).await
     } else {
@@ -605,12 +617,15 @@ async fn reserve(
     );
     let mut capacity = 32_i64;
     loop {
-        let mut records: Vec<Record> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(owner)
-            .bind(edge)
-            .bind(capacity + 1)
-            .fetch_all(&mut *db)
-            .await?;
+        let mut records: Vec<Record> = telemetry::fetch(
+            "db.order.window",
+            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(owner)
+                .bind(edge)
+                .bind(capacity + 1)
+                .fetch_all(&mut *db),
+        )
+        .await?;
         let upper = if records.len() as i64 > capacity {
             let next = records.pop().expect("next slot").position;
             if forward {
@@ -623,32 +638,38 @@ async fn reserve(
         };
         let spacing = ((upper - fixed) / (records.len() as i128 + 2)).min(1024);
         if spacing > 0 {
-            let version: i64 =
+            let version: i64 = telemetry::client(
+                "db.order.revision",
                 sqlx::query_scalar("SELECT revision+1 FROM account_workspaces WHERE account_id=$1")
                     .bind(owner)
-                    .fetch_one(&mut *db)
-                    .await?;
+                    .fetch_one(&mut *db),
+            )
+            .await?;
             let position = |offset: i128| {
                 let coordinate = fixed + offset * spacing;
                 // Spacing leaves every position strictly inside the window.
                 i64::try_from(if forward { coordinate } else { -coordinate })
                     .expect("position within insertion bounds")
             };
-            for (index, record) in records.into_iter().enumerate() {
-                let slot = position(index as i128 + 2);
-                if record.position != slot {
-                    repository::persist(
-                        db,
-                        owner,
-                        kind,
-                        &record.id,
-                        version,
-                        Some(&record),
-                        Some((&record.value, slot)),
-                    )
-                    .await?;
+            telemetry::bulk("sync.rebalance", records.len(), async {
+                for (index, record) in records.into_iter().enumerate() {
+                    let slot = position(index as i128 + 2);
+                    if record.position != slot {
+                        repository::persist(
+                            db,
+                            owner,
+                            kind,
+                            &record.id,
+                            version,
+                            Some(&record),
+                            Some((&record.value, slot)),
+                        )
+                        .await?;
+                    }
                 }
-            }
+                Ok::<_, ApiError>(())
+            })
+            .await?;
             return Ok(position(1));
         }
         capacity = capacity.checked_mul(2).ok_or_else(ApiError::structural)?;
@@ -708,12 +729,16 @@ async fn apply_item(
                 validate(db, access, kind, id, &input.value),
             )
             .await?;
-            available(db, access, kind, id).await?;
+            telemetry::internal("sync.check_available", available(db, access, kind, id)).await?;
             let position = insertion(db, access, kind, &input.after_id).await?;
             (None, Some((input.value, position)))
         }
         ItemAction::Patch(fields, expected) => {
-            let before = checked_record(db, access, kind, id, expected).await?;
+            let before = telemetry::internal(
+                "sync.check_item",
+                checked_record(db, access, kind, id, expected),
+            )
+            .await?;
             telemetry::action(super::activity::edit(kind, &fields, &before.value));
             let value = telemetry::internal("sync.validate", async {
                 let value = patch(kind, &before.value, fields)?;
@@ -736,7 +761,13 @@ async fn apply_item(
             (Some(before), Some((value, position)))
         }
         ItemAction::Delete(expected) => (
-            Some(checked_record(db, access, kind, id, expected).await?),
+            Some(
+                telemetry::internal(
+                    "sync.check_item",
+                    checked_record(db, access, kind, id, expected),
+                )
+                .await?,
+            ),
             None,
         ),
     };

@@ -1,6 +1,7 @@
 mod activity;
 pub(crate) use activity::{action, committed, replay};
 mod body;
+pub(crate) use body::TracedJson;
 pub(crate) mod browser;
 mod http;
 mod mail;
@@ -9,7 +10,7 @@ mod spans;
 
 pub(crate) use http::{Operation, allow_legacy_hint, measure, refine_command};
 pub(crate) use mail::{MailKind, RESEND, SMTP2GO, mail_attempt};
-pub(crate) use spans::{client, internal, local, outcome};
+pub(crate) use spans::{acquire, begin, bulk, client, fetch, internal, local, outcome, query};
 
 use std::{
     env,
@@ -245,4 +246,4 @@ impl Providers {
 mod tests;
 
 #[cfg(test)]
-pub(crate) use tests::mail_counts;
+pub(crate) use tests::{mail_counts, trace_app};

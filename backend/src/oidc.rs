@@ -6,14 +6,35 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use openidconnect::{
-    AuthType, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet,
-    EndpointNotSet, EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
-    PkceCodeVerifier, RedirectUrl, TokenResponse,
+    AsyncHttpClient, AuthType, AuthorizationCode, ClientId, ClientSecret, CsrfToken,
+    EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest, IssuerUrl, Nonce,
+    OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, TokenResponse,
     core::{CoreAuthenticationFlow, CoreClient, CoreJwsSigningAlgorithm, CoreProviderMetadata},
 };
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+// Discovery performs two HTTP requests inside the provider library.
+struct Discovery<'a>(&'a reqwest::Client);
+
+impl<'a> AsyncHttpClient<'a> for Discovery<'_> {
+    type Error = <reqwest::Client as AsyncHttpClient<'a>>::Error;
+    type Future = <reqwest::Client as AsyncHttpClient<'a>>::Future;
+
+    fn call(&'a self, request: HttpRequest) -> Self::Future {
+        let name = if request
+            .uri()
+            .path()
+            .ends_with("/.well-known/openid-configuration")
+        {
+            "oidc.discovery"
+        } else {
+            "oidc.keys"
+        };
+        Box::pin(telemetry::client(name, self.0.call(request)))
+    }
+}
 
 type Client = CoreClient<
     EndpointSet,
@@ -155,7 +176,10 @@ impl Provider {
     }
 
     async fn metadata(&self) -> OidcResult<(CoreProviderMetadata, Option<Value>)> {
-        let mut cached = self.metadata.lock().await;
+        let mut cached = telemetry::internal("oidc.metadata_lock", async {
+            Ok::<_, &'static str>(self.metadata.lock().await)
+        })
+        .await?;
         if let Some(entry) = cached
             .as_ref()
             .filter(|entry| entry.refreshed.elapsed() < Duration::from_secs(300))
@@ -164,9 +188,11 @@ impl Provider {
         }
         let issuer = IssuerUrl::new(self.issuer.clone()).map_err(|_| "invalid issuer")?;
         let (provider, microsoft_keys) = if self.name == "microsoft" {
-            let mut document = self
-                .discovery_json(&format!("{}/.well-known/openid-configuration", self.issuer))
-                .await?;
+            let mut document = telemetry::client(
+                "oidc.discovery",
+                self.discovery_json(&format!("{}/.well-known/openid-configuration", self.issuer)),
+            )
+            .await?;
             let expected = if self.tenant_template {
                 MS_TEMPLATE
             } else {
@@ -178,10 +204,14 @@ impl Provider {
             document["issuer"] = json!(self.issuer);
             let provider: CoreProviderMetadata =
                 serde_json::from_value(document).map_err(|_| "invalid Microsoft metadata")?;
-            let keys = self.discovery_json(provider.jwks_uri().as_str()).await?;
+            let keys = telemetry::client(
+                "oidc.keys",
+                self.discovery_json(provider.jwks_uri().as_str()),
+            )
+            .await?;
             (provider, Some(keys))
         } else {
-            let provider = CoreProviderMetadata::discover_async(issuer, &self.http)
+            let provider = CoreProviderMetadata::discover_async(issuer, &Discovery(&self.http))
                 .await
                 .map_err(|_| "provider discovery failed")?;
             (provider, None)
@@ -301,18 +331,26 @@ impl Provider {
             Some(AppleRevocationToken::Refresh(value)) => ("refresh_token", value),
             None => return false,
         };
-        self.http
-            .post(&self.apple_revocation_url)
-            .timeout(Duration::from_secs(5))
-            .form(&[
-                ("client_id", self.id.as_str()),
-                ("client_secret", self.secret.secret()),
-                ("token", value.as_str()),
-                ("token_type_hint", kind),
-            ])
-            .send()
-            .await
-            .is_ok_and(|response| response.status().is_success())
+        telemetry::client("oidc.revoke", async {
+            self.http
+                .post(&self.apple_revocation_url)
+                .timeout(Duration::from_secs(5))
+                .form(&[
+                    ("client_id", self.id.as_str()),
+                    ("client_secret", self.secret.secret()),
+                    ("token", value.as_str()),
+                    ("token_type_hint", kind),
+                ])
+                .send()
+                .await
+                .map_err(|_| ())?
+                .status()
+                .is_success()
+                .then_some(())
+                .ok_or(())
+        })
+        .await
+        .is_ok()
     }
 }
 

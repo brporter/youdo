@@ -204,7 +204,7 @@ async fn cancellation_records_no_status() {
 
 #[tokio::test]
 async fn browser_limits_apply_before_any_increment() {
-    let (telemetry, _provider, _, _, _) = signals();
+    let (telemetry, _provider, exporter, _, _) = signals();
     let router = crate::wrap(
         browser::routes(telemetry.clone(), "https://example.test".into(), true),
         telemetry.clone(),
@@ -277,14 +277,30 @@ async fn browser_limits_apply_before_any_increment() {
         }
     }
     assert!(throttled);
+    assert!(
+        exporter
+            .get_finished_spans()
+            .unwrap()
+            .iter()
+            .any(|s| s.name == "browser.decode")
+    );
 }
 
 #[tokio::test]
 async fn refinements_and_unknown_bodies_reach_trace() {
-    struct Unread;
+    struct Unread(Option<u64>);
     impl http_body::Body for Unread {
         type Data = Bytes;
         type Error = std::io::Error;
+
+        fn size_hint(&self) -> http_body::SizeHint {
+            let mut hint = http_body::SizeHint::new();
+            if let Some(bytes) = self.0 {
+                hint.set_exact(bytes);
+            }
+            hint
+        }
+
         fn poll_frame(
             self: std::pin::Pin<&mut Self>,
             _: &mut std::task::Context<'_>,
@@ -311,10 +327,13 @@ async fn refinements_and_unknown_bodies_reach_trace() {
                     client(phase, async { Ok::<_, ()>(()) }).await.unwrap();
                 }
                 let _ = client("oidc.exchange", async { Err::<(), _>("private response") }).await;
-                (StatusCode::SEE_OTHER, Body::new(Unread))
+                (StatusCode::SEE_OTHER, Body::new(Unread(None)))
             }),
         )
         .route("/api/empty", get(async || StatusCode::RESET_CONTENT));
+    let untracked = request("PUT", "/api/workspace", Body::empty());
+    allow_legacy_hint(&untracked);
+    assert!(untracked.extensions().is_empty());
     let disabled = crate::wrap(routes.clone(), Telemetry::default());
     let response = disabled
         .oneshot(request("POST", "/api/v2/commands", Body::empty()))
@@ -324,7 +343,7 @@ async fn refinements_and_unknown_bodies_reach_trace() {
     let router = crate::wrap(routes, telemetry);
     let response = router
         .clone()
-        .oneshot(request("POST", "/api/v2/commands", Body::new(Unread)))
+        .oneshot(request("POST", "/api/v2/commands", Body::new(Unread(None))))
         .await
         .unwrap();
     assert_eq!(response.status(), 303);
@@ -341,7 +360,19 @@ async fn refinements_and_unknown_bodies_reach_trace() {
         .await
         .unwrap();
     assert_eq!(response.status(), 205);
+    // OTel integers are signed. An oversized hint must never wrap.
+    router
+        .oneshot(request(
+            "GET",
+            "/api/empty",
+            Body::new(Unread(Some(u64::MAX))),
+        ))
+        .await
+        .unwrap();
     let spans = exporter.get_finished_spans().unwrap();
+    assert!(spans.iter().any(|span| span.name == "GET /api/empty"
+        && attr(span, "youdo.request_size_source") == Some(&Value::from("exact_hint"))
+        && attr(span, "http.request.body.size").is_none()));
     let root = spans
         .iter()
         .find(|span| span.name == "POST /api/v2/commands")
@@ -506,4 +537,166 @@ fn deployment_names_are_bounded() {
     assert_eq!(environment(Some("arbitrary")), "development");
     assert_eq!(environment(Some("test")), "test");
     assert_eq!(environment(Some("production")), "production");
+}
+
+#[sqlx::test]
+#[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
+async fn catalog_spans(pool: sqlx::PgPool) {
+    const TOKEN: &str = "UVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVE";
+    let actor: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts(provider,issuer,subject) VALUES('google','test','canary') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO native_sessions VALUES($1,$2,now()+interval '1 hour')")
+        .bind(crate::auth::digest(TOKEN).as_slice())
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sync_deployment SET mode='rows'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (telemetry, _provider, exporter, _meters, _) = signals();
+    let routes = crate::sync::routes(crate::auth::Auth {
+        pool,
+        origin: "https://youdo.example".into(),
+        base_path: String::new(),
+        development_login: false,
+        legacy_key: None,
+        providers: Arc::default(),
+    });
+    let app = crate::wrap(routes, telemetry);
+    let mut tag = None;
+    for status in [StatusCode::OK, StatusCode::NOT_MODIFIED] {
+        let mut req = Request::get("/api/v2/shares")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("x-youdo-account", actor);
+        if let Some(previous) = tag {
+            req = req.header("if-none-match", previous);
+        }
+        let response = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        tag = Some(response.headers()["etag"].clone());
+
+        let spans = exporter.get_finished_spans().unwrap();
+        let catalog = spans
+            .iter()
+            .find(|span| span.name == "share.catalog")
+            .unwrap();
+        let children: Vec<_> = spans
+            .iter()
+            .filter(|span| span.parent_span_id == catalog.span_context.span_id())
+            .map(|span| span.name.as_ref())
+            .collect();
+        let mut expected = vec![
+            "db.acquire",
+            "db.begin",
+            "db.transaction.isolation",
+            "db.transaction.statement_timeout",
+            "db.transaction.lock_timeout",
+            "db.sync.mode",
+            "db.share.catalog",
+            "db.commit",
+            "share.etag",
+        ];
+        if status == StatusCode::OK {
+            expected.push("share.serialize");
+        }
+        assert_eq!(children, expected);
+        let query = spans.iter().find(|s| s.name == "db.share.catalog").unwrap();
+        assert_eq!(attr(query, "youdo.item_count"), Some(&Value::I64(0)));
+        assert_eq!(attr(query, "youdo.query_count"), Some(&Value::I64(1)));
+        assert!(!format!("{spans:?}").contains(TOKEN));
+        exporter.reset();
+    }
+}
+
+pub(crate) fn trace_app(auth: crate::auth::Auth) -> (Router, impl Fn(&str, &[&str])) {
+    let (telemetry, provider, exporter, meters, _) = signals();
+    let app = crate::app_router(
+        auth,
+        ".",
+        crate::SiteOptions {
+            telemetry,
+            ..Default::default()
+        },
+    );
+    let check = move |route: &str, expected: &[&str]| {
+        let _providers = (&provider, &meters);
+        let spans = exporter.get_finished_spans().unwrap();
+        let matched = spans.iter().any(|root| {
+            root.name == route
+                && attr(root, "youdo.unattributed_ms").is_some()
+                && expected.iter().all(|name| {
+                    spans.iter().any(|child| {
+                        child.span_context.trace_id() == root.span_context.trace_id()
+                            && child.name == *name
+                    })
+                })
+        });
+        assert!(matched, "missing trace for {route} with {expected:?}");
+    };
+    (app, check)
+}
+
+#[tokio::test]
+async fn bulk_counts_queries() {
+    use opentelemetry::{Context, trace::FutureExt};
+    let (telemetry, _provider, exporter, _meters, _) = signals();
+    bulk("sync.persist", 3, async {
+        for _ in 0..3 {
+            query("db.item.upsert", async { Ok(()) }).await?;
+            query("db.order.update", async { Ok(()) }).await?;
+        }
+        Ok::<_, sqlx::Error>(())
+    })
+    .with_context(Context::new().with_value(telemetry.export.unwrap()))
+    .await
+    .unwrap();
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(attr(&spans[0], "youdo.item_count"), Some(&Value::I64(3)));
+    assert_eq!(attr(&spans[0], "youdo.query_count"), Some(&Value::I64(6)));
+    assert_eq!(spans[0].events.len(), 2);
+    assert_eq!(spans[0].events[0].name, "db.item.upsert");
+}
+
+#[tokio::test]
+async fn overlapping_child_times() {
+    use opentelemetry::{Context, trace::FutureExt};
+    let (telemetry, _provider, exporter, _meters, _) = signals();
+    let barrier = Barrier::new(2);
+    let child = async || {
+        barrier.wait().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        Ok::<_, ()>(())
+    };
+    internal("parent", async {
+        // Leave a known gap outside two overlapping children.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::try_join!(internal("first", child()), internal("second", child()))
+    })
+    .with_context(Context::new().with_value(telemetry.export.unwrap()))
+    .await
+    .unwrap();
+    let spans = exporter.get_finished_spans().unwrap();
+    let parent = spans.iter().find(|s| s.name == "parent").unwrap();
+    let Some(Value::F64(gap)) = attr(parent, "youdo.unattributed_ms") else {
+        panic!("missing unattributed time");
+    };
+    let elapsed = parent
+        .end_time
+        .duration_since(parent.start_time)
+        .unwrap()
+        .as_secs_f64()
+        * 1000.0;
+    assert!(*gap >= 4.0 && elapsed - gap >= 9.0);
 }
