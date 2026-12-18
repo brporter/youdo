@@ -197,9 +197,16 @@ extension WorkspaceActionTests {
             let matches = workspace.matchingTasks(tasks, title: navigation.title)
             XCTAssertEqual(matches.map(\.title), ["Oat milk", "Oat milk powder", "Buy oat milk"])
 
-            let host = UIHostingController(rootView: view)
-            host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-            host.view.layoutIfNeeded()
+            // Size the split view so the list renders both active and completed matches.
+            for width in [390.0, 1024.0] {
+                let layout = view.environment(\.horizontalSizeClass, width < 400 ? .compact : .regular)
+                let host = UIHostingController(rootView: layout)
+                let size = CGSize(width: width, height: 844)
+                host.view.frame = CGRect(origin: .zero, size: size)
+                host.view.layoutIfNeeded()
+                XCTAssertGreaterThan(host.sizeThatFits(in: size).height, 0)
+            }
+
             XCTAssertFalse(navigation.showCompleted)
             view.toggleCompletion(try XCTUnwrap(matches.first))()
             XCTAssertEqual(model.workspace?.tasks.first { $0.id == milk.id }, milk)
