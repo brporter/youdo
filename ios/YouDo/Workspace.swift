@@ -262,6 +262,28 @@ extension Workspace {
         }
     }
 
+    func matchingTasks(_ tasks: [TaskRecord], title: String) -> [TaskRecord] {
+        let term = searchKey(title)
+        guard !term.isEmpty else { return [] }
+
+        // Keep the list's order within each match group, as on the web.
+        var exact = [TaskRecord]()
+        var prefix = [TaskRecord]()
+        var partial = [TaskRecord]()
+        for task in tasks {
+            let name = searchKey(task.title)
+            if name == term {
+                exact.append(task)
+            } else if name.hasPrefix(term) {
+                prefix.append(task)
+            } else if name.contains(term) {
+                partial.append(task)
+            }
+        }
+
+        return exact + prefix + partial
+    }
+
     private func searchKey(_ value: String) -> String {
         value.split(whereSeparator: \.isWhitespace).joined(separator: " ").localizedLowercase
     }

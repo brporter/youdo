@@ -1116,6 +1116,7 @@ struct WorkspaceContent: View {
                         .onSubmit(add(to: view))
                     if view == "upcoming" { DatePicker("Due date", selection: $navigation.due, displayedComponents: .date) }
                     Button("Add task", action: add(to: view)).disabled(!hasText(navigation.title))
+                    ForEach(workspace.matchingTasks(tasks, title: navigation.title), content: taskMatch)
                 }
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }
@@ -1208,6 +1209,20 @@ struct WorkspaceContent: View {
 
     func togglePriority(_ task: TaskRecord) -> () -> Void {
         { model.togglePriority(task.id) }
+    }
+
+    private func taskMatch(_ task: TaskRecord) -> some View {
+        HStack {
+            Button(action: openTask(task)) {
+                Text(task.title)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            if task.completedAt != nil {
+                Button("Reopen", action: toggleCompletion(task))
+                    .accessibilityLabel("Reopen \(task.title)")
+            }
+        }
+        .buttonStyle(.borderless)
     }
 
     private func row(_ task: TaskRecord) -> some View {
