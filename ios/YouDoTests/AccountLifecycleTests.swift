@@ -225,8 +225,12 @@ extension AccountLifecycleTests {
 
     func testBackgroundReopensAccount() async throws {
         try await fixture("bundle") { model, _ in
-            // Hold foreground sync while saving the offline work.
+            // Block new syncs and wait for any sign-in sync still using the store.
             model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
+            let foreground = TestWindow()
+            model.runUpload(foreground)
+            try await foreground.waitForCompletion()
+
             let list = try XCTUnwrap(model.createList("Shopping"))
             XCTAssertTrue(model.addTask("Bread", to: list, due: Date()))
             XCTAssertTrue(model.addTask("Milk", to: list, due: Date()))
