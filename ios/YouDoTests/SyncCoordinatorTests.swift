@@ -9,6 +9,8 @@ private final class ReplicaProtocol: URLProtocol, @unchecked Sendable {
     static let replacement = UUID()
     static let read = UUID()
     static let upload = UUID()
+    private static let gone = 410
+    static let tooManyRequests = 429
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -32,18 +34,25 @@ private final class ReplicaProtocol: URLProtocol, @unchecked Sendable {
         let name = url.lastPathComponent
         if request.httpMethod == "GET" {
             let snapshot = name != "changes"
-            if !snapshot && mode == "expired" { return reject(410, "cursor_expired") }
+            if !snapshot && mode == "expired" { return reject(Self.gone, "cursor_expired") }
             let replaced = mode == "new" || (snapshot && ["expired", "generation"].contains(mode))
             let generation = replaced ? Self.replacement : Self.generation
             let paged = mode == "paged" && snapshot
             let first = paged && name == "snapshot"
             var rows: [SyncValue] = []
             if snapshot && !first {
-                let task = TaskRecord(id: "task", title: "Coffee")
+                let task = TaskRecord(id: "task", title: "Coffee", listId: mode == "rename" ? "books" : "inbox")
                 rows = [.object([
                     "kind": .string("task"), "id": .string(task.id), "position": .string("1"),
                     "version": .string("1"), "deleted": .bool(false), "value": try! SyncValue.encode(task),
                 ])]
+                if mode == "rename" {
+                    let list = TaskList(id: "books", name: "Books")
+                    rows.append(.object([
+                        "kind": .string("list"), "id": .string(list.id), "position": .string("1"),
+                        "version": .string("2"), "deleted": .bool(false), "value": try! SyncValue.encode(list),
+                    ]))
+                }
             }
             return reply(200, .object([
                 "mode": .string(snapshot ? "snapshot" : "changes"), "scope": .object(["type": .string("personal")]),
@@ -55,10 +64,12 @@ private final class ReplicaProtocol: URLProtocol, @unchecked Sendable {
         }
 
         switch mode {
+        case "resume" where name == "commit": return reject(Self.gone, "upload_expired")
+        case "resume": return reject(Self.tooManyRequests, "throttled")
         case "head": return reject(409, "structural_conflict")
         case "stale": return reject(412, "version_mismatch")
         case "generation": return reject(409, "generation_changed")
-        case "rate": return reject(429, "throttled")
+        case "rate": return reject(Self.tooManyRequests, "throttled")
         case "login": return reject(401, "unauthorized")
         default: break
         }
@@ -241,9 +252,8 @@ extension SyncCoordinatorTests {
 }
 
 extension SyncCoordinatorTests {
-    func testBundleHeadConflict() async throws {
-        let local = try store()
-        let client = coordinator("head", local)
+    private func queueBundle(_ local: AccountSyncStore) async throws {
+        let client = coordinator("ok", local)
         let initial = try await client.sync()
         let list = TaskList(id: "books", name: "Books")
         let task = TaskRecord(id: "read", title: "Read", listId: list.id)
@@ -253,13 +263,65 @@ extension SyncCoordinatorTests {
         let second = try XCTUnwrap(SyncActions.prepare(.edit(.task, task.id), before: parent, after: child, replica: initial))
         _ = try local.enqueue(first)
         _ = try local.enqueue(second)
+    }
 
-        let blocked = try await client.sync()
+    func testRenameAllowsTaskEdit() async throws {
+        let local = try store()
+        let client = coordinator("rename", local)
+        _ = try await client.sync()
+        let list = TaskList(id: "books", name: "Books")
+        let edit = SyncEdit(kind: .list, id: list.id, original: try .encode(list),
+                            desired: try .encode(TaskList(id: list.id, name: "Reading")))
+        let rename = try local.enqueue(SyncAction(operation: "patch", changes: [edit], problem: "field_conflict"))
+        _ = try enqueuePatch(local)
+
+        let result = try await client.sync()
+        XCTAssertEqual(result.actions.map(\.id), [rename.id])
+    }
+
+    func testExpiredBundleRestarts() async throws {
+        let local = try store()
+        try await queueBundle(local)
+        let replica = try local.load()
+        var saved = try XCTUnwrap(replica.actions.first)
+        let children = SyncActions.bundleTasks(&saved, replica: replica)
+        saved.frozen = try SyncActions.freeze(&saved, replica: replica)
+        saved.frozen?.upload?.uploadId = ReplicaProtocol.upload
+        saved.generation = replica.baseline?.generation
+        try local.update(saved, absorbing: children)
+
+        // Stop the replacement upload at its start so we can inspect the saved keys.
+        do {
+            _ = try await coordinator("resume", local).sync()
+            XCTFail("Expected throttling on restart")
+        } catch let error as SyncHTTPError {
+            XCTAssertEqual(error.status, ReplicaProtocol.tooManyRequests)
+        }
+        let retry = try XCTUnwrap(local.load().actions.first)
+        XCTAssertNil(retry.problem)
+        XCTAssertNil(retry.headRetries)
+        XCTAssertNil(retry.frozen?.upload?.uploadId)
+        XCTAssertNotEqual(retry.id, saved.id)
+        XCTAssertNotEqual(retry.frozen?.upload?.start, saved.frozen?.upload?.start)
+        XCTAssertNotEqual(retry.frozen?.upload?.parts, saved.frozen?.upload?.parts)
+        XCTAssertEqual(retry.frozen?.body, saved.frozen?.body)
+    }
+
+    func testBundleHeadConflict() async throws {
+        let local = try store()
+        try await queueBundle(local)
+        var first = try XCTUnwrap(local.load().actions.first)
+        first.retries = 2
+        try local.update(first)
+
+        let blocked = try await coordinator("head", local).sync()
+        XCTAssertNotEqual(blocked.actions.first?.id, first.id)
         XCTAssertEqual(blocked.actions.count, 1)
         XCTAssertEqual(blocked.actions.first?.retries, 2)
+        XCTAssertEqual(blocked.actions.first?.headRetries, 2)
         XCTAssertEqual(blocked.actions.first?.problem, "structural_conflict")
-        XCTAssertEqual(blocked.actions.first?.changes.map(\.id), [list.id, task.id])
-        XCTAssertEqual(try blocked.workspace().lists, [list])
+        XCTAssertEqual(blocked.actions.first?.changes.map(\.id), ["books", "read"])
+        XCTAssertEqual(try blocked.workspace().lists, [TaskList(id: "books", name: "Books")])
     }
 
     func testListCreationBundle() async throws {
@@ -284,7 +346,7 @@ extension SyncCoordinatorTests {
             _ = try await client.sync()
             XCTFail("Expected throttling")
         } catch let error as SyncHTTPError {
-            XCTAssertEqual(error.status, 429)
+            XCTAssertEqual(error.status, ReplicaProtocol.tooManyRequests)
         }
 
         let restored = try AccountSyncStore(backing: local.backing).load()

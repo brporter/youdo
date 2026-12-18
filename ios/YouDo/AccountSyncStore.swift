@@ -30,6 +30,7 @@ struct SyncAction: Codable, Sendable {
     var problem: String?
     var remote: SyncValue?
     var retries = 0
+    var headRetries: Int?
     var retryDate: Date?
 }
 

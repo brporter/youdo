@@ -6,6 +6,9 @@ actor SyncCoordinator {
     let store: AccountSyncStore
     private var legacy: AccountCache?
     private var running = false
+    private static let preconditionFailed = 412
+    private static let conflictLimit = 2
+    private static let headConflict = "structural_conflict"
 
     init(transport: SyncTransport, store: AccountSyncStore, legacy: AccountCache?) {
         self.transport = transport
@@ -27,16 +30,24 @@ actor SyncCoordinator {
             try Task.checkCancellation()
             let replica = try store.load()
             var blocked = Set<String>()
+            var pendingLists = Set<String>()
             let ready = replica.actions.first { action in
-                var keys = Set(action.changes.map(\.key))
-                // A later task must wait for its parent even during backoff.
-                for edit in action.changes where edit.kind == .task {
-                    if let list = edit.desired?["listId"].text { keys.insert("list/" + list) }
+                // Tasks need their parent to exist, even when its creation is delayed.
+                let waiting = action.changes.contains { edit in
+                    guard edit.kind == .task, let list = edit.desired?["listId"].text else { return false }
+                    return pendingLists.contains(list)
                 }
-                let available = action.problem == nil && action.receipt == nil && blocked.isDisjoint(with: keys)
-                    && action.retryDate.map { $0 <= Date() } != false
-                if !available { blocked.formUnion(action.changes.map(\.key)) }
-                return available
+                if !waiting, action.problem == nil, action.receipt == nil,
+                   blocked.isDisjoint(with: action.changes.map(\.key)),
+                   action.retryDate.map({ $0 <= Date() }) != false { return true }
+
+                for edit in action.changes {
+                    blocked.insert(edit.key)
+                    if edit.kind == .list, edit.original == nil, edit.desired != nil {
+                        pendingLists.insert(edit.id)
+                    }
+                }
+                return false
             }
             guard var action = ready else { return replica }
             guard let baseline = replica.baseline else { throw WorkspaceError.changed }
@@ -58,22 +69,24 @@ actor SyncCoordinator {
                 action.receipt = receipt
                 try store.update(action)
                 try await pull()
-            } catch let error as SyncHTTPError where action.retries < 2 && (
-                (error.status == 412 && ["patch", "completeRecurring", "reopenRecurring"].contains(action.operation)) ||
-                (error.code == "structural_conflict" && action.operation == SyncActions.listBundle)
-            ) {
+            } catch let error as SyncHTTPError where shouldRestart(action, error) {
                 try await pull()
                 try Task.checkCancellation()
                 let latest = try store.load()
                 if latest.actions.first(where: { $0.sequence == action.sequence })?.problem == nil {
                     action.id = UUID()
                     action.frozen = nil
-                    action.retries += 1
+                    if action.operation != SyncActions.listBundle {
+                        action.retries += 1
+                    } else if error.code == Self.headConflict {
+                        action.headRetries = (action.headRetries ?? 0) + 1
+                    }
+
                     try store.update(action)
                 }
             } catch let error as SyncHTTPError where error.code == "generation_changed" {
                 try await pull(snapshot: true)
-            } catch let error as SyncHTTPError where [400, 404, 409, 410, 412, 413, 422, 428].contains(error.status)
+            } catch let error as SyncHTTPError where [400, 404, 409, 410, Self.preconditionFailed, 413, 422, 428].contains(error.status)
                 && error.code != "page_expired" {
                 try await pull()
                 try Task.checkCancellation()
@@ -90,6 +103,17 @@ actor SyncCoordinator {
             }
         }
         return try store.load()
+    }
+
+    private func shouldRestart(_ action: SyncAction, _ error: SyncHTTPError) -> Bool {
+        if action.operation == SyncActions.listBundle {
+            // Expired parts need fresh keys without spending a head retry.
+            if error.code == "upload_expired" { return true }
+            return error.code == Self.headConflict && (action.headRetries ?? 0) < Self.conflictLimit
+        }
+
+        return error.status == Self.preconditionFailed && action.retries < Self.conflictLimit
+            && ["patch", "completeRecurring", "reopenRecurring"].contains(action.operation)
     }
 
     private func pull(snapshot forced: Bool = false) async throws {
