@@ -1110,12 +1110,21 @@ struct WorkspaceContent: View {
                 TextField("Search tasks", text: $navigation.query).autocorrectionDisabled()
             } else if view != "completed" {
                 Section {
-                    TextField("Add a task", text: $navigation.title)
-                        .focused($captureFocused)
-                        .submitLabel(.done)
-                        .onSubmit(add(to: view))
+                    HStack {
+                        TextField("Add a task", text: $navigation.title)
+                            .focused($captureFocused)
+                            .submitLabel(.done)
+                            .onSubmit(add(to: view))
+
+                        Button("Add task", systemImage: "plus", action: add(to: view))
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.circle)
+                            .controlSize(.large)
+                            .tint(.blue)
+                            .disabled(!hasText(navigation.title))
+                    }
                     if view == "upcoming" { DatePicker("Due date", selection: $navigation.due, displayedComponents: .date) }
-                    Button("Add task", action: add(to: view)).disabled(!hasText(navigation.title))
                     ForEach(workspace.matchingTasks(tasks, title: navigation.title), content: taskMatch)
                 }
             }
