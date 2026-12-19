@@ -61,6 +61,7 @@ final class WorkspaceModel {
     private var localEditSerial = 0
     private var monitor: NWPathMonitor?
     var itemConflict: SyncAction? { replica?.actions.first { $0.problem != nil } }
+    var canRetryBundle: Bool { itemConflict.map(SyncCoordinator.canRetryBundle) == true }
     var hasPendingEdits: Bool { replica?.actions.isEmpty == false }
     var usesItemSync: Bool { itemStore != nil }
     var canUndo: Bool { undo != nil || syncUndo != nil }
@@ -73,7 +74,11 @@ final class WorkspaceModel {
     private var syncTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     var accountIssue: String?
-    var conflict: AccountCache?
+    var conflict: AccountCache? {
+        didSet {
+            if conflict != nil { BackgroundUpload.cancel() }
+        }
+    }
     var accountBusy = false
     var hasDeletionRequest = false
     var deletionMessage: String?
@@ -286,6 +291,12 @@ final class WorkspaceModel {
 
     // Schedule recovery before opening protected data or attempting the network.
     func startUpload(_ window: any UploadWindow, access: UploadAccess) {
+        // A queued launch can arrive after a conflict paused uploads.
+        guard conflict == nil else {
+            window.setTaskCompleted(success: true)
+            return
+        }
+
         BackgroundUpload.request()
         guard access == .available else {
             window.setTaskCompleted(success: false)
@@ -314,16 +325,18 @@ final class WorkspaceModel {
     }
 
     func scheduleSync() {
-        guard signedIn, store != nil else { return }
-        if needsUpload { BackgroundUpload.request() }
-        guard conflict == nil else { return }
-        if needsUpload { uploadLease.begin() }
+        guard signedIn, store != nil, conflict == nil else { return }
+        if needsUpload {
+            BackgroundUpload.request()
+            uploadLease.begin()
+        }
+
         if syncTask != nil { rerunSync = true; return }
         syncTask = Task {
             repeat {
                 rerunSync = false
                 await syncAccount()
-            } while rerunSync && !Task.isCancelled
+            } while rerunSync && conflict == nil && !Task.isCancelled
             if !Task.isCancelled {
                 syncTask = nil
                 uploadLease.end()
@@ -488,7 +501,16 @@ final class WorkspaceModel {
     func resolveItemConflict(keep: Bool) {
         guard let itemStore, var action = itemConflict else { return }
         do {
-            if keep {
+            if keep && canRetryBundle {
+                // Keep every edit and rebuild the upload against the latest revision.
+                action.id = UUID()
+                action.frozen = nil
+                action.problem = nil
+                action.headRetries = nil
+                action.retries = 0
+                action.retryDate = nil
+                try itemStore.update(action)
+            } else if keep {
                 guard action.operation == "patch", let old = action.changes.first, let remote = action.remote,
                       let desired = old.desired else { return }
                 var fields = remote.fields
@@ -1011,7 +1033,9 @@ struct WorkspaceContent: View {
         Text("An edit needs your review.").foregroundStyle(.secondary)
         if let value = conflict.changes.first?.desired?["title"].text { Text("Your edit: " + value) }
         if let value = conflict.remote?["title"].text { Text("Current task: " + value) }
-        if conflict.operation == "patch", conflict.remote != nil {
+        if model.canRetryBundle {
+            Button("Retry upload", action: keepEdit)
+        } else if conflict.operation == "patch", conflict.remote != nil {
             Button("Keep my edit", action: keepEdit)
         }
         Button("Use current version", action: takeCurrent)

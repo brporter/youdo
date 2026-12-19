@@ -105,6 +105,10 @@ actor SyncCoordinator {
         return try store.load()
     }
 
+    static func canRetryBundle(_ action: SyncAction) -> Bool {
+        action.operation == SyncActions.listBundle && action.problem == headConflict
+    }
+
     private func shouldRestart(_ action: SyncAction, _ error: SyncHTTPError) -> Bool {
         if action.operation == SyncActions.listBundle {
             // Expired parts need fresh keys without spending a head retry.

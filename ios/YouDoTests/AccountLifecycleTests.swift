@@ -22,12 +22,14 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
             case "expired": response = (401, "")
             case "legacy": response = (404, "")
             case "offline": response = (503, "")
-            case "items", "locked", "broken", "bundle": response = (200, #"{"itemSync":true}"#)
+            case "items", "locked", "broken", "bundle", "head": response = (200, #"{"itemSync":true}"#)
             default: response = (200, #"{"itemSync":false}"#)
             }
         case "snapshot", "changes":
             let page = #"{"mode":"\#(url.lastPathComponent)","scope":{"type":"personal"},"readId":"00000000-0000-0000-0000-000000000001","generation":"00000000-0000-0000-0000-000000000002","through":"1","cursor":"cursor","pageIndex":0,"nextPage":null,"changes":[],"metadata":[]}"#
             response = (mode == "locked" ? 401 : mode == "broken" ? 503 : 200, page)
+        case "uploads" where mode == "head":
+            response = (409, #"{"error":{"code":"structural_conflict"}}"#)
         case "uploads" where mode == "bundle":
             response = (201, #"{"uploadId":"00000000-0000-0000-0000-000000000003"}"#)
         case "0" where mode == "bundle":
@@ -199,6 +201,55 @@ private final class TestWindow: UploadWindow {
 }
 
 extension AccountLifecycleTests {
+    func testRetryListBundle() async throws {
+        try await fixture("head") { model, _ in
+            let list = try XCTUnwrap(model.createList("Shopping"))
+            XCTAssertTrue(model.addTask("Bread", to: list, due: Date()))
+            let edits = model.workspace
+            let window = TestWindow()
+            model.runUpload(window)
+            try await window.waitForCompletion()
+            let blocked = try XCTUnwrap(model.itemConflict)
+            XCTAssertEqual(blocked.headRetries, 2)
+
+            let view = WorkspaceContent(model: model, notifications: ReminderDelegate(),
+                                        navigation: WorkspaceNavigation(selection: "today"), started: .constant(true))
+            _ = view.conflictReview
+            view.keepEdit()
+            XCTAssertNil(model.itemConflict)
+            XCTAssertTrue(model.hasPendingEdits)
+            XCTAssertEqual(model.workspace, edits)
+
+            let retry = TestWindow()
+            model.runUpload(retry)
+            try await retry.waitForCompletion()
+            XCTAssertNotEqual(model.itemConflict?.id, blocked.id)
+            XCTAssertEqual(model.itemConflict?.headRetries, 2)
+            XCTAssertEqual(model.workspace, edits)
+        }
+    }
+
+    func testBlockedUpload() async throws {
+        try await fixture("legacy") { model, _ in
+            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
+            _ = try XCTUnwrap(model.createList("Shopping"))
+            let window = TestWindow()
+            model.runUpload(window)
+            try await window.waitForCompletion()
+            XCTAssertEqual(window.results, [true])
+            XCTAssertNotNil(model.conflict)
+            XCTAssertNil(window.expirationHandler)
+
+            model.resolveConflict(useRemote: true)
+            let resumed = TestWindow()
+            model.runUpload(resumed)
+            try await resumed.waitForCompletion()
+            XCTAssertEqual(resumed.results, [true])
+            XCTAssertNil(model.conflict)
+            XCTAssertEqual(model.workspace, Workspace())
+        }
+    }
+
     func testBackgroundUploadLifecycle() async throws {
         let model = WorkspaceModel()
         let locked = TestWindow()
