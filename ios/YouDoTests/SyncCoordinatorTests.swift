@@ -324,6 +324,32 @@ extension SyncCoordinatorTests {
         XCTAssertEqual(try blocked.workspace().lists, [TaskList(id: "books", name: "Books")])
     }
 
+    func testBundleDiscardRollback() async throws {
+        let local = try store()
+        try await queueBundle(local)
+        let blocked = try await coordinator("head", local).sync()
+        let bundle = try XCTUnwrap(blocked.actions.first)
+        let patch = try enqueuePatch(local)
+        let task = TaskRecord(id: "late", title: "Later", listId: "books")
+        let edit = SyncEdit(kind: .task, id: task.id, original: nil, desired: try SyncValue.encode(task))
+        let later = try local.enqueue(SyncAction(operation: "create", changes: [edit]))
+
+        // A failed validation must restore both the list and the task's original destination.
+        let invalid = TaskRecord(id: "invalid", title: "Missing list", listId: "missing")
+        let orphan = SyncEdit(kind: .task, id: invalid.id, original: nil, desired: try SyncValue.encode(invalid))
+        let bad = try local.enqueue(SyncAction(operation: "create", changes: [orphan]))
+        XCTAssertThrowsError(try local.discardBundle(bundle))
+        try local.remove(bad.sequence)
+        let restored = try local.load()
+        XCTAssertEqual(restored.actions.map(\.id), [bundle.id, patch.id, later.id])
+        XCTAssertEqual(try restored.workspace().tasks.last?.listId, "books")
+
+        try local.discardBundle(bundle)
+        let saved = try local.load()
+        XCTAssertEqual(saved.actions.map(\.id), [patch.id, later.id])
+        XCTAssertEqual(try saved.workspace().tasks.map(\.listId), ["inbox", "inbox"])
+    }
+
     func testListCreationBundle() async throws {
         let local = try store()
         let client = coordinator("rate", local)

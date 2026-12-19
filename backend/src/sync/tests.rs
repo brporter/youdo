@@ -1781,10 +1781,22 @@ async fn upload_lifecycle_limits_restores_and_conflicting_commands(pool: PgPool)
         )
         .await;
     assert_eq!(previous.status(), StatusCode::CONFLICT);
-    sqlx::query("DELETE FROM sync_uploads")
-        .execute(&pool)
+    // A retry at the new head should reclaim uploads that can never commit.
+    stage(
+        &client,
+        &mut upload_count,
+        "mergeBackup",
+        "5",
+        doc(Vec::new(), Vec::new(), Vec::new()),
+        [0, 0, 0],
+        201,
+    )
+    .await;
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_uploads")
+        .fetch_one(&pool)
         .await
         .unwrap();
+    assert_eq!(active, 1);
     client
         .send(
             "DELETE",

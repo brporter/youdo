@@ -15,6 +15,17 @@ struct SyncEdit: Codable, Sendable {
     let desired: SyncValue?
     var afterId: String? = nil
     var key: String { kind.rawValue + "/" + id }
+
+    fileprivate func redirectingList(_ list: String) -> SyncEdit {
+        func redirected(_ value: SyncValue?) -> SyncValue? {
+            guard kind == .task, let value, value["listId"].text == list else { return value }
+            var fields = value.fields
+            fields["listId"] = .string(Builtin.inbox.id)
+            return .object(fields)
+        }
+
+        return SyncEdit(kind: kind, id: id, original: redirected(original), desired: redirected(desired), afterId: afterId)
+    }
 }
 
 struct SyncAction: Codable, Sendable {
@@ -133,11 +144,55 @@ struct AccountSyncStore: Sendable {
     }
 
     func load() throws -> SyncReplica {
-        try transaction(write: false) { db in
-            try verifyKey(db)
-            return try SyncReplica(baseline: rows(db, .baseline, as: SyncBaseline.self).first,
-                            nodes: rows(db, .nodes, as: SyncRow.self), metadata: rows(db, .metadata, as: SyncValue.self),
-                            actions: rows(db, .actions, as: SyncAction.self), tombstones: rows(db, .tombstones, as: SyncRow.self))
+        try transaction(write: false) { try load($0) }
+    }
+
+    private func load(_ db: OpaquePointer?) throws -> SyncReplica {
+        try verifyKey(db)
+        return try SyncReplica(baseline: rows(db, .baseline, as: SyncBaseline.self).first,
+                        nodes: rows(db, .nodes, as: SyncRow.self), metadata: rows(db, .metadata, as: SyncValue.self),
+                        actions: rows(db, .actions, as: SyncAction.self), tombstones: rows(db, .tombstones, as: SyncRow.self))
+    }
+
+    func discardBundle(_ bundle: SyncAction) throws {
+        try transaction { db in
+            let current = try load(db)
+            guard let list = bundle.changes.first,
+                  let index = current.actions.firstIndex(where: { $0.id == bundle.id && $0.problem != nil })
+            else { throw WorkspaceError.changed }
+
+            // Discard edits to bundled records, but keep later tasks in Inbox.
+            let removed = Set(bundle.changes.map(\.key)).subtracting(current.nodes.map(\.key))
+            try delete(db, .actions, String(bundle.sequence))
+
+            for var action in current.actions.dropFirst(index + 1) {
+                let dependent = action.changes.contains { removed.contains($0.key) }
+                let needsInbox = removed.contains(list.key) && action.changes.contains { edit in
+                    edit.kind == .task && (edit.original?["listId"].text == list.id || edit.desired?["listId"].text == list.id)
+                }
+                guard dependent || needsInbox else { continue }
+                guard action.frozen == nil, action.receipt == nil else { throw WorkspaceError.changed }
+
+                // A group removal also edits its member lists. Keep the group change.
+                if action.operation == "removeGroup" {
+                    action.changes.removeAll { removed.contains($0.key) }
+                } else if dependent {
+                    try delete(db, .actions, String(action.sequence))
+                    continue
+                }
+
+                if needsInbox {
+                    action.changes = action.changes.map { $0.redirectingList(list.id) }
+                    for key in ["listId", "destinationId"] where action.fields[key] == .string(list.id) {
+                        action.fields[key] = .string(Builtin.inbox.id)
+                    }
+                }
+
+                try put(db, .actions, String(action.sequence), action, sequence: action.sequence)
+            }
+
+            // Roll back the whole choice if any remaining edit breaks the workspace.
+            _ = try load(db).workspace()
         }
     }
 

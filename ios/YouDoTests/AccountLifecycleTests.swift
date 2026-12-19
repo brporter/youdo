@@ -215,6 +215,13 @@ extension AccountLifecycleTests {
             let view = WorkspaceContent(model: model, notifications: ReminderDelegate(),
                                         navigation: WorkspaceNavigation(selection: "today"), started: .constant(true))
             _ = view.conflictReview
+            let review = String(describing: view.reviewConflict(blocked))
+            XCTAssertTrue(review.contains("Shopping"))
+            XCTAssertTrue(review.contains("1 task"))
+            XCTAssertTrue(review.contains("Discard list and tasks"))
+            var unnamed = blocked
+            unnamed.changes.removeFirst()
+            XCTAssertTrue(String(describing: view.reviewConflict(unnamed)).contains("Untitled list"))
             view.keepEdit()
             XCTAssertNil(model.itemConflict)
             XCTAssertTrue(model.hasPendingEdits)
@@ -226,6 +233,32 @@ extension AccountLifecycleTests {
             XCTAssertNotEqual(model.itemConflict?.id, blocked.id)
             XCTAssertEqual(model.itemConflict?.headRetries, 2)
             XCTAssertEqual(model.workspace, edits)
+
+            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
+            XCTAssertTrue(model.addTask("Milk", to: list, due: Date()))
+            let milk = try XCTUnwrap(model.workspace?.tasks.last)
+            model.togglePriority(milk.id)
+            model.renameList(list, to: "Groceries")
+            model.createGroup("Errands")
+            let group = try XCTUnwrap(model.workspace?.groups.last)
+            model.group(list, in: group.id)
+            model.ungroup(group.id)
+
+            let other = try XCTUnwrap(model.createList("Other"))
+            XCTAssertTrue(model.addTask("Tea", to: other, due: Date()))
+            XCTAssertTrue(model.removeList(other, moveTo: list))
+            view.takeCurrent()
+            let store = AccountSyncStore(backing: try GuestStore.open(account: model.reminderScope))
+            let replica = try store.load()
+            XCTAssertEqual(replica.actions.last?.fields["destinationId"], .string("inbox"))
+            let saved = try replica.workspace()
+            XCTAssertTrue(saved.tasks.contains { $0.title == "Tea" && $0.listId == "inbox" })
+            XCTAssertEqual(saved, model.workspace)
+            XCTAssertFalse(saved.groups.contains { $0.id == group.id })
+            XCTAssertFalse(saved.lists.contains { $0.id == list })
+            XCTAssertEqual(saved.tasks.filter { $0.title == "Milk" }.first?.listId, "inbox")
+            XCTAssertTrue(saved.tasks.contains { $0.id == milk.id && $0.priority })
+            XCTAssertFalse(saved.tasks.contains { $0.title == "Bread" })
         }
     }
 

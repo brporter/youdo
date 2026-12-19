@@ -525,6 +525,8 @@ final class WorkspaceModel {
                 action.problem = nil
                 action.retries = 0
                 try itemStore.update(action)
+            } else if action.operation == SyncActions.listBundle {
+                try itemStore.discardBundle(action)
             } else { try itemStore.remove(action.sequence) }
             let current = try itemStore.load()
             localEditSerial += 1
@@ -1030,15 +1032,24 @@ struct WorkspaceContent: View {
     func useRemote() { model.resolveConflict(useRemote: true) }
 
     @ViewBuilder func reviewConflict(_ conflict: SyncAction) -> some View {
-        Text("An edit needs your review.").foregroundStyle(.secondary)
-        if let value = conflict.changes.first?.desired?["title"].text { Text("Your edit: " + value) }
-        if let value = conflict.remote?["title"].text { Text("Current task: " + value) }
-        if model.canRetryBundle {
-            Button("Retry upload", action: keepEdit)
-        } else if conflict.operation == "patch", conflict.remote != nil {
-            Button("Keep my edit", action: keepEdit)
+        if conflict.operation == SyncActions.listBundle {
+            let name = conflict.changes.first?.desired?["name"].text ?? "Untitled list"
+            let count = conflict.changes.filter { $0.kind == .task }.count
+            let tasks = count == 1 ? "1 task" : "\(count) tasks"
+            Text("Couldn’t upload “" + name + "” and " + tasks + ".")
+            Text("Discarding removes this list and the tasks in this upload. Tasks added later move to Inbox.")
+                .foregroundStyle(.secondary)
+            if model.canRetryBundle { Button("Retry upload", action: keepEdit) }
+            Button("Discard list and tasks", role: .destructive, action: takeCurrent)
+        } else {
+            Text("An edit needs your review.").foregroundStyle(.secondary)
+            if let value = conflict.changes.first?.desired?["title"].text { Text("Your edit: " + value) }
+            if let value = conflict.remote?["title"].text { Text("Current task: " + value) }
+            if conflict.operation == "patch", conflict.remote != nil {
+                Button("Keep my edit", action: keepEdit)
+            }
+            Button("Use current version", action: takeCurrent)
         }
-        Button("Use current version", action: takeCurrent)
     }
 
     @ViewBuilder func accountActions() -> some View {

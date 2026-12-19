@@ -123,6 +123,21 @@ pub(super) async fn start(
     if protocol::counter(&manifest.expected_head) != Some(access.through) {
         return Err(ApiError::structural());
     }
+    // Older manifests cannot commit. Release their parts before charging a retry.
+    crate::telemetry::client(
+        "db.upload.release_stale",
+        sqlx::query(
+            "DELETE FROM sync_uploads WHERE actor_id=$1 AND owner_id=$2
+             AND generation=$3 AND manifest->>'expectedHead' <> $4",
+        )
+        .bind(actor)
+        .bind(access.owner)
+        .bind(access.generation)
+        .bind(&manifest.expected_head)
+        .execute(&mut *db),
+    )
+    .await?;
+
     let capacity: (i64, i64) = crate::telemetry::client(
         "db.upload.capacity",
         sqlx::query_as(
