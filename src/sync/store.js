@@ -201,3 +201,15 @@ export function storeFor(db, scope) {
     },
   };
 }
+
+// Revoke personal and shared replicas so stale tabs cannot write them back.
+export async function purgeAccount(account) {
+  const db = await openStore();
+  try {
+    const scopes = await transact(db, ['scopes'], 'readonly', tables => result(tables.scopes.getAllKeys()));
+    const owned = scopes.filter(scope => scope.startsWith(account + '/'));
+    await Promise.all(owned.map(scope => storeFor(db, scope).purge()));
+  } finally {
+    db.close();
+  }
+}
