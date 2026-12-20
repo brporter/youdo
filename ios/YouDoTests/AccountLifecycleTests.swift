@@ -238,9 +238,33 @@ private final class TestWindow: UploadWindow {
 }
 
 extension AccountLifecycleTests {
-    private func failedList(_ model: WorkspaceModel) async throws -> String {
+    private func pauseUploads(_ model: WorkspaceModel) async throws {
+        // Join the sign-in worker before blocking further connectivity callbacks.
+        let foreground = TestWindow()
+        model.runUpload(foreground)
+        model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
+        try await foreground.waitForCompletion()
+        XCTAssertEqual(foreground.results, [true])
+    }
+
+    private func queueShoppingList(_ model: WorkspaceModel) async throws -> String {
+        try await pauseUploads(model)
+        defer { model.conflict = nil }
+
         let list = try XCTUnwrap(model.createList("Shopping"))
+
+        // A background launch can arrive between the two edits.
+        let early = TestWindow()
+        model.runUpload(early)
+        try await early.waitForCompletion()
+        XCTAssertNil(model.itemConflict)
+
         XCTAssertTrue(model.addTask("Bread", to: list, due: Date()))
+        return list
+    }
+
+    private func failedList(_ model: WorkspaceModel) async throws -> String {
+        let list = try await queueShoppingList(model)
         let window = TestWindow()
         model.runUpload(window)
         try await window.waitForCompletion()
@@ -409,8 +433,7 @@ extension AccountLifecycleTests {
 
     func testRetryListBundle() async throws {
         try await fixture("head") { model, _ in
-            let list = try XCTUnwrap(model.createList("Shopping"))
-            XCTAssertTrue(model.addTask("Bread", to: list, due: Date()))
+            let list = try await queueShoppingList(model)
             let edits = model.workspace
             let window = TestWindow()
             model.runUpload(window)
@@ -521,12 +544,7 @@ extension AccountLifecycleTests {
 
     func testBackgroundReopensAccount() async throws {
         try await fixture("bundle") { model, _ in
-            // Join the sign-in worker before blocking further connectivity callbacks.
-            let foreground = TestWindow()
-            model.runUpload(foreground)
-            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
-            try await foreground.waitForCompletion()
-            XCTAssertEqual(foreground.results, [true])
+            try await pauseUploads(model)
 
             let list = try XCTUnwrap(model.createList("Shopping"))
             XCTAssertTrue(model.addTask("Bread", to: list, due: Date()))
