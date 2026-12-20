@@ -1,3 +1,4 @@
+import { AccountDeletion } from './AccountDeletion';
 import { browserOp, serverError, siteFetch } from './telemetry.js';
 import { afterEdit } from './edit-result.js';
 import { appPath } from './app-path.js';
@@ -149,6 +150,7 @@ export function ListDialog({ dialog, data, view, close, commit, navigate, setDia
   const [groupId, setGroupId] = useState(list?.groupId ?? '');
   const [destination, setDestination] = useState(INBOX);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteContents, setDeleteContents] = useState(false);
   const directDelete = dialog.kind === 'deleteList';
   const cancelDelete = directDelete ? close : () => setConfirmDelete(false);
   const [confirmUngroup, setConfirmUngroup] = useState(false);
@@ -175,15 +177,34 @@ export function ListDialog({ dialog, data, view, close, commit, navigate, setDia
   }
 
   if ((directDelete || confirmDelete) && list) {
+    function removeList() {
+      const saved = commit(current => ({
+        ...current, lists: current.lists.filter(item => item.id !== list.id),
+        tasks: destination === '' ? current.tasks.filter(task => task.listId !== list.id)
+          : current.tasks.map(task => task.listId === list.id ? { ...task, listId: destination } : task),
+      }), 'List deleted', { undoable: true, intent: { type: 'removeList', kind: 'list', id: list.id, destination } });
+      afterEdit(saved, success => {
+        if (!success) { return; }
+        close();
+        if (view === list.id) { navigate(destination || INBOX); }
+      });
+    }
+
+    if (deleteContents) {
+      return <ConfirmDialog title="Delete list and tasks?" action="Delete list and tasks" error={error}
+        close={() => setDeleteContents(false)} confirm={removeList}>
+        Delete <strong>{list.name}</strong> and every task in it?
+      </ConfirmDialog>;
+    }
+
     return <Modal key="delete-list" title={'Delete ' + list.name} close={cancelDelete}>
       <form className="form-stack" onSubmit={event => {
         event.preventDefault();
-        const saved = commit(current => ({
-          ...current, lists: current.lists.filter(item => item.id !== list.id),
-          tasks: destination === '' ? current.tasks.filter(task => task.listId !== list.id)
-            : current.tasks.map(task => task.listId === list.id ? { ...task, listId: destination } : task),
-        }), 'List deleted', { undoable: true, intent: { type: 'removeList', kind: 'list', id: list.id, destination } });
-        afterEdit(saved, success => { if (success) { close(); if (view === list.id) navigate(INBOX); } });
+        if (!destination) {
+          setDeleteContents(true);
+          return;
+        }
+        removeList();
       }}>
         {affected.length > 0 ? <label><span id="delete-destination-label">What should happen to the {affected.length === 1 ? 'task' : affected.length + ' tasks'}?</span>
           <select aria-labelledby="delete-destination-label" value={destination} onChange={event => setDestination(event.target.value)}>
@@ -252,7 +273,7 @@ export function ListDialog({ dialog, data, view, close, commit, navigate, setDia
 
 export function TaskEditor({ task, data, today, save, plan, remove, removeStep, error, sort, reorder, editorDraft, updateDraft }) {
   const fields = {
-    title: task.title, notes: task.notes, steps: task.steps, due: task.due,
+    title: task.title, priority: task.priority, notes: task.notes, steps: task.steps, due: task.due,
     reminder: task.reminder === null ? '' : dateInputValue(task.reminder),
     repeat: task.repeat, listId: task.listId,
   };
@@ -275,16 +296,16 @@ export function TaskEditor({ task, data, today, save, plan, remove, removeStep, 
   const position = ordered.findIndex(item => item.id === task.id);
   const canReorder = position >= 0 && ordered.length > 1;
   return <>
-    {(task.completedAt == null || canReorder) && <section className="task-quick-actions" aria-label="Immediate actions">
+    <section className="task-quick-actions" aria-label="Immediate actions">
       <p className="muted">These actions save immediately.</p>
-      {task.completedAt == null && <button type="button" className="plan-button" aria-pressed={hasToday} onClick={() => plan(task.id)}>
+      <button type="button" className="plan-button" aria-pressed={hasToday} onClick={() => plan(task.id)}>
         <Icon name="sun" size={18} />{hasToday ? 'Remove from Today' : 'Add to Today'}
-      </button>}
+      </button>
       {canReorder && <div className="dialog-inline reorder-task">
         <button type="button" className="button secondary" disabled={position === 0} onClick={() => reorder(task.id, -1)}>Move up</button>
         <button type="button" className="button secondary" disabled={position === ordered.length - 1} onClick={() => reorder(task.id, 1)}>Move down</button>
       </div>}
-    </section>}
+    </section>
     <form className="task-editor form-stack" onSubmit={event => {
     event.preventDefault();
     const title = values.title.trim();
@@ -306,6 +327,8 @@ export function TaskEditor({ task, data, today, save, plan, remove, removeStep, 
     afterEdit(save(task.id, changes, baseSteps ?? task.steps, original), saved => { if (saved) updateDraft(null); });
   }}>
     <label>Task name<input value={values.title} required onChange={event => edit({ title: event.target.value })} /></label>
+    <label className="checkbox-label"><input type="checkbox" checked={values.priority}
+      onChange={event => edit({ priority: event.target.checked })} />Priority</label>
     <fieldset className="steps">
       <legend>Steps</legend>
       {values.steps.map((item, index) => <div className="step" key={item.id}>
@@ -456,10 +479,46 @@ export function SignInDialog({ close, continueAsGuest, providers, developmentLog
   </Modal>;
 }
 
-export function DataDialog({ close, data, session, sync, error, importWorkspace, onSignOut, signingOut, signOutError }) {
+function WorkspaceCounts({ workspace }) {
+  const count = (items, label) => items.length + ' ' + label + (items.length === 1 ? '' : 's');
+  return <p>{[count(workspace.tasks, 'task'), count(workspace.lists, 'list'), count(workspace.groups, 'group')].join(', ')}</p>;
+}
+
+function DeviceTransfer({ source, transfer }) {
+  const [review, setReview] = useState(false);
+  const [message, setMessage] = useState('');
+  if (message) { return <p role="status">{message}</p>; }
+  if (!source) { return null; }
+  if (!review) {
+    return <button className="button secondary" onClick={() => setReview(true)}>Add device tasks to account</button>;
+  }
+
+  return <div className="form-stack">
+    <WorkspaceCounts workspace={source} />
+    <p>Add these browser tasks and lists to your account? Conflicting versions will be kept as copies.</p>
+    <div className="dialog-inline">
+      <button className="button secondary" onClick={() => setReview(false)}>Cancel transfer</button>
+      <button className="button primary" onClick={() => {
+        try {
+          transfer(source);
+          setMessage('Tasks queued for sync.');
+        } catch {
+          setMessage('Could not queue tasks. Reopen Data settings to try again.');
+        }
+      }}>Add tasks</button>
+    </div>
+  </div>;
+}
+
+export function DataDialog({ close, data, session, sync, error, notifications, deviceTasks, transfer, importWorkspace, onSignOut, signingOut, signOutError }) {
   const [notice, setNotice] = useState(null);
   const [accessKey, setAccessKey] = useState('');
+  const [backup, setBackup] = useState(null);
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+
   function download() {
+    setExporting(false);
     const file = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(file);
     const link = document.createElement('a');
@@ -472,11 +531,24 @@ export function DataDialog({ close, data, session, sync, error, importWorkspace,
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
+    setNotice(null);
     try {
-      const result = await importWorkspace(parseWorkspaceBackup(await file.text()));
-      setNotice(result ? { text: result } : null);
+      setBackup(parseWorkspaceBackup(await file.text()));
     } catch (cause) {
       setNotice({ text: cause instanceof SyntaxError ? 'Choose a valid YouDo JSON backup.' : cause.message, error: true });
+    }
+  }
+
+  async function acceptImport() {
+    setImporting(true);
+    try {
+      const result = await importWorkspace(backup);
+      setBackup(null);
+      setNotice(result ? { text: result } : null);
+    } catch (cause) {
+      setNotice({ text: cause.message, error: true });
+    } finally {
+      setImporting(false);
     }
   }
   const { status } = sync;
@@ -528,8 +600,31 @@ export function DataDialog({ close, data, session, sync, error, importWorkspace,
       </div>)}
       {['offline', 'error'].includes(status.kind) && <button type="button" className="button secondary"
         onClick={() => sync.retry()}>Try saving again</button>}
-      <button type="button" className="button secondary" onClick={download}>Export workspace</button>
-      <label>Import workspace<input type="file" accept=".json,application/json" onChange={importFile} /></label>
+      {session.account && status.kind === 'synced' &&
+        <button className="button secondary" onClick={() => sync.retry()}>Sync now</button>}
+      {notifications && <>
+        <button className="button secondary" onClick={notifications.toggle}>
+          {notifications.enabled ? 'Disable browser reminders' : 'Enable browser reminders'}
+        </button>
+        <p className="muted" role="status">{notifications.message || 'Browser reminders work while YouDo is open.'}</p>
+      </>}
+      <DeviceTransfer source={deviceTasks} transfer={transfer} />
+      {exporting ? <>
+        <p>Anyone with this file can read your tasks and notes.</p>
+        <div className="dialog-inline">
+          <button className="button secondary" onClick={() => setExporting(false)}>Cancel export</button>
+          <button className="button primary" onClick={download}>Download backup</button>
+        </div>
+      </> : <button className="button secondary" onClick={() => setExporting(true)}>Export workspace</button>}
+      {backup ? <>
+        <h3>Review import</h3>
+        <WorkspaceCounts workspace={backup} />
+        <div className="dialog-inline">
+          <button className="button secondary" disabled={importing} onClick={() => setBackup(null)}>Cancel import</button>
+          <button className="button primary" disabled={importing} onClick={acceptImport}>Import tasks</button>
+        </div>
+      </> : <label>Import workspace<input type="file" accept=".json,application/json" onChange={importFile} /></label>}
+      <AccountDeletion session={session} />
       <RequestDetails id={status.requestId ?? status.conflict?.requestId} />
       <RequestDetails id={notice?.requestId} />
       {session.browserTelemetry === true && <p className="muted">YouDo measures how often site requests run and how they end.</p>}

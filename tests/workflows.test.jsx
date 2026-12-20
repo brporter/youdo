@@ -128,6 +128,7 @@ test('group and list management preserves destination tasks with imported list i
   field('What should happen to the task?', 'delete');
   click('Delete list');
   expect(data().tasks[0].listId).toBe('delete');
+  expect(screen.getByRole('heading', { name: 'Destination' })).toBeTruthy();
   click('Undo');
   click('Manage lists and groups');
   click('Edit group');
@@ -231,8 +232,14 @@ test('backup import, duplicate import, and schema errors', async () => {
     user().upload(input('Import workspace'), new File([data], 'backup.json', { type: 'application/json' }));
   const backup = JSON.stringify({ ...emptyWorkspace(), tasks: [task('imported')] });
   await importFile(backup);
+  await screen.findByText('1 task, 0 lists, 0 groups');
+  click('Cancel import');
+  expect(data()).toEqual(emptyWorkspace());
+  await importFile(backup);
+  click('Import tasks');
   await screen.findByText('Workspace imported.');
   await importFile(backup);
+  click('Import tasks');
   await screen.findByText('This backup is already in your workspace.');
   await importFile('{');
   await screen.findByText('Choose a valid YouDo JSON backup.');
@@ -413,6 +420,10 @@ test('list deletion can explicitly discard tasks; dialog cancel leaves them inta
   click('Delete list');
   field('What should happen to the task?', '');
   click('Delete list');
+  expect(data().tasks).toHaveLength(2);
+  click('Cancel');
+  click('Delete list');
+  click('Delete list and tasks');
   expect(data().tasks.map((t) => t.id)).toEqual(['keep']);
   click('Manage lists and groups');
   fireEvent.click(within(screen.getByRole('dialog')).getByText('New list'));
@@ -437,6 +448,7 @@ test('a quota error during backup import keeps the original workspace intact', a
       type: 'application/json',
     }),
   );
+  click('Import tasks');
   await screen.findByText(/Changes could not be saved/);
   expect(data()).toEqual(emptyWorkspace());
 });
@@ -658,6 +670,7 @@ test('a valid large workspace backup can be restored', async () => {
   await start();
   click('Data settings');
   await user().upload(input('Import workspace'), new File([JSON.stringify(backup, null, 2)], 'youdo-workspace.json', { type: 'application/json' }));
+  click('Import tasks');
   await screen.findByText('Workspace imported.');
   expect(data().tasks[0].notes.length).toBe(notes.length);
 });
@@ -772,4 +785,168 @@ test('sidebar actions edit and delete a grouped list while another list stays op
   expect(data().lists.map(l => l.id)).toEqual(['a']);
   expect(data().tasks.map(t => t.listId)).toEqual(['a', 'inbox']);
   expect(screen.getByRole('heading', { name: 'First' })).toBeTruthy();
+});
+
+test('completed tasks can be planned and flagged from details', async () => {
+  guest.write({ ...emptyWorkspace(), tasks: [task('Report', { completedAt: 123 })] });
+  await start();
+  click('Completed');
+  click(/^Report/);
+  click('Add to Today');
+  fireEvent.click(input('Priority'));
+  click('Save changes');
+  expect(data().tasks[0]).toMatchObject({ priority: true, selectedDate: dateKey(), completedAt: 123 });
+});
+
+test('signed-in users can move reviewed browser tasks without signing in again', async () => {
+  guest.write({ ...emptyWorkspace(), tasks: [task('Local')] });
+  const account = { id: '42', provider: 'microsoft' };
+  fetch.mockImplementation(async path => path === '/api/session'
+    ? Response.json({ account, providers: ['microsoft'] })
+    : Response.json({ revision: 1, workspace: emptyWorkspace() }));
+  await start();
+  click('Data settings');
+  click('Add device tasks to account');
+  click('Cancel transfer');
+  expect(guest.read().workspace.tasks).toHaveLength(1);
+  click('Add device tasks to account');
+  click('Add tasks');
+  await waitFor(() => expect(workspaceStorage(account.id).read().workspace.tasks[0]?.title).toBe('Local'));
+});
+
+test('conflicting backups leave local tasks intact', async () => {
+  guest.write({ ...emptyWorkspace(), tasks: [task('existing')] });
+  await start();
+  click('Data settings');
+  const backup = { ...emptyWorkspace(), tasks: [task('existing', { title: 'Other' })] };
+  await user().upload(input('Import workspace'), new File([JSON.stringify(backup)], 'other.json', { type: 'application/json' }));
+  click('Import tasks');
+  await screen.findByText(/Some imported records differ/);
+  expect(data().tasks[0].title).toBe('existing');
+});
+
+test('device transfer failures preserve guest data and account settings', async () => {
+  guest.write({ ...emptyWorkspace(), tasks: [task('Local')] });
+  fetch.mockImplementation(async path => path === '/api/session'
+    ? Response.json({ account: { id: '42' }, providers: [] })
+    : new Response(null, { status: 503 }));
+  await start();
+  click(/^Data settings/);
+  click('Add device tasks to account');
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('quota'); });
+  click('Add tasks');
+  screen.getByText(/Could not queue tasks/);
+  expect(data().tasks[0].title).toBe('Local');
+  click('Done');
+  localStorage.setItem(guest.key, 'invalid');
+  click(/^Data settings/);
+  expect(screen.queryByText('Add device tasks to account')).toBeNull();
+});
+
+test('browser reminders open their task and close on dismissal', async () => {
+  const close = vi.fn();
+  const alerts = [];
+  vi.stubGlobal('Notification', class {
+    static requestPermission = async () => 'granted';
+    static permission = 'granted';
+    constructor(title, options) {
+      this.close = close;
+      alerts.push({ notification: this, title, options });
+    }
+  });
+  vi.spyOn(window, 'focus').mockImplementation(() => {});
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const now = Date.now();
+  guest.write({ ...emptyWorkspace(), tasks: [task('t1', { title: 'Private', reminder: now + 1000 })] });
+  await start();
+  click(/^Data settings/);
+  click('Enable browser reminders');
+  await screen.findByText('Disable browser reminders');
+  click('Done');
+  vi.setSystemTime(now + 2000);
+  fireEvent.focus(window);
+  expect(alerts).toHaveLength(1);
+  expect(JSON.stringify(alerts)).not.toContain('Private');
+  act(() => alerts[0].notification.onclick());
+  expect(input('Task name').value).toBe('Private');
+  click('Back to list');
+  click('Dismiss reminder for Private');
+  expect(close).toHaveBeenCalled();
+  click(/^Data settings/);
+  click('Disable browser reminders');
+  await screen.findByText('Enable browser reminders');
+});
+
+test('deletion requires identity confirmation and clears only the deleted account', async () => {
+  const account = { id: '42', provider: 'apple' };
+  const saved = workspaceStorage(account.id);
+  saved.write({ ...emptyWorkspace(), tasks: [task('Private')] });
+  guest.write({ ...emptyWorkspace(), tasks: [task('Local')] });
+  const receipt = { id: 'a'.repeat(43), claim: 'b'.repeat(43) };
+  const endpoint = '/api/v1/account-deletions';
+  let completed = false;
+  fetch.mockImplementation(async path => {
+    if (path === '/api/session') { return Response.json({ account, providers: ['apple'] }); }
+    if (path === endpoint) { return Response.json(receipt); }
+    if (path === endpoint + '/' + receipt.id) { return Response.json({ completed, appleRevoked: false }); }
+    return new Response(null, { status: 503 });
+  });
+  await start();
+  click(/^Data settings/);
+  click('Delete account');
+  click('Cancel deletion');
+  click('Delete account');
+  click('Confirm identity and delete');
+  const link = await screen.findByRole('link', { name: 'Continue account deletion' });
+  expect(link.getAttribute('href')).toBe('/auth/delete/' + receipt.id);
+  expect(fetch).toHaveBeenCalledWith(endpoint, expect.objectContaining({ method: 'POST', headers: { 'X-YouDo-Account': '42' } }));
+  click('Check deletion status');
+  await screen.findByText(/awaiting confirmation/);
+  expect(saved.read().workspace.tasks).toHaveLength(1);
+  click('Done');
+  completed = true;
+  click(/^Data settings/);
+  click('Check deletion status');
+  await screen.findByText(/Account deleted.*Apple/);
+  expect(fetch).toHaveBeenCalledWith(endpoint + '/' + receipt.id, expect.objectContaining({
+    headers: { 'X-YouDo-Deletion-Claim': receipt.claim },
+  }));
+  expect(saved.read().workspace).toEqual(emptyWorkspace());
+  expect(data().tasks[0].title).toBe('Local');
+  expect(button('Sign In')).toBeTruthy();
+});
+
+test('notification errors keep in-app reminders available', async () => {
+  const request = vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValueOnce('denied').mockResolvedValue('granted');
+  vi.stubGlobal('Notification', class {
+    static requestPermission = request;
+    static permission = 'granted';
+    constructor() { throw new Error('unsupported'); }
+  });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const now = Date.now();
+  guest.write({ ...emptyWorkspace(), tasks: [task('Alert', { reminder: now + 1000 })] });
+  await start();
+  click('Data settings');
+  click('Enable browser reminders');
+  await screen.findByText(/Could not update reminders/);
+  click('Enable browser reminders');
+  await screen.findByText(/Allow notifications/);
+  click('Enable browser reminders');
+  await screen.findByText('Disable browser reminders');
+  vi.setSystemTime(now + 2000);
+  fireEvent.focus(window);
+  await screen.findByText(/only supports reminders/);
+  click('Done');
+  expect(button('Dismiss reminder for Alert')).toBeTruthy();
+});
+
+test('blocked notification preferences do not prevent opening the workspace', async () => {
+  const original = Storage.prototype.getItem;
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+    if (key.endsWith('.notifications')) { throw new Error('blocked'); }
+    return original.call(this, key);
+  });
+  await start();
+  expect(button('Data settings')).toBeTruthy();
 });

@@ -1,3 +1,5 @@
+import { pendingDeletion } from './deletion';
+import { useReminders } from './useReminders';
 import { interaction, browserOp, siteFetch, startBrowserReports } from './telemetry.js';
 import { afterEdit } from './edit-result.js';
 import { appStorageKey, appPath } from './app-path.js';
@@ -105,6 +107,16 @@ function useWorkspace(storage) {
   return [state, setState];
 }
 
+function deviceWorkspace(storage) {
+  try {
+    if (storage.pendingTransfer()) { return null; }
+    const source = workspaceStorage().read().workspace;
+    return Object.values(source).some(items => items.length) ? source : null;
+  } catch {
+    return null;
+  }
+}
+
 function App({ storage, session }) {
   const [{ data: legacyData, loadError }, setWorkspace] = useWorkspace(storage);
   const [itemState, itemRunner] = useItemSync(session.itemSync && session.account?.id, null, storage, session.onExpired);
@@ -135,7 +147,10 @@ function App({ storage, session }) {
   const searchInput = useRef(null);
   const [pane, setPane] = useState(null);
   const [drawer, setDrawer] = useState(false);
-  const [dialog, setDialog] = useState(() => session.moveLegacy ? { kind: 'data' } : null);
+  const [dialog, setDialog] = useState(() => session.moveLegacy || pendingDeletion() ? { kind: 'data' } : null);
+  // Keep the reviewed snapshot stable if another tab edits the guest workspace.
+  const deviceTasks = useMemo(() => session.account && dialog?.kind === 'data'
+    ? deviceWorkspace(storage) : null, [session.account, dialog, storage]);
   const [clock, setClock] = useState(Date.now);
   const [completedOpen, setCompletedOpen] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -413,6 +428,11 @@ function App({ storage, session }) {
   const completed = todo.filter(task => task.completedAt != null);
   const suggested = pane?.kind === 'suggestions' ? suggestions(data.tasks, today) : [];
   const reminders = data.tasks.filter(task => task.reminderDelivered && !task.reminderDismissed && task.completedAt == null);
+  const notifications = useReminders(storage.key, reminders, task => {
+    setDialog(null);
+    navigate(task.listId);
+    openPane({ kind: 'task', id: task.id }, viewHeading.current);
+  });
   const heading = activeView?.label ?? activeList?.name ?? received?.name ?? (sharedView ? 'Shared list' : 'Search');
   const icon = sharedView || ownedShares.length ? 'sharedList' : activeView?.icon ?? (activeList ? 'list' : 'search');
   const todayDate = prettyDate(today, { weekday: 'long', month: 'long', day: 'numeric' });
@@ -520,6 +540,7 @@ function App({ storage, session }) {
             <p role="status">This shared list is unavailable.</p>)}
           {!sharedView && <>
           {loadError && <p className="error banner" role="alert">{loadError}</p>}
+          {session.deletionNotice && <p role="status">{session.deletionNotice}</p>}
           {session.authError && <p className="error banner" role="alert">{session.authError}</p>}
           {sync.importNotice && <div className="transfer-notice">
             <p role="status">{sync.importNotice}</p>
@@ -646,6 +667,10 @@ function App({ storage, session }) {
     </Modal>}
     {dialog?.kind === 'data' && <DataDialog close={closeDialog} data={data} session={session} sync={sync} error={contextError('dialog')}
       onSignOut={() => requestSignOut('settings')} signingOut={signingOut} signOutError={signOutFailure === 'settings' && signOutError}
+      notifications={notifications} deviceTasks={deviceTasks} transfer={source => {
+        storage.stageTransfer(source);
+        void sync.retry();
+      }}
       importWorkspace={async backup => {
         const current = session.itemSync ? data : storage.read().workspace;
         const merged = mergeWorkspaces(emptyWorkspace(), current, backup);
@@ -701,6 +726,7 @@ export function Root() {
   const [moveLegacy] = useState(() => window.location.hash === '#move-data');
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [identity, setIdentity] = useState({ account: null, providers: [], loading: true });
+  const [deletionNotice, setDeletionNotice] = useState('');
   const [authError, setAuthError] = useState(() => new URLSearchParams(window.location.search).get('auth') === 'failed'
     ? 'Sign-in failed. Try again.' : '');
   const storage = useMemo(() => workspaceStorage(identity.account?.id), [identity.account?.id]);
@@ -772,6 +798,16 @@ export function Root() {
     return () => { reports.stop(); controller.abort(); };
   }, [sessionAttempt]);
 
+  function onDeleted({ account, message }) {
+    if (identity.account?.id === account) {
+      rememberOfflineAccount(null);
+      continueAsGuest();
+      setIdentity(current => ({ ...current, account: null }));
+    }
+    setAuthError('');
+    setDeletionNotice(message);
+  }
+
   async function signOut() {
     const response = await siteFetch(browserOp.LOGOUT, appPath('/auth/logout'), { method: 'POST', headers: { 'X-YouDo-Account': identity.account.id } });
     if (!response.ok) throw new Error('Could not sign out. Try again.');
@@ -796,5 +832,5 @@ export function Root() {
       }}>Try again</button>
     </div>
   </main>;
-  return <App key={storage.key} storage={storage} session={{ ...identity, guestChoice, continueAsGuest, startSignIn, moveLegacy: moveLegacy && Boolean(identity.account), authError, signOut, onExpired }} />;
+  return <App key={storage.key} storage={storage} session={{ ...identity, guestChoice, continueAsGuest, startSignIn, moveLegacy: moveLegacy && Boolean(identity.account), authError, deletionNotice, signOut, onExpired, onDeleted }} />;
 }
