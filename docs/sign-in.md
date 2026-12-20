@@ -19,27 +19,77 @@ Use only trusted tunnels and test data. Use separate hosts for isolation.
 
 ## 2. Configure Apple
 
-1. In [Apple Developer](https://developer.apple.com/account/resources/identifiers/list), select the explicit App ID for `com.getyoudo.ios`.
-   Enable **Sign in with Apple** as the primary App ID and **Associated Domains**.
-   Refresh the provisioning profiles. Select the matching team in Xcode.
-2. Create or select a [Services ID](https://developer.apple.com/help/account/capabilities/configure-sign-in-with-apple-for-the-web).
-   Enable Sign in with Apple, associate the same primary App ID, add
-   `local.getyoudo.com` as the domain and register the development Apple
-   callback above. Repeat for production with `getyoudo.com`. Keep existing
-   production identifiers to preserve users’ identities.
-3. Under **Keys**, create a Sign in with Apple key for the primary App ID.
+### How the identifiers fit together
+
+YouDo uses one primary App ID for Sign in with Apple. Native iOS uses the
+existing Xcode bundle ID as its client ID. Each website uses a Services ID
+as its client ID. Associate each Services ID directly with the primary App ID.
+
+```text
+com.getyoudo.ios                  Primary App ID (iOS)
+├── com.getyoudo.web              Production Services ID
+│   └── getyoudo.com
+└── com.getyoudo.web.dev          Development Services ID
+    └── local.getyoudo.com
+```
+
+The Services IDs above are suggestions. Keep existing registrations. Separate
+IDs keep development callbacks out of the production registration. Apple also
+allows one Services ID to cover both hosts. In that case, register both domains
+and both return URLs under that ID and use it in both environments.
+
+Grouping lets the same Apple Account open the same YouDo workspace on web
+and iOS within one environment, even with Hide My Email. Development and
+production have separate databases. Connecting Google or Microsoft still
+requires proof of both sign-ins.
+
+### Register the primary App ID
+
+1. Open [Apple Developer → Certificates, Identifiers & Profiles → Identifiers](https://developer.apple.com/account/resources/identifiers/list)
+   under the team that signs YouDo. Select **App IDs** and find `com.getyoudo.ios`.
+2. If missing, choose **+ → App IDs → App → Continue**. Enter `YouDo` as the
+   description, select **Explicit** and enter `com.getyoudo.ios` as the bundle ID.
+3. Enable **Sign in with Apple** and **Associated Domains**. For a new ID,
+   choose **Continue → Register**, then reopen it. Under **Sign in with Apple**,
+   choose **Edit → Enable as a primary App ID** and save.
+4. Select the same team in Xcode and refresh the provisioning profiles.
+
+### Enable Sign in with Apple on the web
+
+Follow [Apple’s web registration steps](https://developer.apple.com/help/account/capabilities/configure-sign-in-with-apple-for-the-web)
+for each Services ID.
+
+1. In **Identifiers**, choose **+ → Services IDs → Continue**. Enter a
+   description such as `YouDo Web` and the unique identifier from the diagram.
+   Choose **Continue → Register**. Skip creation if the ID already exists.
+2. Filter **Identifiers** by **Services IDs**, open the registration, select
+   **Sign in with Apple**, then choose **Configure**.
+3. Select `com.getyoudo.ios` as the **Primary App ID**. Under **Website URLs**, enter
+   the hostname alone in the domain field. For the return URL, paste the
+   matching full Apple HTTPS callback from section 1, including the developer
+   path for the tunnel. For a shared Services ID, separate entries with commas.
+4. Choose **Done → Continue → Save**. Reopen the Services ID and
+   verify the primary App ID, domains and return URLs.
+
+### Generate credentials and enable the backend
+
+1. Under **Keys**, choose **+**, name the key, enable **Sign in with Apple**
+   and choose **Configure**. Select the primary App ID, save and register.
+   One key for this group can sign the client secrets for iOS and each website.
    Store the downloaded `.p8` outside the checkout. Record the key ID and team ID.
-4. Generate separate web and iOS client secrets from the repository root.
-   Replace the arguments with the real IDs and path.
+2. Run the helper once per environment. Replace `SERVICES_ID` with the
+   matching web identifier, such as `com.getyoudo.web.dev` for the tunnel.
+   The helper signs a separate token for each client ID.
 
    ```sh
    mkdir -p -m 700 ~/.config/youdo-local
    node scripts/apple-secrets.mjs TEAM_ID KEY_ID SERVICES_ID /private/path/AuthKey.p8
    ```
 
-   Copy the four entries from the private output file into the environment
-   file, replacing earlier Apple values. Keep the file mode at 600. Rotate
-   both tokens before the printed 90-day expiry and recreate the container.
+3. For browser sign-in, copy the first two settings below from the generated
+   file into the server environment file. Add the other two together for
+   native iOS. Keep file permissions at 600. Rotate the tokens before the
+   printed 90-day expiry and recreate the container after each change.
 
    | Variable | Value |
    | --- | --- |
@@ -47,7 +97,13 @@ Use only trusted tunnels and test data. Use separate hosts for isolation.
    | `YOUDO_APPLE_CLIENT_SECRET` | Signed token for the Services ID |
    | `YOUDO_APPLE_IOS_CLIENT_ID` | `com.getyoudo.ios` |
    | `YOUDO_APPLE_IOS_CLIENT_SECRET` | Signed token for the bundle ID |
-5. Set `YOUDO_IOS_APP_ID` to the complete signed application identifier on
+
+4. Check `/api/session` under the site's base path. Look for `apple` in
+   `providers`, then open **Sign in → Sign in with Apple** in a private
+   browser. Confirm the callback returns to YouDo and a task survives logout
+   and sign-in. Section 4 covers the tunnel and cross-platform test.
+
+5. For iOS HTTPS callbacks, set `YOUDO_IOS_APP_ID` to the signed application identifier on
    the server that owns the host association file. The [shared host](https://local.getyoudo.com/.well-known/apple-app-site-association)
    currently lists `HKZTL8G4EG.com.getyoudo.ios`. Verify the signed identifier
    matches. Debug uses `webcredentials:local.getyoudo.com` and Release uses
