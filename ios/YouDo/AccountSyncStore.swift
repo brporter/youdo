@@ -42,6 +42,7 @@ struct SyncAction: Codable, Sendable {
     var remote: SyncValue?
     var retries = 0
     var headRetries: Int?
+    var expirationRetries: Int?
     var retryDate: Date?
 }
 
@@ -67,8 +68,8 @@ struct SyncReplica: Sendable {
         var blocked = Set<String>()
         var pendingLists = Set<String>()
         return actions.first { action in
-            // Tasks need their parent to exist, even when its creation is delayed.
-            let waiting = action.changes.contains { edit in
+            // Even an empty list needs its move destination to exist.
+            let waiting = action.fields["destinationId"]?.text.map(pendingLists.contains) == true || action.changes.contains { edit in
                 guard edit.kind == .task, let list = edit.desired?["listId"].text else { return false }
                 return pendingLists.contains(list)
             }
@@ -200,13 +201,28 @@ struct AccountSyncStore: Sendable {
             var removed = Set(bundle.changes.map(\.key)).subtracting(confirmed)
             try delete(db, .actions, String(bundle.sequence))
 
+            var followups = [SyncAction]()
+            var deferredKeys = Set<String>()
             for var action in current.actions.dropFirst(index + 1) {
                 let dependent = action.changes.contains { removed.contains($0.key) }
-                let needsInbox = removed.contains(list.key) && action.changes.contains { edit in
+                let destination = action.fields["destinationId"] == .string(list.id)
+                let needsInbox = removed.contains(list.key) && (destination || action.changes.contains { edit in
                     edit.kind == .task && (edit.original?["listId"].text == list.id || edit.desired?["listId"].text == list.id)
-                }
-                guard dependent || needsInbox else { continue }
+                })
+                let followsRemoval = action.changes.contains { deferredKeys.contains($0.key) }
+                guard dependent || needsInbox || followsRemoval else { continue }
                 guard action.frozen == nil, action.receipt == nil else { throw WorkspaceError.changed }
+
+                // Replace the missing list command with ordered edits to surviving tasks.
+                if action.operation == "removeList", action.changes.first?.key == list.key, removed.contains(list.key) {
+                    for edit in action.changes.dropFirst() where !removed.contains(edit.key) {
+                        deferredKeys.insert(edit.key)
+                        followups.append(SyncAction(generation: action.generation,
+                            operation: edit.desired == nil ? "delete" : "patch", changes: [edit.redirectingList(list.id)]))
+                    }
+                    try delete(db, .actions, String(action.sequence))
+                    continue
+                }
 
                 // Keep removals of other containers, omitting only discarded members.
                 if ["removeGroup", "removeList"].contains(action.operation),
@@ -229,8 +245,16 @@ struct AccountSyncStore: Sendable {
                     }
                 }
 
+                // Keep subsequent edits behind their moves without changing unrelated requests.
+                if followsRemoval {
+                    deferredKeys.formUnion(action.changes.map(\.key))
+                    try delete(db, .actions, String(action.sequence))
+                    followups.append(action)
+                    continue
+                }
                 try put(db, .actions, String(action.sequence), action, sequence: action.sequence)
             }
+            for action in followups { _ = try add(db, action) }
 
             // Roll back the whole choice if any remaining edit breaks the workspace.
             _ = try load(db).workspace()

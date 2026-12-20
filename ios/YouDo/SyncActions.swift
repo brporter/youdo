@@ -161,8 +161,10 @@ enum SyncActions {
     static func bundleTasks(_ action: inout SyncAction, replica: SyncReplica) -> [SyncAction] {
         guard action.operation == "create", let list = action.changes.first, list.kind == .list,
               !replica.nodes.contains(where: { $0.key == list.key }) else { return [] }
-        let children = replica.actions.filter { child in
-            guard child.sequence > action.sequence, child.operation == "create", child.generation == action.generation,
+        // Crossing another create would change the order in combined views.
+        let later = replica.actions.drop { $0.sequence <= action.sequence }
+        let children = later.prefix { child in
+            guard child.operation == "create", child.generation == action.generation,
                   child.frozen == nil, child.receipt == nil, child.problem == nil,
                   let task = child.changes.first, task.kind == .task else { return false }
             return task.desired?["listId"].text == list.id
@@ -171,7 +173,7 @@ enum SyncActions {
             action.operation = listBundle
             action.changes += children.flatMap(\.changes)
         }
-        return children
+        return Array(children)
     }
 
     static func freeze(_ action: inout SyncAction, replica: SyncReplica) throws -> FrozenSyncRequest? {

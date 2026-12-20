@@ -54,6 +54,11 @@ private final class ReplicaProtocol: URLProtocol, @unchecked Sendable {
                     ]))
                 }
             }
+            if mode == "collision" && !snapshot {
+                let task = TaskRecord(id: "read", title: "Remote")
+                rows = [.object(["kind": .string("task"), "id": .string(task.id), "position": .string("1"),
+                                 "version": .string("2"), "deleted": .bool(false), "value": try! .encode(task)])]
+            }
             return reply(200, .object([
                 "mode": .string(snapshot ? "snapshot" : "changes"), "scope": .object(["type": .string("personal")]),
                 "generation": .string(generation.uuidString), "readId": .string(Self.read.uuidString),
@@ -64,6 +69,8 @@ private final class ReplicaProtocol: URLProtocol, @unchecked Sendable {
         }
 
         switch mode {
+        case "expires" where name == "uploads": return reject(Self.gone, "upload_expired")
+        case "collision": return reject(409, "structural_conflict")
         case "resume" where name == "commit": return reject(Self.gone, "upload_expired")
         case "resume": return reject(Self.tooManyRequests, "throttled")
         case "head": return reject(409, "structural_conflict")
@@ -307,6 +314,39 @@ extension SyncCoordinatorTests {
         XCTAssertEqual(retry.frozen?.body, saved.frozen?.body)
     }
 
+    func testRepeatedExpiry() async throws {
+        let local = try store()
+        try await queueBundle(local)
+        try enqueuePatch(local)
+        let saved = try await coordinator("expires", local).sync()
+        XCTAssertEqual(saved.actions.count, 1)
+        XCTAssertNil(saved.nextUpload)
+        XCTAssertNil(saved.actions.first?.headRetries)
+    }
+
+    func testBundleCollision() async throws {
+        let local = try store()
+        try await queueBundle(local)
+        let saved = try await coordinator("collision", local).sync()
+        let failed = try XCTUnwrap(saved.actions.first)
+        XCTAssertNil(failed.headRetries)
+        XCTAssertEqual(failed.problem, "already_exists")
+        XCTAssertFalse(SyncCoordinator.canRetryBundle(failed))
+    }
+
+    func testEmptyDestination() async throws {
+        let local = try store()
+        try await queueBundle(local)
+        let blocked = try await coordinator("head", local).sync()
+        let bundle = try XCTUnwrap(blocked.actions.first)
+        let list = TaskList(id: "old", name: "Old")
+        let edit = SyncEdit(kind: .list, id: list.id, original: try .encode(list), desired: nil)
+        _ = try local.enqueue(SyncAction(operation: "removeList", changes: [edit], fields: ["destinationId": .string("books")]))
+        XCTAssertNil(try local.load().nextUpload)
+        try local.discardBundle(bundle)
+        XCTAssertEqual(try local.load().nextUpload?.fields["destinationId"], .string("inbox"))
+    }
+
     func testBundleHeadConflict() async throws {
         let local = try store()
         try await queueBundle(local)
@@ -322,6 +362,29 @@ extension SyncCoordinatorTests {
         XCTAssertEqual(blocked.actions.first?.problem, "structural_conflict")
         XCTAssertEqual(blocked.actions.first?.changes.map(\.id), ["books", "read"])
         XCTAssertEqual(try blocked.workspace().lists, [TaskList(id: "books", name: "Books")])
+    }
+
+    func testDiscardWithFrozenPatch() async throws {
+        let local = try store()
+        try await queueBundle(local)
+        let blocked = try await coordinator("head", local).sync()
+        let bundle = try XCTUnwrap(blocked.actions.first)
+        let task = TaskRecord(id: "late", title: "Later", listId: "books")
+        let edit = SyncEdit(kind: .task, id: task.id, original: nil, desired: try .encode(task))
+        _ = try local.enqueue(SyncAction(operation: "create", changes: [edit]))
+        let before = try local.load().workspace()
+        let after = Workspace(tasks: before.tasks.filter { $0.listId != "books" })
+        let removal = try XCTUnwrap(SyncActions.prepare(.removeList("books", nil), before: before,
+                                                       after: after, replica: blocked))
+        _ = try local.enqueue(removal)
+        var patch = try enqueuePatch(local)
+        patch.frozen = try SyncActions.freeze(&patch, replica: local.load())
+        try local.update(patch)
+
+        try local.discardBundle(bundle)
+        let saved = try local.load()
+        XCTAssertEqual(saved.actions.first { $0.id == patch.id }?.sequence, patch.sequence)
+        XCTAssertEqual(try saved.workspace().tasks.map(\.title), ["Tea"])
     }
 
     func testBundleDiscardRollback() async throws {
@@ -376,21 +439,21 @@ extension SyncCoordinatorTests {
         }
 
         let restored = try AccountSyncStore(backing: local.backing).load()
-        XCTAssertEqual(restored.actions.count, 2)
+        XCTAssertEqual(restored.actions.count, 3)
         let bundle = try XCTUnwrap(restored.actions.first)
-        XCTAssertEqual(bundle.changes.map(\.id), ["newlist", "tea", "coffee"])
+        XCTAssertEqual(bundle.changes.map(\.id), ["newlist", "tea"])
         XCTAssertEqual(bundle.frozen?.upload?.operation, "mergeBackup")
         let body = try XCTUnwrap(bundle.frozen?.body)
         let payload = try JSONDecoder().decode(Workspace.self, from: body)
-        XCTAssertEqual(payload, Workspace(tasks: groceries, lists: [list]))
-        XCTAssertEqual(try restored.workspace().tasks.count, workspace.tasks.count)
+        XCTAssertEqual(payload, Workspace(tasks: [groceries[0]], lists: [list]))
+        XCTAssertEqual(try restored.workspace(), workspace)
 
         // A new child waits for its parent. Unrelated Inbox work can proceed.
         try queue(.task, "late") { $0.tasks.append(TaskRecord(id: "late", title: "Milk", listId: list.id)) }
         let retry = coordinator("ok", local)
         let blocked = try await retry.sync()
         XCTAssertEqual(blocked.actions.map(\.id).first, bundle.id)
-        XCTAssertEqual(blocked.actions.count, 2)
+        XCTAssertEqual(blocked.actions.count, 3)
         XCTAssertNil(blocked.actions.last?.frozen)
         var due = bundle
         due.retryDate = nil

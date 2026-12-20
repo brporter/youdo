@@ -8,6 +8,8 @@ actor SyncCoordinator {
     private var running = false
     private static let preconditionFailed = 412
     private static let conflictLimit = 2
+    private static let expirationLimit = 2
+    private static let expirationDelay: TimeInterval = 60
     private static let headConflict = "structural_conflict"
 
     init(transport: SyncTransport, store: AccountSyncStore, legacy: AccountCache?) {
@@ -53,17 +55,9 @@ actor SyncCoordinator {
                 try await pull()
                 try Task.checkCancellation()
                 let latest = try store.load()
-                if latest.actions.first(where: { $0.sequence == action.sequence })?.problem == nil {
-                    action.id = UUID()
-                    action.frozen = nil
-                    if action.operation != SyncActions.listBundle {
-                        action.retries += 1
-                    } else if error.code == Self.headConflict {
-                        action.headRetries = (action.headRetries ?? 0) + 1
-                    }
-
-                    try store.update(action)
-                }
+                guard let saved = latest.actions.first(where: { $0.id == action.id }), saved.problem == nil else { continue }
+                restart(&action, after: error, latest: latest)
+                try store.update(action)
             } catch let error as SyncHTTPError where error.code == "generation_changed" {
                 try await pull(snapshot: true)
             } catch let error as SyncHTTPError where [400, 404, 409, 410, Self.preconditionFailed, 413, 422, 428].contains(error.status)
@@ -89,11 +83,42 @@ actor SyncCoordinator {
         action.operation == SyncActions.listBundle && action.problem == headConflict
     }
 
+    private func restart(_ action: inout SyncAction, after error: SyncHTTPError, latest: SyncReplica) {
+        if action.operation != SyncActions.listBundle {
+            action.retries += 1
+        } else if error.code == Self.headConflict {
+            // A newer head cannot resolve a different record with the same ID.
+            let records = Dictionary(uniqueKeysWithValues: latest.nodes.map { ($0.key, $0) })
+            if action.changes.contains(where: { edit in
+                guard let record = records[edit.key] else { return false }
+                return record.value != edit.desired
+            }) {
+                action.problem = "already_exists"
+                return
+            }
+            let retries = action.headRetries ?? 0
+            guard retries < Self.conflictLimit else {
+                action.problem = Self.headConflict
+                return
+            }
+            action.headRetries = retries + 1
+        } else {
+            action.expirationRetries = (action.expirationRetries ?? 0) + 1
+            if action.expirationRetries == Self.expirationLimit {
+                action.retryDate = Date().addingTimeInterval(Self.expirationDelay)
+                action.expirationRetries = nil
+            }
+        }
+
+        action.id = UUID()
+        action.frozen = nil
+    }
+
     private func shouldRestart(_ action: SyncAction, _ error: SyncHTTPError) -> Bool {
         if action.operation == SyncActions.listBundle {
             // Expired parts need fresh keys without spending a head retry.
             if error.code == "upload_expired" { return true }
-            return error.code == Self.headConflict && (action.headRetries ?? 0) < Self.conflictLimit
+            return error.code == Self.headConflict
         }
 
         return error.status == Self.preconditionFailed && action.retries < Self.conflictLimit
