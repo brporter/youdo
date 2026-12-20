@@ -177,6 +177,43 @@ extension WorkspaceActionTests {
 }
 
 extension WorkspaceActionTests {
+    func testReopenMatchingTask() throws {
+        try withGuest { model in
+            let list = try XCTUnwrap(model.createList("Groceries"))
+            for title in ["Buy oat milk", "Oat milk powder", "Oat milk", "Bread"] {
+                XCTAssertTrue(model.addTask(title, to: list, due: model.now))
+            }
+            XCTAssertTrue(model.addTask("Oat milk", to: "inbox", due: model.now))
+            let milk = try XCTUnwrap(model.workspace?.tasks.first { $0.listId == list && $0.title == "Oat milk" })
+            model.complete(milk.id)
+
+            let navigation = WorkspaceNavigation(selection: list)
+            navigation.title = "  OAT   miLk "
+            let view = WorkspaceContent(model: model, notifications: ReminderDelegate(),
+                                        navigation: navigation, started: .constant(true))
+            let workspace = try XCTUnwrap(model.workspace)
+            let tasks = workspace.visibleTasks(view: list, sort: .manual, query: "", today: model.today, dates: model.dates)
+            XCTAssertTrue(workspace.matchingTasks(tasks, title: " \n").isEmpty)
+            let matches = workspace.matchingTasks(tasks, title: navigation.title)
+            XCTAssertEqual(matches.map(\.title), ["Oat milk", "Oat milk powder", "Buy oat milk"])
+
+            // Size the split view so the list renders both active and completed matches.
+            for width in [390.0, 1024.0] {
+                let layout = view.environment(\.horizontalSizeClass, width < 400 ? .compact : .regular)
+                let host = UIHostingController(rootView: layout)
+                let size = CGSize(width: width, height: 844)
+                host.view.frame = CGRect(origin: .zero, size: size)
+                host.view.layoutIfNeeded()
+                XCTAssertGreaterThan(host.sizeThatFits(in: size).height, 0)
+            }
+
+            XCTAssertFalse(navigation.showCompleted)
+            view.toggleCompletion(try XCTUnwrap(matches.first))()
+            XCTAssertEqual(model.workspace?.tasks.first { $0.id == milk.id }, milk)
+            XCTAssertEqual(model.workspace?.tasks.count, workspace.tasks.count)
+        }
+    }
+
     func testWorkspaceNavigation() throws {
         try withGuest { model in
             let notifications = ReminderDelegate()

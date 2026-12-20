@@ -8,16 +8,18 @@ struct YouDoApp: App {
     @UIApplicationDelegateAdaptor(ReminderDelegate.self) private var notifications
 
     var body: some Scene {
-        WindowGroup { WorkspaceView(notifications: notifications).tint(Color(red: 0.08, green: 0.37, blue: 0.35)) }
+        WindowGroup { WorkspaceView(notifications: notifications, model: notifications.model).tint(Color(red: 0.08, green: 0.37, blue: 0.35)) }
     }
 }
 
 @MainActor @Observable
 final class ReminderDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    let model = WorkspaceModel()
     var destination: String?
     var destinationScope: String?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        BackgroundUpload.register(model)
         UNUserNotificationCenter.current().delegate = self
         return true
     }
@@ -56,10 +58,19 @@ final class WorkspaceModel {
     private var replica: SyncReplica?
     private var checkedItemSync = false
     private var rerunSync = false
+    private enum SyncSource { case foreground, background, connectivity }
+    private var foregroundSync = false
     private var localEditSerial = 0
     private var monitor: NWPathMonitor?
     var itemConflict: SyncAction? { replica?.actions.first { $0.problem != nil } }
-    var hasPendingEdits: Bool { replica?.actions.isEmpty == false }
+    var canRetryBundle: Bool { itemConflict.map(SyncCoordinator.canRetryBundle) == true }
+    private var pendingMigration: Bool {
+        guard replica?.baseline == nil, let cache = accountCache else { return false }
+
+        // A reversed edit may still have reached the server.
+        return cache.workspace != cache.base || cache.pendingWorkspace != nil
+    }
+    var hasPendingEdits: Bool { replica?.actions.isEmpty == false || (usesItemSync && pendingMigration) }
     var usesItemSync: Bool { itemStore != nil }
     var canUndo: Bool { undo != nil || syncUndo != nil }
     var now = Date()
@@ -67,10 +78,15 @@ final class WorkspaceModel {
     private(set) var accountService: AccountService?
     private(set) var credential: NativeCredential?
     private var accountCache: AccountCache?
+    private let uploadLease = UploadLease()
     private var syncTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     var accountIssue: String?
-    var conflict: AccountCache?
+    var conflict: AccountCache? {
+        didSet {
+            if conflict != nil { BackgroundUpload.cancel() }
+        }
+    }
     var accountBusy = false
     var hasDeletionRequest = false
     var deletionMessage: String?
@@ -223,7 +239,17 @@ final class WorkspaceModel {
         do {
             if discardPending, let itemStore {
                 syncTask?.cancel()
+                await syncTask?.value
                 syncTask = nil
+                uploadLease.end()
+
+                // Clear both migration sources in case the sign-out request fails.
+                if pendingMigration, let cache = accountCache {
+                    try saveAccount(AccountCache(revision: cache.revision, base: cache.base, workspace: cache.base))
+                    itemCoordinator = SyncCoordinator(transport: accountService.transport(for: credential),
+                                                      store: itemStore, legacy: nil)
+                }
+
                 try itemStore.discardPending()
                 let current = try itemStore.load()
                 replica = current
@@ -248,6 +274,8 @@ final class WorkspaceModel {
     }
 
     private func clearAccount() {
+        BackgroundUpload.cancel()
+        uploadLease.end()
         syncTask?.cancel()
         syncTask = nil
         itemStore = nil
@@ -267,15 +295,88 @@ final class WorkspaceModel {
         undo = nil
     }
 
-    func scheduleSync() {
+    private var needsUpload: Bool {
+        pendingMigration || replica?.needsUpload == true
+    }
+
+    enum UploadAccess { case locked, available }
+
+    func runUpload(_ window: any UploadWindow) {
+        startUpload(window, access: UIApplication.shared.isProtectedDataAvailable ? .available : .locked)
+    }
+
+    // Schedule recovery before opening protected data or attempting the network.
+    func startUpload(_ window: any UploadWindow, access: UploadAccess) {
+        // A queued launch can arrive after a conflict paused uploads.
+        guard conflict == nil else {
+            window.setTaskCompleted(success: true)
+            return
+        }
+
+        BackgroundUpload.request()
+        guard access == .available else {
+            window.setTaskCompleted(success: false)
+            return
+        }
+        configureAccount()
+        guard signedIn else {
+            if accountIssue == nil { BackgroundUpload.cancel() }
+            window.setTaskCompleted(success: accountIssue == nil)
+            return
+        }
+
+        // Cold launches and live scenes use the same account and sync worker.
+        if store == nil { open(.background) }
+        else { scheduleSync(.background) }
+        let work = syncTask
+        window.expirationHandler = { [weak self, weak window] in
+            guard let self, let window else { return }
+            if let work, syncTask == work && !foregroundSync {
+                work.cancel()
+                return
+            }
+            window.expirationHandler = nil
+            window.setTaskCompleted(success: false)
+        }
+        Task {
+            await work?.value
+            if work?.isCancelled == true && syncTask == work {
+                syncTask = nil
+                uploadLease.end()
+                // An edit can arrive while the expired request is unwinding.
+                if foregroundSync { scheduleSync() }
+            }
+            guard window.expirationHandler != nil else { return }
+            window.expirationHandler = nil
+            window.setTaskCompleted(success: work?.isCancelled == false && accountIssue == nil && !needsUpload)
+        }
+    }
+
+    func scheduleSync() { scheduleSync(.foreground) }
+
+    private func scheduleSync(_ source: SyncSource) {
         guard signedIn, store != nil, conflict == nil else { return }
-        if syncTask != nil { rerunSync = true; return }
+        if needsUpload {
+            BackgroundUpload.request()
+            uploadLease.begin()
+        }
+
+        if syncTask != nil {
+            if source == .foreground { foregroundSync = true }
+            rerunSync = true
+            return
+        }
+        foregroundSync = source == .foreground
         syncTask = Task {
             repeat {
                 rerunSync = false
                 await syncAccount()
-            } while rerunSync && !Task.isCancelled
-            if !Task.isCancelled { syncTask = nil }
+            } while rerunSync && conflict == nil && !Task.isCancelled
+
+            if Task.isCancelled { return }
+            syncTask = nil
+            uploadLease.end()
+            if !needsUpload && accountIssue == nil { BackgroundUpload.cancel() }
         }
     }
 
@@ -300,7 +401,7 @@ final class WorkspaceModel {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
-            Task { @MainActor in self?.scheduleSync() }
+            Task { @MainActor in self?.scheduleSync(.connectivity) }
         }
         monitor.start(queue: DispatchQueue(label: "com.getyoudo.sync-connectivity"))
         self.monitor = monitor
@@ -435,7 +536,17 @@ final class WorkspaceModel {
     func resolveItemConflict(keep: Bool) {
         guard let itemStore, var action = itemConflict else { return }
         do {
-            if keep {
+            if keep && canRetryBundle {
+                // Keep every edit and rebuild the upload against the latest revision.
+                action.id = UUID()
+                action.frozen = nil
+                action.problem = nil
+                action.headRetries = nil
+                action.expirationRetries = nil
+                action.retries = 0
+                action.retryDate = nil
+                try itemStore.update(action)
+            } else if keep {
                 guard action.operation == "patch", let old = action.changes.first, let remote = action.remote,
                       let desired = old.desired else { return }
                 var fields = remote.fields
@@ -450,6 +561,11 @@ final class WorkspaceModel {
                 action.problem = nil
                 action.retries = 0
                 try itemStore.update(action)
+            } else if action.operation == SyncActions.listBundle ||
+                        (action.operation == "create" && action.changes.first?.kind == .list) {
+                try itemStore.discardBundle(action)
+                // Discarding a list can remove or rewrite the undo action.
+                syncUndo = nil
             } else { try itemStore.remove(action.sequence) }
             let current = try itemStore.load()
             localEditSerial += 1
@@ -545,7 +661,9 @@ final class WorkspaceModel {
     var dates: TaskDates { TaskDates() }
     var today: String { dates.day(now) }
 
-    func open() {
+    func open() { open(.foreground) }
+
+    private func open(_ source: SyncSource) {
         do {
             if let credential, let accountService {
                 let store = try GuestStore.open(account: cacheAccount(credential.account.id, origin: accountService.origin))
@@ -561,7 +679,7 @@ final class WorkspaceModel {
                     try openItemSync(itemStore, transport: accountService.transport(for: credential))
                 }
                 accountIssue = nil
-                scheduleSync()
+                scheduleSync(source)
             } else {
                 let store = try GuestStore.open(account: testGuestAccount ?? "guest")
                 workspace = try store.load()
@@ -950,18 +1068,38 @@ struct WorkspaceContent: View {
     }
 
     func keepEdit() { model.resolveItemConflict(keep: true) }
-    func takeCurrent() { model.resolveItemConflict(keep: false) }
+    func takeCurrent() {
+        let target = model.itemConflict?.changes.first
+        model.resolveItemConflict(keep: false)
+        if let target, target.kind == .list, navigation.selected == target.id,
+           model.workspace?.lists.contains(where: { $0.id == target.id }) == false {
+            navigation.selected = Builtin.inbox.id
+        }
+    }
     func useLocal() { model.resolveConflict(useRemote: false) }
     func useRemote() { model.resolveConflict(useRemote: true) }
 
     @ViewBuilder func reviewConflict(_ conflict: SyncAction) -> some View {
-        Text("An edit needs your review.").foregroundStyle(.secondary)
-        if let value = conflict.changes.first?.desired?["title"].text { Text("Your edit: " + value) }
-        if let value = conflict.remote?["title"].text { Text("Current task: " + value) }
-        if conflict.operation == "patch", conflict.remote != nil {
-            Button("Keep my edit", action: keepEdit)
+        if conflict.operation == SyncActions.listBundle {
+            let name = conflict.changes.first?.desired?["name"].text ?? "Untitled list"
+            let count = conflict.changes.filter { $0.kind == .task }.count
+            let tasks = count == 1 ? "1 task" : "\(count) tasks"
+            Text("Couldn’t upload “" + name + "” and " + tasks + ".")
+            let message = conflict.problem == "already_exists"
+                ? "A record with the same ID already exists. Discard this upload to keep the server version."
+                : "Discarding removes this list and the tasks in this upload. Remaining tasks move to Inbox."
+            Text(message).foregroundStyle(.secondary)
+            if model.canRetryBundle { Button("Retry upload", action: keepEdit) }
+            Button("Discard list and tasks", role: .destructive, action: takeCurrent)
+        } else {
+            Text("An edit needs your review.").foregroundStyle(.secondary)
+            if let value = conflict.changes.first?.desired?["title"].text { Text("Your edit: " + value) }
+            if let value = conflict.remote?["title"].text { Text("Current task: " + value) }
+            if conflict.operation == "patch", conflict.remote != nil {
+                Button("Keep my edit", action: keepEdit)
+            }
+            Button("Use current version", action: takeCurrent)
         }
-        Button("Use current version", action: takeCurrent)
     }
 
     @ViewBuilder func accountActions() -> some View {
@@ -1057,12 +1195,22 @@ struct WorkspaceContent: View {
                 TextField("Search tasks", text: $navigation.query).autocorrectionDisabled()
             } else if view != "completed" {
                 Section {
-                    TextField("Add a task", text: $navigation.title)
-                        .focused($captureFocused)
-                        .submitLabel(.done)
-                        .onSubmit(add(to: view))
+                    HStack {
+                        TextField("Add a task", text: $navigation.title)
+                            .focused($captureFocused)
+                            .submitLabel(.done)
+                            .onSubmit(add(to: view))
+
+                        Button("Add task", systemImage: "plus", action: add(to: view))
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.circle)
+                            .controlSize(.large)
+                            .tint(.blue)
+                            .disabled(!hasText(navigation.title))
+                    }
                     if view == "upcoming" { DatePicker("Due date", selection: $navigation.due, displayedComponents: .date) }
-                    Button("Add task", action: add(to: view)).disabled(!hasText(navigation.title))
+                    ForEach(workspace.matchingTasks(tasks, title: navigation.title), content: taskMatch)
                 }
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }
@@ -1155,6 +1303,20 @@ struct WorkspaceContent: View {
 
     func togglePriority(_ task: TaskRecord) -> () -> Void {
         { model.togglePriority(task.id) }
+    }
+
+    private func taskMatch(_ task: TaskRecord) -> some View {
+        HStack {
+            Button(action: openTask(task)) {
+                Text(task.title)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            if task.completedAt != nil {
+                Button("Reopen", action: toggleCompletion(task))
+                    .accessibilityLabel("Reopen \(task.title)")
+            }
+        }
+        .buttonStyle(.borderless)
     }
 
     private func row(_ task: TaskRecord) -> some View {

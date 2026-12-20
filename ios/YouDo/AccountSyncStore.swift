@@ -15,6 +15,17 @@ struct SyncEdit: Codable, Sendable {
     let desired: SyncValue?
     var afterId: String? = nil
     var key: String { kind.rawValue + "/" + id }
+
+    fileprivate func redirectingList(_ list: String) -> SyncEdit {
+        func redirected(_ value: SyncValue?) -> SyncValue? {
+            guard kind == .task, let value, value["listId"].text == list else { return value }
+            var fields = value.fields
+            fields["listId"] = .string(Builtin.inbox.id)
+            return .object(fields)
+        }
+
+        return SyncEdit(kind: kind, id: id, original: redirected(original), desired: redirected(desired), afterId: afterId)
+    }
 }
 
 struct SyncAction: Codable, Sendable {
@@ -30,7 +41,14 @@ struct SyncAction: Codable, Sendable {
     var problem: String?
     var remote: SyncValue?
     var retries = 0
+    var headRetries: Int?
+    var expirationRetries: Int?
     var retryDate: Date?
+
+    fileprivate var listAnchor: String? {
+        guard operation == "moveBefore", changes.first?.kind == .list else { return nil }
+        return fields["beforeId"]?.text
+    }
 }
 
 struct SyncReplica: Sendable {
@@ -39,6 +57,42 @@ struct SyncReplica: Sendable {
     var metadata: [SyncValue]
     var actions: [SyncAction]
     var tombstones: [SyncRow] = []
+
+    // Delayed retries and receipts still need a future sync.
+    var needsUpload: Bool {
+        firstUnblocked { _ in true } != nil
+    }
+
+    var nextUpload: SyncAction? {
+        firstUnblocked { action in
+            action.receipt == nil && action.retryDate.map { $0 <= Date() } != false
+        }
+    }
+
+    private func firstUnblocked(_ eligible: (SyncAction) -> Bool) -> SyncAction? {
+        var blocked = Set<String>()
+        var pendingLists = Set<String>()
+        return actions.first { action in
+            // Both move destinations and reorder anchors must exist on the server.
+            let waiting = action.listAnchor.map(pendingLists.contains) == true ||
+                action.fields["destinationId"]?.text.map(pendingLists.contains) == true ||
+                action.changes.contains { edit in
+                    guard edit.kind == .task, let list = edit.desired?["listId"].text else { return false }
+                    return pendingLists.contains(list)
+                }
+            if !waiting, action.problem == nil,
+               blocked.isDisjoint(with: action.changes.map(\.key)),
+               eligible(action) { return true }
+
+            for edit in action.changes {
+                blocked.insert(edit.key)
+                if edit.kind == .list, edit.original == nil, edit.desired != nil {
+                    pendingLists.insert(edit.id)
+                }
+            }
+            return false
+        }
+    }
 
     func metadataVersion(_ key: String) -> SyncVersion {
         let value = metadata.first { AccountSyncStore.metadataKey($0) == key }?["version"].text
@@ -132,11 +186,85 @@ struct AccountSyncStore: Sendable {
     }
 
     func load() throws -> SyncReplica {
-        try transaction(write: false) { db in
-            try verifyKey(db)
-            return try SyncReplica(baseline: rows(db, .baseline, as: SyncBaseline.self).first,
-                            nodes: rows(db, .nodes, as: SyncRow.self), metadata: rows(db, .metadata, as: SyncValue.self),
-                            actions: rows(db, .actions, as: SyncAction.self), tombstones: rows(db, .tombstones, as: SyncRow.self))
+        try transaction(write: false) { try load($0) }
+    }
+
+    private func load(_ db: OpaquePointer?) throws -> SyncReplica {
+        try verifyKey(db)
+        return try SyncReplica(baseline: rows(db, .baseline, as: SyncBaseline.self).first,
+                        nodes: rows(db, .nodes, as: SyncRow.self), metadata: rows(db, .metadata, as: SyncValue.self),
+                        actions: rows(db, .actions, as: SyncAction.self), tombstones: rows(db, .tombstones, as: SyncRow.self))
+    }
+
+    func discardBundle(_ bundle: SyncAction) throws {
+        try transaction { db in
+            let current = try load(db)
+            guard let list = bundle.changes.first,
+                  let index = current.actions.firstIndex(where: { $0.id == bundle.id && $0.problem != nil })
+            else { throw WorkspaceError.changed }
+
+            // A server record with the same ID cannot inherit edits to a discarded local record.
+            var discarded = Set(bundle.changes.map(\.key))
+            let listMatches = current.nodes.contains { $0.key == list.key && $0.value == list.desired }
+            try delete(db, .actions, String(bundle.sequence))
+
+            var followups = [SyncAction]()
+            var deferredKeys = Set<String>()
+            for var action in current.actions.dropFirst(index + 1) {
+                let dependent = action.listAnchor == list.id || action.changes.contains { discarded.contains($0.key) }
+                let destination = action.fields["destinationId"] == .string(list.id)
+                let needsInbox = !listMatches && (destination || action.changes.contains { edit in
+                    edit.kind == .task && (edit.original?["listId"].text == list.id || edit.desired?["listId"].text == list.id)
+                })
+                let followsRemoval = action.changes.contains { deferredKeys.contains($0.key) }
+                guard dependent || needsInbox || followsRemoval else { continue }
+                guard action.frozen == nil, action.receipt == nil else { throw WorkspaceError.changed }
+
+                // Preserve task edits without removing an unrelated server list.
+                if action.operation == "removeList", action.changes.first?.key == list.key, !listMatches {
+                    for edit in action.changes.dropFirst() where !discarded.contains(edit.key) {
+                        deferredKeys.insert(edit.key)
+                        followups.append(SyncAction(generation: action.generation,
+                            operation: edit.desired == nil ? "delete" : "patch", changes: [edit.redirectingList(list.id)]))
+                    }
+                    try delete(db, .actions, String(action.sequence))
+                    continue
+                }
+
+                // Keep removals of other containers, omitting only discarded members.
+                if ["removeGroup", "removeList"].contains(action.operation),
+                   let target = action.changes.first, !discarded.contains(target.key) {
+                    action.changes.removeAll { discarded.contains($0.key) }
+                } else if dependent {
+                    // Later edits may reference a successor created by this completion.
+                    for edit in action.changes where edit.original == nil && edit.desired != nil {
+                        discarded.insert(edit.key)
+                    }
+
+                    try delete(db, .actions, String(action.sequence))
+                    continue
+                }
+
+                if needsInbox {
+                    action.changes = action.changes.map { $0.redirectingList(list.id) }
+                    for key in ["listId", "destinationId"] where action.fields[key] == .string(list.id) {
+                        action.fields[key] = .string(Builtin.inbox.id)
+                    }
+                }
+
+                // Keep subsequent edits behind their moves without changing unrelated requests.
+                if followsRemoval {
+                    deferredKeys.formUnion(action.changes.map(\.key))
+                    try delete(db, .actions, String(action.sequence))
+                    followups.append(action)
+                    continue
+                }
+                try put(db, .actions, String(action.sequence), action, sequence: action.sequence)
+            }
+            for action in followups { _ = try add(db, action) }
+
+            // Roll back the whole choice if any remaining edit breaks the workspace.
+            _ = try load(db).workspace()
         }
     }
 
@@ -146,8 +274,18 @@ struct AccountSyncStore: Sendable {
         }
     }
 
-    func update(_ action: SyncAction) throws {
+    func update(_ action: SyncAction, absorbing children: [SyncAction] = []) throws {
         try transaction { db in
+            // Either the entire frozen upload survives a restart, or the original edits do.
+            if !children.isEmpty {
+                let queued: [SyncAction] = try rows(db, .actions, as: SyncAction.self)
+                let unsent = Dictionary(uniqueKeysWithValues: queued.filter { $0.frozen == nil }.map { ($0.sequence, $0.id) })
+                guard unsent[action.sequence] == action.id else { throw WorkspaceError.changed }
+                for child in children {
+                    guard unsent[child.sequence] == child.id else { throw WorkspaceError.changed }
+                    try delete(db, .actions, String(child.sequence))
+                }
+            }
             try put(db, .actions, String(action.sequence), action, sequence: action.sequence)
         }
     }
