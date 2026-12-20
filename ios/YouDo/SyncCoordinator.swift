@@ -29,27 +29,7 @@ actor SyncCoordinator {
         for _ in 0..<16 {
             try Task.checkCancellation()
             let replica = try store.load()
-            var blocked = Set<String>()
-            var pendingLists = Set<String>()
-            let ready = replica.actions.first { action in
-                // Tasks need their parent to exist, even when its creation is delayed.
-                let waiting = action.changes.contains { edit in
-                    guard edit.kind == .task, let list = edit.desired?["listId"].text else { return false }
-                    return pendingLists.contains(list)
-                }
-                if !waiting, action.problem == nil, action.receipt == nil,
-                   blocked.isDisjoint(with: action.changes.map(\.key)),
-                   action.retryDate.map({ $0 <= Date() }) != false { return true }
-
-                for edit in action.changes {
-                    blocked.insert(edit.key)
-                    if edit.kind == .list, edit.original == nil, edit.desired != nil {
-                        pendingLists.insert(edit.id)
-                    }
-                }
-                return false
-            }
-            guard var action = ready else { return replica }
+            guard var action = replica.nextUpload else { return replica }
             guard let baseline = replica.baseline else { throw WorkspaceError.changed }
             if action.frozen == nil {
                 let children = SyncActions.bundleTasks(&action, replica: replica)

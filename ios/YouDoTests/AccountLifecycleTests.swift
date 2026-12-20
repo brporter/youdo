@@ -201,6 +201,73 @@ private final class TestWindow: UploadWindow {
 }
 
 extension AccountLifecycleTests {
+    private func failedList(_ model: WorkspaceModel) async throws -> String {
+        let list = try XCTUnwrap(model.createList("Shopping"))
+        XCTAssertTrue(model.addTask("Bread", to: list, due: Date()))
+        let window = TestWindow()
+        model.runUpload(window)
+        try await window.waitForCompletion()
+        XCTAssertEqual(model.itemConflict?.operation, SyncActions.listBundle)
+        return list
+    }
+
+    func testKeepOtherListRemoval() async throws {
+        try await fixture("head") { model, _ in
+            _ = try await failedList(model)
+            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
+            let bread = try XCTUnwrap(model.workspace?.tasks.first)
+            let other = try XCTUnwrap(model.createList("Other"))
+            XCTAssertTrue(model.addTask("Tea", to: other, due: Date()))
+            XCTAssertTrue(model.change(intent: .edit(.task, bread.id)) { $0.tasks[0].listId = other })
+            XCTAssertTrue(model.removeList(other, moveTo: nil))
+
+            model.resolveItemConflict(keep: false)
+            XCTAssertEqual(model.workspace, Workspace())
+            let store = AccountSyncStore(backing: try GuestStore.open(account: model.reminderScope))
+            let removal = try XCTUnwrap(store.load().actions.last)
+            XCTAssertEqual(removal.operation, "removeList")
+            XCTAssertFalse(removal.changes.contains { $0.id == bread.id })
+        }
+    }
+
+    func testDiscardRecurringEdits() async throws {
+        try await fixture("head") { model, _ in
+            _ = try await failedList(model)
+            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
+            let bread = try XCTUnwrap(model.workspace?.tasks.first)
+            XCTAssertTrue(model.change(intent: .edit(.task, bread.id)) {
+                $0.tasks[0].due = "2026-12-16"
+                $0.tasks[0].recurrence = .daily
+            })
+            model.complete(bread.id)
+            let next = try XCTUnwrap(model.workspace?.tasks.first { $0.id != bread.id })
+            model.togglePriority(next.id)
+
+            model.resolveItemConflict(keep: false)
+            XCTAssertEqual(model.workspace, Workspace())
+            XCTAssertFalse(model.hasPendingEdits)
+        }
+    }
+
+    func testBlockedListUpload() async throws {
+        try await fixture("head") { model, _ in
+            let list = try await failedList(model)
+            XCTAssertTrue(model.addTask("Milk", to: list, due: Date()))
+            let window = TestWindow()
+            model.runUpload(window)
+            try await window.waitForCompletion()
+            XCTAssertEqual(window.results, [true])
+            XCTAssertTrue(model.hasPendingEdits)
+
+            model.resolveItemConflict(keep: true)
+            let retry = TestWindow()
+            model.runUpload(retry)
+            try await retry.waitForCompletion()
+            XCTAssertEqual(model.itemConflict?.headRetries, 2)
+            XCTAssertEqual(retry.results, [true])
+        }
+    }
+
     func testRetryListBundle() async throws {
         try await fixture("head") { model, _ in
             let list = try XCTUnwrap(model.createList("Shopping"))

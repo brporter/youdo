@@ -279,7 +279,7 @@ final class WorkspaceModel {
     }
 
     private var needsUpload: Bool {
-        if let replica { return replica.actions.contains { $0.problem == nil } }
+        if let replica { return replica.needsUpload }
         return accountCache?.workspace != accountCache?.base
     }
 

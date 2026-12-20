@@ -52,6 +52,40 @@ struct SyncReplica: Sendable {
     var actions: [SyncAction]
     var tombstones: [SyncRow] = []
 
+    // Delayed retries and receipts still need a future sync.
+    var needsUpload: Bool {
+        firstUnblocked { _ in true } != nil
+    }
+
+    var nextUpload: SyncAction? {
+        firstUnblocked { action in
+            action.receipt == nil && action.retryDate.map { $0 <= Date() } != false
+        }
+    }
+
+    private func firstUnblocked(_ eligible: (SyncAction) -> Bool) -> SyncAction? {
+        var blocked = Set<String>()
+        var pendingLists = Set<String>()
+        return actions.first { action in
+            // Tasks need their parent to exist, even when its creation is delayed.
+            let waiting = action.changes.contains { edit in
+                guard edit.kind == .task, let list = edit.desired?["listId"].text else { return false }
+                return pendingLists.contains(list)
+            }
+            if !waiting, action.problem == nil,
+               blocked.isDisjoint(with: action.changes.map(\.key)),
+               eligible(action) { return true }
+
+            for edit in action.changes {
+                blocked.insert(edit.key)
+                if edit.kind == .list, edit.original == nil, edit.desired != nil {
+                    pendingLists.insert(edit.id)
+                }
+            }
+            return false
+        }
+    }
+
     func metadataVersion(_ key: String) -> SyncVersion {
         let value = metadata.first { AccountSyncStore.metadataKey($0) == key }?["version"].text
         return SyncVersion(value.flatMap(Int64.init) ?? 0)
@@ -162,7 +196,8 @@ struct AccountSyncStore: Sendable {
             else { throw WorkspaceError.changed }
 
             // Discard edits to bundled records, but keep later tasks in Inbox.
-            let removed = Set(bundle.changes.map(\.key)).subtracting(current.nodes.map(\.key))
+            let confirmed = Set(current.nodes.map(\.key))
+            var removed = Set(bundle.changes.map(\.key)).subtracting(confirmed)
             try delete(db, .actions, String(bundle.sequence))
 
             for var action in current.actions.dropFirst(index + 1) {
@@ -173,10 +208,16 @@ struct AccountSyncStore: Sendable {
                 guard dependent || needsInbox else { continue }
                 guard action.frozen == nil, action.receipt == nil else { throw WorkspaceError.changed }
 
-                // A group removal also edits its member lists. Keep the group change.
-                if action.operation == "removeGroup" {
+                // Keep removals of other containers, omitting only discarded members.
+                if ["removeGroup", "removeList"].contains(action.operation),
+                   let target = action.changes.first, !removed.contains(target.key) {
                     action.changes.removeAll { removed.contains($0.key) }
                 } else if dependent {
+                    // Later edits may reference a successor created by this completion.
+                    for edit in action.changes where edit.original == nil && edit.desired != nil && !confirmed.contains(edit.key) {
+                        removed.insert(edit.key)
+                    }
+
                     try delete(db, .actions, String(action.sequence))
                     continue
                 }
