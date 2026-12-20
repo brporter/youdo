@@ -44,6 +44,11 @@ struct SyncAction: Codable, Sendable {
     var headRetries: Int?
     var expirationRetries: Int?
     var retryDate: Date?
+
+    fileprivate var listAnchor: String? {
+        guard operation == "moveBefore", changes.first?.kind == .list else { return nil }
+        return fields["beforeId"]?.text
+    }
 }
 
 struct SyncReplica: Sendable {
@@ -68,11 +73,13 @@ struct SyncReplica: Sendable {
         var blocked = Set<String>()
         var pendingLists = Set<String>()
         return actions.first { action in
-            // Even an empty list needs its move destination to exist.
-            let waiting = action.fields["destinationId"]?.text.map(pendingLists.contains) == true || action.changes.contains { edit in
-                guard edit.kind == .task, let list = edit.desired?["listId"].text else { return false }
-                return pendingLists.contains(list)
-            }
+            // Both move destinations and reorder anchors must exist on the server.
+            let waiting = action.listAnchor.map(pendingLists.contains) == true ||
+                action.fields["destinationId"]?.text.map(pendingLists.contains) == true ||
+                action.changes.contains { edit in
+                    guard edit.kind == .task, let list = edit.desired?["listId"].text else { return false }
+                    return pendingLists.contains(list)
+                }
             if !waiting, action.problem == nil,
                blocked.isDisjoint(with: action.changes.map(\.key)),
                eligible(action) { return true }
@@ -196,17 +203,17 @@ struct AccountSyncStore: Sendable {
                   let index = current.actions.firstIndex(where: { $0.id == bundle.id && $0.problem != nil })
             else { throw WorkspaceError.changed }
 
-            // Discard edits to bundled records, but keep later tasks in Inbox.
-            let confirmed = Set(current.nodes.map(\.key))
-            var removed = Set(bundle.changes.map(\.key)).subtracting(confirmed)
+            // A server record with the same ID cannot inherit edits to a discarded local record.
+            var discarded = Set(bundle.changes.map(\.key))
+            let missingList = !current.nodes.contains { $0.key == list.key }
             try delete(db, .actions, String(bundle.sequence))
 
             var followups = [SyncAction]()
             var deferredKeys = Set<String>()
             for var action in current.actions.dropFirst(index + 1) {
-                let dependent = action.changes.contains { removed.contains($0.key) }
+                let dependent = action.listAnchor == list.id || action.changes.contains { discarded.contains($0.key) }
                 let destination = action.fields["destinationId"] == .string(list.id)
-                let needsInbox = removed.contains(list.key) && (destination || action.changes.contains { edit in
+                let needsInbox = missingList && (destination || action.changes.contains { edit in
                     edit.kind == .task && (edit.original?["listId"].text == list.id || edit.desired?["listId"].text == list.id)
                 })
                 let followsRemoval = action.changes.contains { deferredKeys.contains($0.key) }
@@ -214,8 +221,8 @@ struct AccountSyncStore: Sendable {
                 guard action.frozen == nil, action.receipt == nil else { throw WorkspaceError.changed }
 
                 // Replace the missing list command with ordered edits to surviving tasks.
-                if action.operation == "removeList", action.changes.first?.key == list.key, removed.contains(list.key) {
-                    for edit in action.changes.dropFirst() where !removed.contains(edit.key) {
+                if action.operation == "removeList", action.changes.first?.key == list.key, missingList {
+                    for edit in action.changes.dropFirst() where !discarded.contains(edit.key) {
                         deferredKeys.insert(edit.key)
                         followups.append(SyncAction(generation: action.generation,
                             operation: edit.desired == nil ? "delete" : "patch", changes: [edit.redirectingList(list.id)]))
@@ -226,12 +233,12 @@ struct AccountSyncStore: Sendable {
 
                 // Keep removals of other containers, omitting only discarded members.
                 if ["removeGroup", "removeList"].contains(action.operation),
-                   let target = action.changes.first, !removed.contains(target.key) {
-                    action.changes.removeAll { removed.contains($0.key) }
+                   let target = action.changes.first, !discarded.contains(target.key) {
+                    action.changes.removeAll { discarded.contains($0.key) }
                 } else if dependent {
                     // Later edits may reference a successor created by this completion.
-                    for edit in action.changes where edit.original == nil && edit.desired != nil && !confirmed.contains(edit.key) {
-                        removed.insert(edit.key)
+                    for edit in action.changes where edit.original == nil && edit.desired != nil {
+                        discarded.insert(edit.key)
                     }
 
                     try delete(db, .actions, String(action.sequence))

@@ -327,11 +327,39 @@ extension SyncCoordinatorTests {
     func testBundleCollision() async throws {
         let local = try store()
         try await queueBundle(local)
+        let replica = try local.load()
+        let before = try replica.workspace()
+        var after = before
+        let index = try XCTUnwrap(after.tasks.firstIndex { $0.id == "read" })
+        after.tasks[index].priority = true
+        let patch = try XCTUnwrap(SyncActions.prepare(.edit(.task, "read"), before: before, after: after, replica: replica))
+        _ = try local.enqueue(patch)
+
         let saved = try await coordinator("collision", local).sync()
         let failed = try XCTUnwrap(saved.actions.first)
         XCTAssertNil(failed.headRetries)
         XCTAssertEqual(failed.problem, "already_exists")
         XCTAssertFalse(SyncCoordinator.canRetryBundle(failed))
+
+        try local.discardBundle(failed)
+        let recovered = try local.load()
+        XCTAssertTrue(recovered.actions.isEmpty)
+        XCTAssertEqual(try recovered.workspace().tasks.first { $0.id == "read" }, TaskRecord(id: "read", title: "Remote"))
+    }
+
+    func testPendingListAnchor() async throws {
+        let local = try store()
+        try await queueBundle(local)
+        let blocked = try await coordinator("head", local).sync()
+        let bundle = try XCTUnwrap(blocked.actions.first)
+        let list = try SyncValue.encode(TaskList(id: "old", name: "Old"))
+        let edit = SyncEdit(kind: .list, id: "old", original: list, desired: list)
+        let move = SyncAction(operation: "moveBefore", changes: [edit], fields: ["beforeId": .string("books")])
+        _ = try local.enqueue(move)
+        XCTAssertNil(try local.load().nextUpload)
+
+        try local.discardBundle(bundle)
+        XCTAssertTrue(try local.load().actions.isEmpty)
     }
 
     func testEmptyDestination() async throws {

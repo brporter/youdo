@@ -236,8 +236,17 @@ final class WorkspaceModel {
         do {
             if discardPending, let itemStore {
                 syncTask?.cancel()
+                await syncTask?.value
                 syncTask = nil
                 uploadLease.end()
+
+                // Clear both migration sources in case the sign-out request fails.
+                if pendingMigration, let cache = accountCache {
+                    try saveAccount(AccountCache(revision: cache.revision, base: cache.base, workspace: cache.base))
+                    itemCoordinator = SyncCoordinator(transport: accountService.transport(for: credential),
+                                                      store: itemStore, legacy: nil)
+                }
+
                 try itemStore.discardPending()
                 let current = try itemStore.load()
                 replica = current

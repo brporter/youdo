@@ -285,13 +285,19 @@ extension AccountLifecycleTests {
         try await fixture("broken") { model, _ in
             let store = try GuestStore.open(account: model.reminderScope)
             let dirty = Workspace(tasks: [TaskRecord(id: "draft", title: "Draft")])
-            try store.saveValue(AccountCache(revision: 1, base: Workspace(), workspace: dirty))
+            try store.saveValue(AccountCache(revision: 1, base: Workspace(), workspace: dirty, pendingWorkspace: dirty))
             let cold = WorkspaceModel()
             cold.configureAccount { _ in model.accountService! }
             let window = TestWindow()
             cold.runUpload(window)
             try await window.waitForCompletion()
             XCTAssertTrue(cold.hasPendingEdits)
+
+            await cold.signOut(discardPending: true)
+            XCTAssertFalse(cold.signedIn)
+            let saved = try XCTUnwrap(store.loadValue(AccountCache.self))
+            XCTAssertEqual(saved.workspace, saved.base)
+            XCTAssertNil(saved.pendingWorkspace)
         }
     }
 
