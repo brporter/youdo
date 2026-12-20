@@ -59,6 +59,8 @@ pub struct Authorization {
 pub struct VerifiedIdentity {
     pub issuer: String,
     pub subject: String,
+    pub email: Option<String>,
+    pub verified: bool,
     pub revocation_token: Option<AppleRevocationToken>,
 }
 
@@ -73,6 +75,13 @@ struct Metadata {
     refreshed: Instant,
 }
 
+enum LoginAudience {
+    Browser,
+    AppleApp,
+    GoogleApp,
+    MicrosoftApp,
+}
+
 pub struct Provider {
     pub name: &'static str,
     issuer: String,
@@ -83,6 +92,8 @@ pub struct Provider {
     http: reqwest::Client,
     metadata: Mutex<Option<Metadata>>,
     apple_revocation_url: String,
+    ios_id: Option<ClientId>,
+    ios_secret: Option<ClientSecret>,
 }
 
 impl Provider {
@@ -94,13 +105,39 @@ impl Provider {
         let secret = env::var(format!("{prefix}_CLIENT_SECRET"))
             .ok()
             .filter(|s| !s.is_empty());
-        Self::configured(
+        let mut configured = Self::configured(
             name,
             origin,
             id,
             secret,
             env::var("YOUDO_MICROSOFT_TENANT").ok(),
-        )
+        )?;
+        if let Some(provider) = configured.as_mut() {
+            provider.ios_id = env::var(format!("{prefix}_IOS_CLIENT_ID"))
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(ClientId::new);
+            provider.ios_secret = env::var(format!("{prefix}_IOS_CLIENT_SECRET"))
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(ClientSecret::new);
+            if name == "apple" && provider.ios_id.is_some() != provider.ios_secret.is_some() {
+                return Err("Apple iOS requires both client ID and secret");
+            }
+            if name == "microsoft"
+                && provider
+                    .ios_id
+                    .as_ref()
+                    .is_some_and(|id| id != &provider.id)
+            {
+                return Err("Microsoft iOS must use the same registration as web");
+            }
+        }
+        Ok(configured)
+    }
+
+    pub(crate) fn ios_config(&self) -> Option<Value> {
+        self.ios_id.as_ref().map(|id| json!({"provider":self.name,"client":id.as_str(),"server":self.id.as_str(),"issuer":self.issuer}))
     }
 
     #[cfg(test)]
@@ -159,6 +196,8 @@ impl Provider {
             redirect,
             http,
             metadata: Mutex::new(None),
+            ios_id: None,
+            ios_secret: None,
             apple_revocation_url: "https://appleid.apple.com/auth/revoke".into(),
         }))
     }
@@ -242,6 +281,12 @@ impl Provider {
             CsrfToken::new_random,
             Nonce::new_random,
         );
+        request = request.add_scope(openidconnect::Scope::new("email".into()));
+        if reauthenticate && self.name == "google" {
+            request = request
+                .add_extra_param("prompt", "select_account")
+                .add_extra_param("max_age", "0");
+        }
         let verifier = if self.name == "apple" {
             // Apple does not advertise PKCE. Bind its confidential-client flow
             // to the browser and ID token with the same one-time state and nonce.
@@ -284,44 +329,112 @@ impl Provider {
             .map_err(|_| "code exchange failed")?;
         telemetry::local("oidc.verify", || {
             let token = response.id_token().ok_or("provider returned no ID token")?;
-            let metadata = if let Some(keys) = keys {
-                let issuer = if self.tenant_template {
-                    microsoft_issuer(&token.to_string(), &self.issuer)?
-                } else {
-                    self.issuer.clone()
-                };
-                let keys = microsoft_keys(&keys, &issuer)?;
-                metadata
-                    .set_issuer(IssuerUrl::new(issuer).map_err(|_| "invalid tenant issuer")?)
-                    .set_jwks(
-                        serde_json::from_value(keys)
-                            .map_err(|_| "invalid Microsoft signing keys")?,
-                    )
-            } else {
-                metadata
-            };
-            let metadata = metadata.set_id_token_signing_alg_values_supported(vec![
-                CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
-            ]);
-            let client = self.client(metadata, false);
-            let claims = token
-                .claims(&client.id_token_verifier(), &Nonce::new(nonce))
-                .map_err(|_| "ID token verification failed")?;
-            if claims.subject().as_str().is_empty() {
-                return Err("ID token has an empty subject");
-            }
-            Ok(VerifiedIdentity {
-                issuer: claims.issuer().as_str().to_owned(),
-                subject: claims.subject().as_str().to_owned(),
-                revocation_token: (deleting && self.name == "apple").then(|| {
-                    match response.refresh_token() {
-                        Some(token) => AppleRevocationToken::Refresh(token.secret().to_owned()),
-                        None => AppleRevocationToken::Access(
-                            response.access_token().secret().to_owned(),
-                        ),
+            let revocation_token =
+                (deleting && self.name == "apple").then(|| match response.refresh_token() {
+                    Some(token) => AppleRevocationToken::Refresh(token.secret().to_owned()),
+                    None => {
+                        AppleRevocationToken::Access(response.access_token().secret().to_owned())
                     }
-                }),
-            })
+                });
+            self.validate_token(
+                token,
+                metadata,
+                keys,
+                nonce,
+                LoginAudience::Browser,
+                revocation_token,
+            )
+        })
+    }
+
+    pub(crate) async fn verify_app(
+        &self,
+        proof: String,
+        nonce: String,
+    ) -> OidcResult<VerifiedIdentity> {
+        let (metadata, keys) = self.metadata().await?;
+        let (token, flow) = match self.name {
+            "apple" => {
+                // Native codes use the bundle ID and have no redirect URI.
+                let client = CoreClient::from_provider_metadata(
+                    metadata.clone(),
+                    self.ios_id.clone().ok_or("missing iOS client")?,
+                    self.ios_secret.clone(),
+                )
+                .set_auth_type(AuthType::RequestBody);
+                let response = client
+                    .exchange_code(AuthorizationCode::new(proof))
+                    .map_err(|_| "missing endpoint")?
+                    .request_async(&self.http)
+                    .await
+                    .map_err(|_| "invalid Apple code")?;
+                (
+                    response.id_token().ok_or("missing Apple ID token")?.clone(),
+                    LoginAudience::AppleApp,
+                )
+            }
+            "google" => (
+                proof.parse().map_err(|_| "invalid Google token")?,
+                LoginAudience::GoogleApp,
+            ),
+            _ => (
+                proof.parse().map_err(|_| "invalid Microsoft token")?,
+                LoginAudience::MicrosoftApp,
+            ),
+        };
+        self.validate_token(&token, metadata, keys, nonce, flow, None)
+    }
+
+    fn validate_token(
+        &self,
+        token: &openidconnect::core::CoreIdToken,
+        metadata: CoreProviderMetadata,
+        keys: Option<Value>,
+        nonce: String,
+        flow: LoginAudience,
+        revocation_token: Option<AppleRevocationToken>,
+    ) -> OidcResult<VerifiedIdentity> {
+        let metadata = if let Some(keys) = keys {
+            let issuer = if self.tenant_template {
+                microsoft_issuer(&token.to_string(), &self.issuer)?
+            } else {
+                self.issuer.clone()
+            };
+            let keys = microsoft_keys(&keys, &issuer)?;
+            metadata
+                .set_issuer(IssuerUrl::new(issuer).map_err(|_| "invalid tenant issuer")?)
+                .set_jwks(
+                    serde_json::from_value(keys).map_err(|_| "invalid Microsoft signing keys")?,
+                )
+        } else {
+            metadata
+        };
+        let metadata = metadata.set_id_token_signing_alg_values_supported(vec![
+            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+        ]);
+        let audience = if matches!(flow, LoginAudience::AppleApp) {
+            self.ios_id.clone().ok_or("missing iOS client")?
+        } else {
+            self.id.clone()
+        };
+        let client = CoreClient::from_provider_metadata(metadata, audience, None);
+        let claims = token
+            .claims(&client.id_token_verifier(), &Nonce::new(nonce))
+            .map_err(|_| "ID token verification failed")?;
+        if claims.subject().as_str().is_empty() {
+            return Err("ID token has an empty subject");
+        }
+        if matches!(flow, LoginAudience::GoogleApp)
+            && claims.authorized_party() != self.ios_id.as_ref()
+        {
+            return Err("wrong Google presenter");
+        }
+        Ok(VerifiedIdentity {
+            issuer: claims.issuer().as_str().to_owned(),
+            email: claims.email().map(|value| value.as_str().to_owned()),
+            verified: claims.email_verified().unwrap_or_default(),
+            subject: claims.subject().as_str().to_owned(),
+            revocation_token,
         })
     }
 

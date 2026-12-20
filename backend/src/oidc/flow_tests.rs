@@ -74,6 +74,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
     let nonce = Arc::new(Mutex::new(String::new()));
     let expected_nonce = nonce.clone();
     let token_issuer = issuer.clone();
+    let native_key = signing_key.clone();
     let tokens = post(
         move |Form(fields): Form<HashMap<String, String>>| async move {
             let subject = if fields["code"] == "empty-subject" {
@@ -85,7 +86,9 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
             };
             assert_eq!(fields["client_id"], "client");
             assert_eq!(fields["client_secret"], "secret");
-            if fields["redirect_uri"].ends_with("/apple/callback") {
+            if !fields.contains_key("redirect_uri")
+                || fields["redirect_uri"].ends_with("/apple/callback")
+            {
                 assert!(!fields.contains_key("code_verifier"));
             } else {
                 assert!(fields["code_verifier"].len() >= 43);
@@ -96,7 +99,11 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
                 vec![Audience::new("client".into())],
                 now + chrono::Duration::minutes(5),
                 now,
-                StandardClaims::new(SubjectIdentifier::new(subject.into())),
+                StandardClaims::new(SubjectIdentifier::new(subject.into()))
+                    .set_email(Some(openidconnect::EndUserEmail::new(
+                        "signed@example.org".into(),
+                    )))
+                    .set_email_verified(Some(true)),
                 EmptyAdditionalClaims {},
             )
             .set_nonce(Some(Nonce::new(expected_nonce.lock().await.clone())));
@@ -197,6 +204,49 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
             .err(),
         Some("ID token has an empty subject")
     );
+    apple.ios_id = Some(ClientId::new("client".into()));
+    apple.ios_secret = Some(ClientSecret::new("secret".into()));
+    google.ios_id = Some(ClientId::new("another".into()));
+    for provider in [&google, &microsoft] {
+        assert!(
+            provider
+                .verify_app("bad".into(), String::new())
+                .await
+                .is_err()
+        );
+    }
+    let now = chrono::DateTime::from(std::time::SystemTime::now());
+    let native_claims = CoreIdTokenClaims::new(
+        IssuerUrl::new(issuer.clone()).unwrap(),
+        vec![Audience::new("client".into())],
+        now + chrono::Duration::minutes(5),
+        now,
+        StandardClaims::new(SubjectIdentifier::new("app-user".into())),
+        EmptyAdditionalClaims {},
+    )
+    .set_nonce(Some(Nonce::new("fresh".into())));
+    let sign = |claims| {
+        CoreIdToken::new(
+            claims,
+            native_key.as_ref(),
+            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+            None,
+            None,
+        )
+        .unwrap()
+        .to_string()
+    };
+    let token = sign(native_claims.clone());
+    assert!(
+        microsoft
+            .verify_app(token.clone(), "fresh".into())
+            .await
+            .is_ok()
+    );
+    assert!(google.verify_app(token, "fresh".into()).await.is_err());
+    let presented = sign(native_claims.set_authorized_party(google.ios_id.clone()));
+    assert!(google.verify_app(presented, "fresh".into()).await.is_ok());
+    *google.metadata.lock().await = None;
     let mut offline = provider("google", None).unwrap();
     offline.name = "offline";
     offline.issuer = format!("{issuer}/missing");
@@ -271,6 +321,83 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         "/brporter/?auth=failed"
     );
     let google_account = info["account"]["id"].as_str().unwrap();
+    let api = async |path: &str, payload: Value| {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, session)
+                    .header(header::ORIGIN, "https://youdo.example")
+                    .header("x-youdo-account", google_account)
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    };
+    let body_json = async |response: axum::response::Response| -> Value {
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap()
+    };
+    let ticket = body_json(api("/api/v1/sign-ins/microsoft", json!({})).await).await;
+    let link = format!("/auth/link/{}", ticket["id"].as_str().unwrap());
+    let mut attempt = get(&link, "").await;
+    assert_eq!(get(&link, "").await.status(), StatusCode::NOT_FOUND);
+    for method in ["google", "microsoft"] {
+        let url =
+            reqwest::Url::parse(attempt.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+        let fields: HashMap<_, _> = url.query_pairs().collect();
+        *nonce.lock().await = fields["nonce"].to_string();
+        let cookie = attempt.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        attempt = get(
+            &format!(
+                "/auth/{method}/callback?code=test-code&state={}",
+                fields["state"]
+            ),
+            cookie,
+        )
+        .await;
+    }
+    assert_eq!(
+        attempt.headers()[header::LOCATION],
+        "https://youdo.example/brporter/auth/link/complete"
+    );
+    assert_eq!(
+        get("/auth/link/complete", "").await.status(),
+        StatusCode::OK
+    );
+    let pending = body_json(api("/api/v1/sign-ins", ticket).await).await;
+    assert_eq!(pending["target"], "microsoft");
+
+    let endpoint = "/api/v1/ios/apple/challenge";
+    assert_eq!(
+        api(endpoint, json!({"challenge":"invalid"})).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let secret = crate::auth::new_session().unwrap();
+    let attempt = body_json(
+        api(
+            endpoint,
+            json!({"challenge":URL_SAFE_NO_PAD.encode(crate::auth::digest(&secret))}),
+        )
+        .await,
+    )
+    .await;
+    *nonce.lock().await = attempt["nonce"].as_str().unwrap().to_owned();
+    let proof = json!({"proof":"test-code","verifier":secret,"nonce":attempt["nonce"]});
+    let login = "/api/v1/ios/apple/login";
+    assert_eq!(
+        body_json(api(login, proof.clone()).await).await["account"]["provider"],
+        "apple"
+    );
+    assert_eq!(api(login, proof).await.status(), StatusCode::UNAUTHORIZED);
     let create_deletion = |session: &str, account: &str| {
         app.clone().oneshot(
             Request::builder()
@@ -288,7 +415,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
             .await
             .unwrap()
             .status(),
-        StatusCode::NOT_FOUND
+        StatusCode::OK
     );
     let ms_login = get("/auth/microsoft/start", "").await;
     let ms_url =
@@ -515,7 +642,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         )
         .await
         .status(),
-        StatusCode::NOT_FOUND
+        StatusCode::SEE_OTHER
     );
     let native_path = format!("/auth/native/microsoft?challenge={challenge}&state={native_state}");
     for outcome in ["error=access_denied", "code=test-code"] {

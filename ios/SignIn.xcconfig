@@ -1,0 +1,3 @@
+// A valid scheme keeps unconfigured builds on the browser fallback.
+GOOGLE_REVERSED_CLIENT_ID = com.getyoudo.ios.google-disabled
+#include? "SignIn.local.xcconfig"

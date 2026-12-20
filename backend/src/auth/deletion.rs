@@ -20,7 +20,7 @@ const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
 
 fn require_supported_provider(provider: &str) -> ResultStatus<()> {
     match provider {
-        "apple" | "microsoft" => Ok(()),
+        "apple" | "microsoft" | "google" => Ok(()),
         _ => Err(NOT_FOUND),
     }
 }
@@ -75,8 +75,8 @@ pub(super) async fn begin(
     let provider: String = telemetry::client(
         "db.deletion.provider",
         sqlx::query_scalar(
-            "SELECT a.provider FROM account_deletions d JOIN accounts a ON a.id=d.account_id
-        WHERE d.id=$1 AND d.expires_at>now() AND NOT d.completed",
+            "SELECT a.provider FROM account_deletions d JOIN account_identities a ON a.account_id=d.account_id
+        WHERE d.id=$1 AND d.expires_at>now() AND NOT d.completed ORDER BY (a.provider='apple') DESC,a.provider LIMIT 1",
         )
         .bind(&id)
         .fetch_optional(&mut *telemetry::acquire(&auth.pool).await.map_err(unavailable)?),
@@ -124,8 +124,11 @@ pub(super) async fn apply(
         "db.deletion.lock",
         sqlx::query_scalar(
             "SELECT a.id FROM accounts a JOIN account_deletions d ON d.account_id=a.id
+        JOIN account_identities i ON i.account_id=a.id
         WHERE d.id=$1 AND d.expires_at>now() AND NOT d.completed
-        AND a.provider=$2 AND a.issuer=$3 AND a.subject=$4 FOR UPDATE OF a",
+        AND i.provider=$2 AND i.issuer=$3 AND i.subject=$4
+        AND ($2='apple' OR NOT EXISTS (SELECT FROM account_identities WHERE account_id=a.id AND provider='apple'))
+        FOR UPDATE OF a",
         )
         .bind(id)
         .bind(provider.name)

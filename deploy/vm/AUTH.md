@@ -5,7 +5,8 @@ synced workspace. Each account owns its lists, tasks, and groups. When a visitor
 added to the authenticated account. Identical items are imported once, and
 different versions of the same item are kept as copies. Workspaces
 belonging to different providers stay separate, even when those accounts have
-the same email address.
+the same email address, until the user proves both identities and confirms
+the change in Data settings. See the [configuration checklist](../../docs/sign-in.md).
 
 ## Register YouDo with Microsoft Entra
 
@@ -19,8 +20,7 @@ the same email address.
    **Certificates & secrets**, create a client secret. Copy the secret
    **Value** when it is displayed and record its expiration.
 4. Keep implicit and public-client flows disabled. YouDo requests the
-   OpenID Connect `openid` scope for identity. It makes no calls to Microsoft
-   Graph and needs no application permissions, Graph grants, or offline scope.
+   OpenID Connect `openid` and `email` scopes. YouDo makes no Graph calls.
 5. Set the following in the root-only `/opt/youdo/.env` on the VM. Copy the
    updated production Compose file before recreating the application container.
 
@@ -76,7 +76,7 @@ confidential web client settings for each provider.
 
 ## Native iOS sign-in
 
-Native sign-in uses the configured Apple and Microsoft providers and their existing web callback URLs. The server returns the app to `/auth/native/complete` for sign-in and `/auth/delete/complete` for account deletion.
+With native client IDs configured, YouDo uses AuthenticationServices, Google Sign-In and MSAL. Browser fallback uses the existing web callbacks. HTTPS handoffs use `/auth/native/complete`, `/auth/link/complete` and `/auth/delete/complete`.
 
 Set `YOUDO_IOS_APP_ID` to the signed app’s full application identifier, such as `ABCDE12345.com.getyoudo.ios`. The server uses it to serve the association at `https://getyoudo.com/.well-known/apple-app-site-association`. Include `webcredentials:getyoudo.com` in the signed app’s Associated Domains entitlement. [Apple’s HTTPS callback API](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession/callback/https%28host%3Apath%3A%29) · [Apple’s associated domains setup](https://developer.apple.com/documentation/xcode/supporting-associated-domains) · [HTTPS callback association requirements](https://support.auth0.com/center/s/article/auth0-https-scheme-does-not-work-for-ios-universal-link)
 
@@ -84,9 +84,9 @@ Set `YOUDO_IOS_APP_ID` to the signed app’s full application identifier, such a
 
 | Risk | Control |
 | --- | --- |
-| Provider JWT substitution or forged identity | The Rust server exchanges a one-time authorization code with the configured provider. OIDC verification checks the signature, RS256, issuer, client audience, expiration and nonce. Microsoft tenant-independent authorities require an exact tenant issuer and issuer-scoped signing keys. Accepted identity is keyed by provider, issuer and subject. |
+| Provider JWT substitution or forged identity | The Rust server exchanges authorization codes or verifies challenge-bound native ID tokens. OIDC verification checks the signature, RS256, issuer, client audience, expiration and nonce. Microsoft tenant-independent authorities require an exact tenant issuer and issuer-scoped signing keys. Accepted identity is keyed by provider, issuer and subject. |
 | Callback CSRF, replay or provider mix-up | A host-only browser cookie binds the state to a matching, expiring PostgreSQL attempt. The callback consumes it atomically and must use the intended provider. Microsoft and Google use S256 PKCE. Apple uses the confidential-client exchange and a one-time state and nonce with its cross-site form callback. |
-| Using provider tokens against the app API | The API accepts a random 256-bit YouDo session token in a Secure, HttpOnly, host-only cookie. PostgreSQL stores its hash and expiry. Provider ID tokens, access tokens and refresh tokens are neither accepted by the API nor saved. Sessions expire after seven days and logout revokes the server-side session. |
+| Using provider tokens against the app API | The API accepts a random 256-bit YouDo session token in a Secure, HttpOnly, host-only cookie. PostgreSQL stores its hash and expiry. Only the native sign-in endpoint accepts provider ID tokens. Workspace requests require the YouDo session. Sessions expire after seven days and logout revokes the server-side session. |
 | Viewing or replacing another user's lists | SQL reads and writes select the account from the authenticated session. No caller-supplied account identifier grants access. The additional expected-account header catches stale browser tabs after someone changes the active account. Revision checks still protect simultaneous edits. |
 | Cross-origin writes and accidental exposure | Workspace mutations and logout require the configured HTTPS `Origin`. Browser caches use distinct keys for guests and each account. The API sends `Cache-Control: no-store`. Keep the provider secrets out of images and logs. Avoid proxy access logs with OAuth callback query strings. |
 | Login load and provider outages | Provider requests have timeouts, signing keys are refreshed after five minutes, and PostgreSQL bounds the number of pending attempts. A provider outage or recent unrecognized signing key can delay sign-in. Add an ingress per-IP rate limit if login traffic begins to affect capacity. |

@@ -108,6 +108,9 @@ struct DataSettingsForm: View {
                         Button("Cancel import", role: .cancel, action: cancelImport)
                     }
                 }
+                if let credential = model.credential, !model.hasDeletionRequest {
+                    SignInSettings(model: model, credential: credential)
+                }
                 if model.signedIn || model.hasDeletionRequest {
                     Section("Account") {
                         if model.hasDeletionRequest {

@@ -1,3 +1,4 @@
+import { SignInMethods } from './SignInMethods';
 import { AccountDeletion } from './AccountDeletion';
 import { browserOp, serverError, siteFetch } from './telemetry.js';
 import { afterEdit } from './edit-result.js';
@@ -456,6 +457,7 @@ export function SignInDialog({ close, continueAsGuest, providers, developmentLog
       ? 'Your lists and tasks from this browser will be added to your account.'
       : 'Sign in to save your lists to your account and use them on other devices.'}</p>}
     <div className="form-stack sign-in-options">
+      {configured.length > 1 && <p>Already use YouDo? Sign in as usual, then connect another provider in Data settings.</p>}
       {configured.map((provider, index) => {
         const Logo = providerLogos[provider];
         return <a className="button secondary provider-sign-in" key={provider}
@@ -624,6 +626,7 @@ export function DataDialog({ close, data, session, sync, error, notifications, d
           <button className="button primary" disabled={importing} onClick={acceptImport}>Import tasks</button>
         </div>
       </> : <label>Import workspace<input type="file" accept=".json,application/json" onChange={importFile} /></label>}
+      <SignInMethods session={session} synced={status.kind === 'synced'} refresh={sync?.retry} />
       <AccountDeletion session={session} />
       <RequestDetails id={status.requestId ?? status.conflict?.requestId} />
       <RequestDetails id={notice?.requestId} />

@@ -63,6 +63,24 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
         windows.first(where: \.isKeyWindow) ?? ASPresentationAnchor()
     }
 
+    func options() async throws -> ProviderOptions {
+        try JSONDecoder().decode(ProviderOptions.self, from: await request("api/session"))
+    }
+
+    func nativeLogin(_ provider: String, authorize: (String) async throws -> String) async throws -> NativeCredential {
+        let path = "api/v1/ios/" + provider
+        let verifier = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64URL }
+        let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64URL
+        let body = try JSONEncoder().encode(["challenge": challenge])
+        let data = try await request(path + "/challenge", method: "POST", body: body)
+        struct Attempt: Decodable { let nonce: String }
+        let nonce = try JSONDecoder().decode(Attempt.self, from: data).nonce
+        let proof = try await authorize(nonce)
+        let login = try JSONEncoder().encode(["nonce": nonce, "proof": proof, "verifier": verifier])
+        let result = try await request(path + "/login", method: "POST", body: login)
+        return try decodeCredential(result)
+    }
+
     func signIn(provider: String) async throws -> NativeCredential {
         guard let host = origin.host(), origin.scheme == "https" else { throw AccountError.invalidResponse }
         let verifier = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64URL }
@@ -84,7 +102,11 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
               let code = parameters.first(where: { $0.name == "code" })?.value
         else { throw AccountError.invalidResponse }
         let body = try JSONEncoder().encode(["code": code, "verifier": verifier])
-        let credential = try JSONDecoder().decode(NativeCredential.self, from: await request("api/v1/native-session", method: "POST", body: body))
+        return try decodeCredential(await request("api/v1/native-session", method: "POST", body: body))
+    }
+
+    private func decodeCredential(_ data: Data) throws -> NativeCredential {
+        let credential = try JSONDecoder().decode(NativeCredential.self, from: data)
         guard credential.account.id.range(of: #"\A[1-9][0-9]*\z"#, options: .regularExpression) != nil
         else { throw AccountError.invalidResponse }
         return credential
@@ -100,10 +122,35 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
                 else { result.resume(throwing: error ?? AccountError.invalidResponse) }
             }
             session.presentationContextProvider = self
-            session.prefersEphemeralWebBrowserSession = true
+            session.prefersEphemeralWebBrowserSession = !path.hasSuffix("/auth/native/complete")
             self.authorization = session
             if !session.start() { result.resume(throwing: AccountError.invalidResponse) }
         }
+    }
+
+    func methods(_ credential: NativeCredential) async throws -> SignInMethods {
+        let data = try await request("api/v1/sign-ins", credential: credential)
+        return try JSONDecoder().decode(SignInMethods.self, from: data)
+    }
+
+    func prove(_ provider: String, credential: NativeCredential) async throws -> SignInReview {
+        struct Ticket: Decodable { let id: String }
+        let data = try await request("api/v1/sign-ins/" + provider, method: "POST", credential: credential)
+        let id = try JSONDecoder().decode(Ticket.self, from: data).id
+        guard let host = origin.host(), try Data(base64URL: id).count == 32 else { throw AccountError.invalidResponse }
+        let completion = origin.appending(path: "auth/link/complete")
+        let callback = try await authenticateInBrowser(origin.appending(path: "auth/link/" + id), host: host, path: completion.path())
+        guard callback == completion else { throw AccountError.authenticationFailed }
+        return try await review(id, credential: credential)
+    }
+
+    func review(_ id: String, credential: NativeCredential, version: String? = nil) async throws -> SignInReview {
+        var input = ["id": id]
+        input["version"] = version
+        let data = try await request("api/v1/sign-ins", method: "POST", credential: credential, body: JSONEncoder().encode(input))
+        var review = try JSONDecoder().decode(SignInReview.self, from: data)
+        review.id = id
+        return review
     }
 
     func prepareDeletion(_ credential: NativeCredential) async throws -> DeletionReceipt {

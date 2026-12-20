@@ -1,7 +1,28 @@
+@preconcurrency import GoogleSignIn
+@preconcurrency import MSAL
+import AuthenticationServices
+import SwiftUI
 import Foundation
 import XCTest
 import Synchronization
 @testable import YouDo
+
+private final class CancelLogin: GoogleLogin, MicrosoftLogin {
+    var configuration: GIDConfiguration?
+    func signIn(withPresenting: UIViewController, hint: String?, additionalScopes: [String]?, nonce: String?) async throws -> GIDSignInResult {
+        XCTAssertEqual(nonce, "nonce")
+        throw CancellationError()
+    }
+
+    func acquireToken(with parameters: MSALInteractiveTokenParameters) async throws -> MSALResult {
+        XCTAssertEqual(parameters.extraQueryParameters?["nonce"], "nonce")
+        throw CancellationError()
+    }
+}
+
+private final class AppleCredential: ASAuthorizationAppleIDCredential, @unchecked Sendable {
+    override var authorizationCode: Data? { Data("code".utf8) }
+}
 
 private final class AccountProtocol: URLProtocol, @unchecked Sendable {
     private struct Upload {
@@ -42,6 +63,17 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
         let mode = url.pathComponents[1]
         let response: (Int, String)
         switch url.lastPathComponent {
+        case "session":
+            response = (200, #"{"providers":["apple","google","microsoft"],"ios":[{"provider":"apple","client":"com.getyoudo.ios","server":"web","issuer":"https://appleid.apple.com"}]}"#)
+        case "challenge": response = (200, #"{"nonce":"server-nonce"}"#)
+        case "login": response = (200, #"{"token":"new","account":{"id":"72","provider":"apple"}}"#)
+        case "sign-ins" where request.httpMethod == "GET":
+            response = (200, #"{"methods":["apple","google"],"suggested":true}"#)
+        case "sign-ins":
+            response = (200, #"{"version":"current","methods":["google","apple"],"target":"microsoft","remove":false,"workspaces":[{"tasks":3,"lists":1,"shares":2},{"tasks":1,"lists":1,"shares":0}]}"#)
+        case "microsoft":
+            let ticket = Data(repeating: 2, count: 32).base64URL
+            response = (200, #"{"id":"\#(ticket)"}"#)
         case "native-session" where request.httpMethod == "DELETE":
             response = (204, "")
         case "native-session":
@@ -117,6 +149,7 @@ final class AccountLifecycleTests: XCTestCase {
             AccountService(origin: url, session: session) { start, host, path in
                 XCTAssertEqual(host, origin.host())
                 let completion = try XCTUnwrap(URL(string: "https://\(host)\(path)"))
+                if path.contains("/link/") { return completion }
                 if path.contains("/delete/") {
                     return mode == "refused" ? completion.appending(queryItems: [.init(name: "error", value: "auth_failed")]) : completion
                 }
@@ -139,6 +172,113 @@ final class AccountLifecycleTests: XCTestCase {
         }
         XCTAssertFalse(model.loadingAccount)
         try await test(model, origin)
+    }
+
+    private func render<V: View>(_ view: V) -> UIHostingController<V> {
+        let host = UIHostingController(rootView: view)
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 850)
+        host.view.layoutIfNeeded()
+        _ = host.sizeThatFits(in: host.view.bounds.size)
+        return host
+    }
+
+    func testManageMethods() async throws {
+        try await fixture("ok") { model, _ in
+            let credential = try XCTUnwrap(model.credential)
+            let settings = SignInSettings(model: model, credential: credential)
+            _ = settings.body
+            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
+            await model.updateMethods(.load)
+            XCTAssertNotNil(model.methodMessage)
+            model.conflict = nil
+            model.manageSignIns()
+            await Task.yield()
+            for _ in 0..<100 where model.accountBusy || model.methods == nil { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(model.methods?.methods, ["apple","google"])
+            _ = render(VStack { settings })
+            await model.updateMethods(.verify("unknown"))
+            XCTAssertNotNil(model.methodMessage)
+            _ = render(VStack { settings })
+            model.verifySignIn("microsoft")()
+            for _ in 0..<100 where model.signInReview == nil { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(model.signInReview?.action, "Merge accounts")
+            _ = render(VStack { settings })
+            model.cancelSignIn()
+            XCTAssertNil(model.signInReview)
+            await model.updateMethods(.verify("microsoft"))
+            model.confirmSignIn()
+            for _ in 0..<100 where model.accountBusy || model.signInReview != nil { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(model.methodMessage, "Sign-in methods updated.")
+            let remove = SignInReview(version: "a", target: "apple", remove: true, workspaces: [], methods: [])
+            XCTAssertEqual(remove.action, "Remove sign-in")
+            await model.signOut()
+            let content = WorkspaceContent(model: model, notifications: ReminderDelegate(),
+                                           navigation: WorkspaceNavigation(selection: "today"), started: .constant(false))
+            _ = render(content)
+            content.reloadProviders()
+            await model.signIn("apple") { request in
+                XCTAssertEqual((request as? ASAuthorizationAppleIDRequest)?.nonce, "server-nonce")
+                return .password(ASPasswordCredential(user: "wrong", password: "fixture"))
+            }
+            XCTAssertFalse(model.signedIn)
+            let service = try XCTUnwrap(model.accountService)
+            let signed = try await service.nativeLogin("google") { nonce in
+                XCTAssertEqual(nonce, "server-nonce")
+                return "proof"
+            }
+            XCTAssertEqual(signed.token, "new")
+
+            let archive = NSKeyedArchiver(requiringSecureCoding: true)
+            archive.encode("person", forKey: "user")
+            archive.encode(Data("code".utf8), forKey: "authorizationCode")
+            archive.encode([String](), forKey: "authorizedScopes")
+            let reader = try NSKeyedUnarchiver(forReadingFrom: archive.encodedData)
+            let result = try XCTUnwrap(AppleCredential(coder: reader))
+            await model.signIn("apple") { _ in .appleID(result) }
+            for _ in 0..<200 where model.loadingAccount { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertNotNil(model.workspace)
+            XCTAssertTrue(model.signedIn)
+            content.accountChanged()
+            XCTAssertTrue(content.navigation.showDataSettings)
+            await model.signOut()
+        }
+    }
+
+    func testProviderRequests() async throws {
+        AppClient.handle(URL(string: "msauth.com.getyoudo.ios://auth")!)
+        AppClient.handle(URL(string: "example://callback")!)
+        XCTAssertEqual(try AppClient.proof(Data("code".utf8)), "code")
+        XCTAssertThrowsError(try AppClient.proof(nil))
+        XCTAssertThrowsError(try AppClient.token(""))
+        let unused: AppClient.AppleRequest = { _ in throw CancellationError() }
+        var clients = SignInClients()
+        let config = MSALPublicClientApplicationConfig(clientId: UUID().uuidString)
+        _ = try clients.microsoft(config)
+        clients.microsoft = { _ in CancelLogin() }
+        clients.google = CancelLogin()
+        for provider in ["google","microsoft"] {
+            let client = AppClient(provider: provider, client: UUID().uuidString, server: "web",
+                                   issuer: "https://login.microsoftonline.com/common/v2.0")
+            XCTAssertEqual(client.installed, provider != "google")
+            do {
+                _ = try await client.authenticate("nonce", apple: unused, clients: clients)
+                XCTFail("Expected cancellation")
+            } catch is CancellationError {}
+        }
+        var tapped = false
+        let button = render(AppleSignInButton { tapped = true })
+        func tap(_ view: UIView) {
+            if let button = view as? ASAuthorizationAppleIDButton { button.sendActions(for: .touchUpInside) }
+            for child in view.subviews { tap(child) }
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = button
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        tap(button.view)
+        XCTAssertTrue(tapped)
     }
 
     func testRejectInvalidCallbacks() async throws {
