@@ -65,7 +65,10 @@ final class WorkspaceModel {
     var itemConflict: SyncAction? { replica?.actions.first { $0.problem != nil } }
     var canRetryBundle: Bool { itemConflict.map(SyncCoordinator.canRetryBundle) == true }
     private var pendingMigration: Bool {
-        replica?.baseline == nil && accountCache?.workspace != accountCache?.base
+        guard replica?.baseline == nil, let cache = accountCache else { return false }
+
+        // A reversed edit may still have reached the server.
+        return cache.workspace != cache.base || cache.pendingWorkspace != nil
     }
     var hasPendingEdits: Bool { replica?.actions.isEmpty == false || (usesItemSync && pendingMigration) }
     var usesItemSync: Bool { itemStore != nil }
@@ -561,6 +564,8 @@ final class WorkspaceModel {
             } else if action.operation == SyncActions.listBundle ||
                         (action.operation == "create" && action.changes.first?.kind == .list) {
                 try itemStore.discardBundle(action)
+                // Discarding a list can remove or rewrite the undo action.
+                syncUndo = nil
             } else { try itemStore.remove(action.sequence) }
             let current = try itemStore.load()
             localEditSerial += 1

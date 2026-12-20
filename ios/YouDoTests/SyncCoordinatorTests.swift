@@ -54,6 +54,11 @@ private final class ReplicaProtocol: URLProtocol, @unchecked Sendable {
                     ]))
                 }
             }
+            if mode == "listcollision" && !snapshot {
+                let list = TaskList(id: "books", name: "Shared")
+                rows = [.object(["kind": .string("list"), "id": .string(list.id), "position": .string("1"),
+                                 "version": .string("2"), "deleted": .bool(false), "value": try! .encode(list)])]
+            }
             if mode == "collision" && !snapshot {
                 let task = TaskRecord(id: "read", title: "Remote")
                 rows = [.object(["kind": .string("task"), "id": .string(task.id), "position": .string("1"),
@@ -70,7 +75,7 @@ private final class ReplicaProtocol: URLProtocol, @unchecked Sendable {
 
         switch mode {
         case "expires" where name == "uploads": return reject(Self.gone, "upload_expired")
-        case "collision": return reject(409, "structural_conflict")
+        case "collision", "listcollision": return reject(409, "structural_conflict")
         case "resume" where name == "commit": return reject(Self.gone, "upload_expired")
         case "resume": return reject(Self.tooManyRequests, "throttled")
         case "head": return reject(409, "structural_conflict")
@@ -322,6 +327,23 @@ extension SyncCoordinatorTests {
         XCTAssertEqual(saved.actions.count, 1)
         XCTAssertNil(saved.nextUpload)
         XCTAssertNil(saved.actions.first?.headRetries)
+    }
+
+    func testListCollision() async throws {
+        let local = try store()
+        try await queueBundle(local)
+        let blocked = try await coordinator("listcollision", local).sync()
+        let failed = try XCTUnwrap(blocked.actions.first)
+        XCTAssertEqual(failed.problem, "already_exists")
+
+        let task = TaskRecord(id: "late", title: "Private", listId: "books")
+        let edit = SyncEdit(kind: .task, id: task.id, original: nil, desired: try .encode(task))
+        _ = try local.enqueue(SyncAction(operation: "create", changes: [edit]))
+        try local.discardBundle(failed)
+
+        let recovered = try local.load()
+        XCTAssertEqual(try recovered.workspace().lists.first?.name, "Shared")
+        XCTAssertEqual(recovered.nextUpload?.changes.first?.desired?["listId"].text, "inbox")
     }
 
     func testBundleCollision() async throws {

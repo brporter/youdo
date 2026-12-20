@@ -275,9 +275,25 @@ extension AccountLifecycleTests {
                 XCTAssertTrue(model.removeList(list, moveTo: move ? target : nil))
                 if move { model.togglePriority(try XCTUnwrap(model.workspace?.tasks.last?.id)) }
                 model.resolveItemConflict(keep: false)
+                XCTAssertFalse(model.canUndo)
                 XCTAssertEqual(model.workspace?.tasks.map(\.listId), move ? [target, target] : [])
                 if move { XCTAssertEqual(model.workspace?.tasks.last?.priority, true) }
             }
+        }
+    }
+
+    func testReversedSavePending() async throws {
+        try await fixture("broken") { model, _ in
+            let store = try GuestStore.open(account: model.reminderScope)
+            let pending = Workspace(tasks: [TaskRecord(id: "draft", title: "Draft")])
+            try store.saveValue(AccountCache(revision: 1, base: Workspace(), workspace: Workspace(), pendingWorkspace: pending))
+
+            let cold = WorkspaceModel()
+            cold.configureAccount { _ in model.accountService! }
+            let window = TestWindow()
+            cold.runUpload(window)
+            try await window.waitForCompletion()
+            XCTAssertTrue(cold.hasPendingEdits)
         }
     }
 

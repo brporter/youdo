@@ -205,7 +205,7 @@ struct AccountSyncStore: Sendable {
 
             // A server record with the same ID cannot inherit edits to a discarded local record.
             var discarded = Set(bundle.changes.map(\.key))
-            let missingList = !current.nodes.contains { $0.key == list.key }
+            let listMatches = current.nodes.contains { $0.key == list.key && $0.value == list.desired }
             try delete(db, .actions, String(bundle.sequence))
 
             var followups = [SyncAction]()
@@ -213,15 +213,15 @@ struct AccountSyncStore: Sendable {
             for var action in current.actions.dropFirst(index + 1) {
                 let dependent = action.listAnchor == list.id || action.changes.contains { discarded.contains($0.key) }
                 let destination = action.fields["destinationId"] == .string(list.id)
-                let needsInbox = missingList && (destination || action.changes.contains { edit in
+                let needsInbox = !listMatches && (destination || action.changes.contains { edit in
                     edit.kind == .task && (edit.original?["listId"].text == list.id || edit.desired?["listId"].text == list.id)
                 })
                 let followsRemoval = action.changes.contains { deferredKeys.contains($0.key) }
                 guard dependent || needsInbox || followsRemoval else { continue }
                 guard action.frozen == nil, action.receipt == nil else { throw WorkspaceError.changed }
 
-                // Replace the missing list command with ordered edits to surviving tasks.
-                if action.operation == "removeList", action.changes.first?.key == list.key, missingList {
+                // Preserve task edits without removing an unrelated server list.
+                if action.operation == "removeList", action.changes.first?.key == list.key, !listMatches {
                     for edit in action.changes.dropFirst() where !discarded.contains(edit.key) {
                         deferredKeys.insert(edit.key)
                         followups.append(SyncAction(generation: action.generation,
