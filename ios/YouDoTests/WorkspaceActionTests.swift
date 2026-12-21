@@ -332,16 +332,22 @@ extension WorkspaceActionTests {
             view.showSettings()
             XCTAssertTrue(navigation.showDataSettings)
             XCTAssertTrue(view.settings().model === model)
-            view.confirmSignOut()
-            XCTAssertTrue(navigation.showSignOut)
+            let form = view.settings().body
+            form.confirmSignOut()
+            XCTAssertTrue(form.state.showSignOut)
         }
 
         let guest = WorkspaceModel()
         let view = WorkspaceContent(model: guest, notifications: ReminderDelegate(),
                                     navigation: WorkspaceNavigation(selection: "today"), started: .constant(false))
-        view.signIn("apple")()
+        let button = SignInButton(model: guest)
+        button.show()
+        _ = button.chooser()
+        button.cancel()
+        SignInOptions(model: guest).signIn("apple")()
         view.signOut()
-        view.discardAndSignOut()
+        view.settings().body.discardAndSignOut()
+        view.settings().body.signOut()
         await Task.yield()
         XCTAssertFalse(guest.signedIn)
         XCTAssertFalse(guest.accountBusy)

@@ -979,7 +979,6 @@ final class WorkspaceNavigation {
     var showSuggestions = false
     var showCompleted = false
     var reopening: TaskRecord?
-    var showSignOut = false
     var showDataSettings = false
 
     init(selection: String) {
@@ -987,11 +986,71 @@ final class WorkspaceNavigation {
     }
 }
 
+struct SignInButton: View {
+    let model: WorkspaceModel
+    @State private var presented = false
+
+    var body: some View {
+        if !model.signedIn {
+            Button("Sign in", action: show)
+                .disabled(model.accountBusy)
+                .sheet(isPresented: $presented, content: chooser)
+        }
+    }
+
+    func show() { presented = true }
+    func cancel() { presented = false }
+
+    func chooser() -> some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                SignInOptions(model: model)
+                    .disabled(model.accountBusy)
+                if let issue = model.accountIssue { Text(issue).foregroundStyle(.secondary) }
+            }
+            .padding()
+            .navigationTitle("Sign in")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+struct SignInOptions: View {
+    let model: WorkspaceModel
+    @Environment(\.authorizationController) private var authorizationController
+
+    func signIn(_ provider: String) -> () -> Void {
+        { Task { await model.signIn(provider, apple: authorizationController.performRequest) } }
+    }
+
+    @ViewBuilder var body: some View {
+        if model.accountService == nil {
+            Text("Sign-in is unavailable. Set YouDoAccountOrigin in the Xcode scheme to connect to a server.")
+        } else if let options = model.options {
+            if options.providers.isEmpty { Text("No sign-in methods are available.") }
+            ForEach(options.providers, id: \.self) { name in
+                if name == "apple" {
+                    AppleSignInButton(action: signIn(name)).frame(height: 44)
+                } else if let label = ProviderOptions.labels[name] {
+                    Button("Continue with " + label, action: signIn(name))
+                }
+            }
+        } else {
+            Button("Load sign-in options", action: reloadProviders)
+        }
+    }
+
+    func reloadProviders() { Task { await model.loadProviders() } }
+}
+
 struct WorkspaceContent: View {
     let model: WorkspaceModel
     let notifications: ReminderDelegate
     @Bindable var navigation: WorkspaceNavigation
-    @Environment(\.authorizationController) private var authorizationController
     @Binding var started: Bool
     @Environment(\.scenePhase) private var phase
     @FocusState private var captureFocused: Bool
@@ -1008,13 +1067,20 @@ struct WorkspaceContent: View {
                 } actions: {
                     Button("Use on this device", action: useDevice).buttonStyle(.borderedProminent)
                     if model.accountService != nil {
-                        providerButtons.disabled(model.accountBusy)
+                        SignInOptions(model: model).disabled(model.accountBusy)
                     }
                     if let issue = model.accountIssue { Text(issue).foregroundStyle(.secondary) }
                 }
+                .overlay(alignment: .topTrailing) { SignInButton(model: model).padding() }
             } else if let workspace = model.workspace {
                 NavigationSplitView(preferredCompactColumn: $navigation.compactColumn) {
                     WorkspaceSidebar(model: model, workspace: workspace, selected: $navigation.selected)
+                        .toolbar {
+                            ToolbarItemGroup(placement: .topBarTrailing) {
+                                Button("Data settings", systemImage: "gearshape", action: showSettings)
+                                SignInButton(model: model)
+                            }
+                        }
                 } detail: {
                     NavigationStack {
                         worklist(workspace)
@@ -1034,8 +1100,10 @@ struct WorkspaceContent: View {
                         Button("Sign out", action: signOut)
                     }
                 }
+                .overlay(alignment: .topTrailing) { SignInButton(model: model).padding() }
             }
         }
+        .sheet(isPresented: $navigation.showDataSettings, content: settings)
         .task(id: model.accountService?.origin) { await model.loadProviders() }
         .task {
             model.configureAccount()
@@ -1067,6 +1135,9 @@ struct WorkspaceContent: View {
             TaskEditor(task: task, lists: workspace.lists, today: model.today, model: model).id(id)
         } else {
             ContentUnavailableView("Task unavailable", systemImage: "checkmark.square")
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { SignInButton(model: model) }
+                }
         }
     }
 
@@ -1079,28 +1150,7 @@ struct WorkspaceContent: View {
         model.open()
     }
 
-    func signIn(_ provider: String) -> () -> Void {
-        { Task { await model.signIn(provider, apple: authorizationController.performRequest) } }
-    }
-
-    @ViewBuilder private var providerButtons: some View {
-        if let options = model.options {
-            ForEach(options.providers, id: \.self) { name in
-                if name == "apple" {
-                    AppleSignInButton(action: signIn(name)).frame(height: 44)
-                } else if let label = ProviderOptions.labels[name] {
-                    Button("Continue with " + label, action: signIn(name))
-                }
-            }
-        } else {
-            Button("Load sign-in options", action: reloadProviders)
-        }
-    }
-
-    func reloadProviders() { Task { await model.loadProviders() } }
     func signOut() { Task { await model.signOut() } }
-    func discardAndSignOut() { Task { await model.signOut(discardPending: true) } }
-    func confirmSignOut() { navigation.showSignOut = true }
     func showSuggestions() { navigation.showSuggestions = true }
     func hideSuggestions() { navigation.showSuggestions = false }
     func showSettings() { navigation.showDataSettings = true }
@@ -1124,7 +1174,8 @@ struct WorkspaceContent: View {
 
     func accountChanged() {
         if model.signedIn { started = true }
-        if model.methods?.suggested == true { showSettings() }
+        navigation.showSuggestions = false
+        navigation.showDataSettings = model.methods?.suggested == true
         navigation.taskID = nil
         navigation.selected = "today"
     }
@@ -1178,15 +1229,6 @@ struct WorkspaceContent: View {
         }
     }
 
-    @ViewBuilder func accountActions() -> some View {
-        if model.signedIn {
-            Button("Sync now", action: model.scheduleSync)
-            Button("Sign out", action: confirmSignOut)
-        } else {
-            providerButtons
-        }
-    }
-
     @ViewBuilder func listOptions(_ list: TaskList, workspace: Workspace) -> some View {
         Picker("Sort tasks", selection: sortOrder(list)) {
             sortOptions
@@ -1227,7 +1269,10 @@ struct WorkspaceContent: View {
                 ForEach(proposed, id: \.0.id, content: suggestion)
             }
             .navigationTitle("Suggestions")
-            .toolbar { Button("Done", action: hideSuggestions) }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done", action: hideSuggestions) }
+                ToolbarItem(placement: .topBarTrailing) { SignInButton(model: model) }
+            }
         }
     }
 
@@ -1334,38 +1379,23 @@ struct WorkspaceContent: View {
         .listStyle(.insetGrouped)
         .navigationTitle(list?.name ?? Builtin(rawValue: view)?.title ?? "Search")
         .toolbar {
-            if view == "today" { Button("Suggestions", action: showSuggestions) }
-            Button("Data settings", systemImage: "gearshape", action: showSettings)
-            if model.accountService != nil {
-                Menu("Account", systemImage: "person.crop.circle") {
-                    accountActions()
-                }.disabled(model.accountBusy)
-            }
-            if let list {
-                Menu("List options", systemImage: "ellipsis.circle") {
-                    listOptions(list, workspace: workspace)
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if view == "today" { Button("Suggestions", action: showSuggestions) }
+                if model.signedIn {
+                    Button("Sync now", systemImage: "arrow.triangle.2.circlepath", action: model.scheduleSync)
+                        .disabled(model.accountBusy)
                 }
+                if let list {
+                    Menu("List options", systemImage: "ellipsis.circle") {
+                        listOptions(list, workspace: workspace)
+                    }
+                }
+                SignInButton(model: model)
             }
         }
-        .confirmationDialog("Sign out?", isPresented: $navigation.showSignOut) {
-            signOutActions(pending: model.hasPendingEdits)
-        } message: {
-            Text(model.hasPendingEdits
-                 ? "Some edits are still waiting to sync. Edits the server already received may appear on other devices."
-                 : "Saved edits stay on this device. Sign in again to continue syncing.")
-        }
-        .sheet(isPresented: $navigation.showDataSettings, content: settings)
         .sheet(isPresented: $navigation.showSuggestions, content: suggestions)
         .confirmationDialog("Reopen repeating task?", isPresented: $navigation.reopening.isPresented(),
                             presenting: navigation.reopening, actions: reopenAction, message: reopenMessage)
-    }
-
-    @ViewBuilder func signOutActions(pending: Bool) -> some View {
-        Button("Sign out", action: signOut)
-        if pending {
-            Button("Stay signed in and sync", action: model.scheduleSync)
-            Button("Discard local edits and sign out", role: .destructive, action: discardAndSignOut)
-        }
     }
 
     func reopenAction(_ task: TaskRecord) -> some View {

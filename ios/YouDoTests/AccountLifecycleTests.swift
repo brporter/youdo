@@ -63,6 +63,8 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
         let mode = url.pathComponents[1]
         let response: (Int, String)
         switch url.lastPathComponent {
+        case "session" where mode == "empty":
+            response = (200, #"{"providers":[]}"#)
         case "session":
             response = (200, #"{"providers":["apple","google","microsoft"],"ios":[{"provider":"apple","client":"com.getyoudo.ios","server":"web","issuer":"https://appleid.apple.com"}]}"#)
         case "challenge": response = (200, #"{"nonce":"server-nonce"}"#)
@@ -182,6 +184,28 @@ final class AccountLifecycleTests: XCTestCase {
         return host
     }
 
+    func testAccountControls() async throws {
+        let guest = WorkspaceModel()
+        guest.accountIssue = "Sign-in unavailable"
+        _ = render(SignInButton(model: guest).chooser())
+        XCTAssertFalse(guest.signedIn)
+
+        try await fixture("empty") { model, _ in
+            let form = DataSettings(model: model).body
+            model.accountIssue = "Couldn’t sign out."
+            _ = render(form)
+            form.confirmSignOut()
+            XCTAssertTrue(form.state.showSignOut)
+            XCTAssertTrue(model.signedIn)
+            form.signOut()
+            for _ in 0..<200 where model.signedIn { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(model.signedIn)
+            await model.loadProviders()
+            XCTAssertEqual(model.options?.providers, [])
+            _ = render(SignInButton(model: model).chooser())
+        }
+    }
+
     func testManageMethods() async throws {
         try await fixture("ok") { model, _ in
             let credential = try XCTUnwrap(model.credential)
@@ -215,7 +239,7 @@ final class AccountLifecycleTests: XCTestCase {
             let content = WorkspaceContent(model: model, notifications: ReminderDelegate(),
                                            navigation: WorkspaceNavigation(selection: "today"), started: .constant(false))
             _ = render(content)
-            content.reloadProviders()
+            SignInOptions(model: model).reloadProviders()
             await model.signIn("apple") { request in
                 XCTAssertEqual((request as? ASAuthorizationAppleIDRequest)?.nonce, "server-nonce")
                 return .password(ASPasswordCredential(user: "wrong", password: "fixture"))
