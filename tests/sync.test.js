@@ -1,47 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { mergeGuestWorkspace, mergeWorkspaces, parseWorkspaceBackup } from '../src/sync.js';
-import { createTask, emptyWorkspace } from '../src/tasks.js';
+import { mergeGuestWorkspace, mergeBackup, mergeSteps, parseWorkspaceBackup } from '../src/sync.js';
+import { createTask } from '../src/tasks.js';
 
 const task = (id, fields = {}) => createTask({ id, title: id, ...fields });
 const workspace = (tasks, lists = [], groups = []) => ({ tasks, lists, groups });
 
-test('independent offline edits and deletions merge by task ID', () => {
-  const one = task('one');
-  const two = task('two');
-  const three = task('three');
-  const base = workspace([one, two]);
-  assert.deepEqual(
-    mergeWorkspaces(base, workspace([{ ...one, notes: 'local' }]), workspace([one, two, three])),
-    workspace([{ ...one, notes: 'local' }, three]),
-  );
-});
-
-test('concurrent recurring completions require a decision instead of creating two successors', () => {
-  const original = task('original', { repeat: 'daily', due: '2030-01-01' });
-  const device = workspace([{ ...original, completedAt: 1000, successorId: 'device' }, task('device')]);
-  const server = workspace([{ ...original, completedAt: 2000, successorId: 'server' }, task('server')]);
-  assert.equal(mergeWorkspaces(workspace([original]), device, server), null);
-});
-
-test('merging a list deletion with a newly added task cannot orphan the task', () => {
-  const lists = [{ id: 'work', name: 'Work', groupId: '', sort: 'manual' }];
-  const base = workspace([], lists);
-  assert.equal(
-    mergeWorkspaces(base, emptyWorkspace(), workspace([task('new', { listId: 'work' })], lists)),
-    null,
-  );
-});
-
-test('a manual reorder and an independent addition are retained', () => {
-  const [one, two, three] = ['one', 'two', 'three'].map((id) => task(id));
-  assert.deepEqual(
-    mergeWorkspaces(workspace([one, two]), workspace([two, one]), workspace([one, two, three])),
-    workspace([two, three, one]),
-  );
-});
-
-test('workspace backup can import the previous browser format', () => {
+test('workspace backup validates references', () => {
   const data = workspace([task('task-1')]);
   assert.deepEqual(parseWorkspaceBackup(JSON.stringify(data)), data);
   assert.throws(() =>
@@ -104,13 +69,13 @@ test('copying a single conflicting occurrence keeps its entire recurring chain t
   assert.equal(result.workspace.tasks[2].successorId, result.workspace.tasks[3].id);
 });
 
-test('incompatible reorderings conflict and a single server reorder survives a device edit', () => {
+test('step reorder conflicts and independent edits', () => {
   const [a, b, c] = ['a', 'b', 'c'].map((id) => task(id));
   const base = workspace([a, b, c]);
-  assert.equal(mergeWorkspaces(base, workspace([b, a, c]), workspace([a, c, b])), null);
+  assert.throws(() => mergeSteps(base.tasks, [b, a, c], [a, c, b]));
   assert.deepEqual(
-    mergeWorkspaces(base, workspace([a, { ...b, title: 'updated' }, c]), workspace([c, a, b])),
-    workspace([c, a, { ...b, title: 'updated' }]),
+    mergeSteps(base.tasks, [a, { ...b, title: 'updated' }, c], [c, a, b]),
+    [c, a, { ...b, title: 'updated' }],
   );
 });
 
@@ -146,25 +111,7 @@ test('backup validation checks dates, record IDs, references, flags and timestam
     assert.throws(() => parseWorkspaceBackup(JSON.stringify(data)));
 });
 
-test('a concurrent group removal and new list assignment require conflict resolution', () => {
-  const groups = [{ id: 'g', name: 'Group' }];
-  const base = workspace([], [], groups);
-  const server = workspace([], [{ id: 'l', name: 'List', groupId: 'g', sort: 'manual' }], groups);
-  assert.equal(mergeWorkspaces(base, emptyWorkspace(), server), null);
-});
-
-test('simultaneous manual ordering in separate lists and completion sections merges', () => {
-  const lists = ['home', 'work'].map(id => ({ id, name: id, groupId: '', sort: 'manual' }));
-  const [a,b,c,d,e,f] = ['home','work','home','work','home','home'].map((listId, i) =>
-    task('t' + i, { listId, completedAt: i >= 4 ? 1 : null }));
-  const make = tasks => workspace(tasks, lists);
-  const base = make([a,b,c,d,e,f]);
-  const device = make([c,b,a,d,e,f]);
-  const server = make([a,d,c,b,f,e]);
-  assert.deepEqual(mergeWorkspaces(base, device, server), make([c,d,a,b,f,e]));
-});
-
-test('concurrent additions of independent groups retain both', () => {
+test('backup appends new groups and skips identical records', () => {
   const a = {id: 'a', name: 'One'}, b = {id: 'b', name: 'Two'};
-  assert.deepEqual(mergeWorkspaces(emptyWorkspace(), workspace([], [], [a]), workspace([], [], [b])).groups, [b, a]);
+  assert.deepEqual(mergeBackup(workspace([], [], [a]), workspace([], [], [b, a])).groups, [a, b]);
 });

@@ -223,13 +223,4 @@ final class SyncActionTests: XCTestCase {
         XCTAssertEqual(try payload(restore, before)["type"], .string("restoreTask"))
     }
 
-    func testMigrationRequiresReviewForStructuralDeletes() throws {
-        let base = Workspace(tasks: [task], groups: [ListGroup(id: "g", name: "Group")])
-        let local = Workspace(tasks: [TaskRecord(id: "b", title: "Replace")])
-        let cache = AccountCache(revision: 2, base: base, workspace: local)
-        let changes = try SyncActions.migrate(cache, replica: replica(base))
-        XCTAssertEqual(changes.map(\.operation), ["delete", "delete", "create"])
-        XCTAssertEqual(changes.first?.problem, "migration_review")
-        XCTAssertTrue(try SyncActions.migrate(cache, replica: replica(local)).isEmpty)
-    }
 }

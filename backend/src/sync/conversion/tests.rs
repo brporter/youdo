@@ -1,7 +1,8 @@
 use super::*;
+use serde_json::json;
 
 #[test]
-fn conversion_rejects_invalid_and_oversize_legacy_documents() {
+fn validate_import_limits() {
     let invalid = json!({"tasks":[],"groups":[]});
     assert_eq!(
         validate(&invalid).unwrap_err().body["error"]["code"],
@@ -16,7 +17,7 @@ fn conversion_rejects_invalid_and_oversize_legacy_documents() {
 
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn maintenance_checks_stale_and_changed_conversion_sources(pool: PgPool) {
+async fn maintenance_rotates_generation(pool: PgPool) {
     let actor: i64 = sqlx::query_scalar(
         "INSERT INTO accounts(provider,issuer,subject) VALUES('test','test','test') RETURNING id",
     )
@@ -28,102 +29,42 @@ async fn maintenance_checks_stale_and_changed_conversion_sources(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    assert!(
-        operate(&pool, "convert")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("maintenance")
-    );
-    assert!(
-        operate(&pool, "nonsense")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("expected sync")
-    );
-    assert!(
-        convert_owner(&pool, actor, false, false)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("maintenance")
-    );
-    operate(&pool, "maintenance").await.unwrap();
-    assert!(
-        operate(&pool, "rows")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("unconverted")
-    );
-    assert!(
-        operate(&pool, "verify")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("not been converted")
-    );
-    sqlx::query("INSERT INTO list_shares(owner_id,list_id,email,expires_at) VALUES($1,'missing','user@example.invalid',now()+interval '1 day')")
-        .bind(actor).execute(&pool).await.unwrap();
-    assert!(
-        operate(&pool, "convert")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("stale list grant")
-    );
-    sqlx::query("DELETE FROM list_shares")
-        .execute(&pool)
-        .await
-        .unwrap();
-    operate(&pool, "convert").await.unwrap();
-    sqlx::query("UPDATE account_workspaces SET revision=1 WHERE account_id=$1")
-        .bind(actor)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(
-        operate(&pool, "verify")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("source changed")
-    );
-    sqlx::query("UPDATE account_workspaces SET revision=0 WHERE account_id=$1")
-        .bind(actor)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO workspace_groups(owner_id,id,version,position,value) VALUES($1,'unexpected',0,1,'{\"id\":\"unexpected\",\"name\":\"Unexpected\"}')")
-        .bind(actor).execute(&pool).await.unwrap();
-    assert!(
-        operate(&pool, "verify")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("round trip differs")
-    );
-    sqlx::query("DELETE FROM workspace_groups")
-        .execute(&pool)
-        .await
-        .unwrap();
-    operate(&pool, "rows").await.unwrap();
-    operate(&pool, "maintenance").await.unwrap();
-    let before: uuid::Uuid =
-        sqlx::query_scalar("SELECT generation FROM account_workspaces WHERE account_id=$1")
-            .bind(actor)
+
+    let generation = async || {
+        sqlx::query_scalar::<_, uuid::Uuid>("SELECT generation FROM account_workspaces")
             .fetch_one(&pool)
             .await
-            .unwrap();
+            .unwrap()
+    };
+    let before = generation().await;
+    assert!(operate(&pool, "reset-generations").await.is_err());
+    operate(&pool, "maintenance").await.unwrap();
+    super::super::cleanup::run(&pool).await.unwrap();
+    assert!(
+        super::super::ensure_writable(&mut pool.acquire().await.unwrap())
+            .await
+            .is_err()
+    );
     operate(&pool, "reset-generations").await.unwrap();
-    let after: uuid::Uuid =
-        sqlx::query_scalar("SELECT generation FROM account_workspaces WHERE account_id=$1")
-            .bind(actor)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_ne!(before, after);
-    // Reopening row mode keeps its existing foreign key rather than attempting to recreate it.
+    assert_ne!(before, generation().await);
     operate(&pool, "rows").await.unwrap();
+}
+
+#[sqlx::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn replace_reorders_and_removes(pool: PgPool) {
+    let mut tx = pool.begin().await.unwrap();
+    let owner: i64 = sqlx::query_scalar("INSERT INTO accounts(provider,issuer,subject) VALUES ('google','test','owner') RETURNING id").fetch_one(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO account_workspaces(account_id) VALUES ($1)")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let mut data = json!({"groups":[{"id":"one","name":"One"},{"id":"two","name":"Two"},{"id":"three","name":"Three"}],"lists":[],"tasks":[]});
+    replace(&mut tx, owner, &data).await.unwrap();
+    let groups = data["groups"].as_array_mut().unwrap();
+    groups.pop();
+    groups.reverse();
+    replace(&mut tx, owner, &data).await.unwrap();
+    assert_eq!(repository::assemble(&mut tx, owner).await.unwrap(), data);
 }

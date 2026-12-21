@@ -84,21 +84,25 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(state.tasks.first?.completedAt, due.milliseconds)
     }
 
+    func testBackupOrder() throws {
+        let current = Workspace(tasks: [coffee, bread])
+        let backup = Workspace(tasks: [tea, coffee])
+        XCTAssertEqual(try current.addingBackup(backup).tasks, [coffee, bread, tea])
+    }
+
     func testMergeConflictsAndOrder() throws {
-        let base = Workspace(tasks: [coffee, bread, tea])
-        let left = Workspace(tasks: [bread, coffee, tea])
-        let right = Workspace(tasks: [coffee, tea, bread])
-        XCTAssertEqual(try Workspace.merge(base: base, local: base, remote: right), right)
-        XCTAssertEqual(try Workspace.merge(base: base, local: left, remote: base), left)
-        XCTAssertThrowsError(try Workspace.merge(base: base, local: left, remote: right))
+        let base = [coffee, bread, tea]
+        let left = [bread, coffee, tea]
+        let right = [coffee, tea, bread]
+        XCTAssertThrowsError(try Workspace.mergeRecords(base, left, right))
         var edited = coffee
         edited.title = "Beans"
         let milk = TaskRecord(id: "m", title: "Milk")
-        let additions = Workspace(tasks: [edited, milk, bread, tea])
-        let expected = Workspace(tasks: [bread, edited, milk, tea])
-        XCTAssertEqual(try Workspace.merge(base: base, local: left, remote: additions), expected)
-        XCTAssertEqual(try Workspace.merge(base: base, local: additions, remote: left), expected)
-        XCTAssertThrowsError(try Workspace.merge(base: base, local: additions, remote: Workspace(tasks: [bread, tea])))
+        let additions = [edited, milk, bread, tea]
+        let expected = [bread, edited, milk, tea]
+        XCTAssertEqual(try Workspace.mergeRecords(base, left, additions), expected)
+        XCTAssertEqual(try Workspace.mergeRecords(base, additions, left), expected)
+        XCTAssertThrowsError(try Workspace.mergeRecords(base, additions, [bread, tea]))
     }
 
     func testGuestCopiesStayLinkedAndIdempotent() throws {

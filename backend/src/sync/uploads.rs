@@ -312,7 +312,7 @@ pub(super) async fn commit(
             } else {
                 crate::telemetry::internal(
                     "sync.replace",
-                    conversion::replace(db, access.owner, &current, false),
+                    conversion::replace(db, access.owner, &current),
                 )
                 .await?
             };
@@ -464,7 +464,7 @@ async fn restore_selection(
     })?;
     let version = crate::telemetry::internal(
         "sync.replace",
-        conversion::replace(db, access.owner, &document, false),
+        conversion::replace(db, access.owner, &document),
     )
     .await?;
     Ok(write::acknowledgment(

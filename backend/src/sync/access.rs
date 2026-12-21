@@ -63,11 +63,10 @@ pub(super) async fn transaction(pool: &PgPool, writing: bool) -> Result<Transact
     .await?;
     match mode(&mut tx, writing).await?.as_str() {
         "rows" => Ok(tx),
-        "maintenance" => Err(ApiError::new(
+        _ => Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "temporarily_unavailable",
         )),
-        _ => Err(ApiError::unavailable()),
     }
 }
 
@@ -97,9 +96,9 @@ pub(super) async fn resolve(
             .await?;
     }
     let head = telemetry::client(if writing { "db.workspace.lock" } else { "db.workspace.read" }, sqlx::query_as::<_, (Uuid, i64, i64)>(if writing {
-        "SELECT generation,revision,floor_revision FROM account_workspaces WHERE account_id=$1 AND storage_version=2 FOR UPDATE"
+        "SELECT generation,revision,floor_revision FROM account_workspaces WHERE account_id=$1 FOR UPDATE"
     } else {
-        "SELECT generation,revision,floor_revision FROM account_workspaces WHERE account_id=$1 AND storage_version=2"
+        "SELECT generation,revision,floor_revision FROM account_workspaces WHERE account_id=$1"
     }).bind(owner).fetch_optional(&mut *db)).await?.ok_or_else(ApiError::unavailable)?;
     if let Some(share) = share {
         let sql = "SELECT l.id,l.incarnation,l.content_version,l.floor_revision FROM list_shares s \

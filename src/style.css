@@ -329,7 +329,6 @@ a.button { text-decoration: none; }
 .guest-choice { border-top: 1px solid var(--line); padding-top: 12px; }
 .guest-choice > p { color: var(--muted); }
 .account-action-error { flex-basis: 100%; text-align: right; font-size: .875rem; }
-.transfer-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 16px; }
 
 .provider-sign-in { display: grid; grid-template-columns: 20px 1fr 20px; gap: 10px; text-align: center; }
 .provider-logo { width: 20px; height: 20px; }

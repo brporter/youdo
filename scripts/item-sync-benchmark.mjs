@@ -70,23 +70,6 @@ for (const part of parts) {
   assert.equal(result.status, 200);
 }
 assert.equal((await call(path + '/commit', { method: 'POST', body: '{}', key: randomUUID() })).status, 200);
-const legacy = await call('/workspace');
-assert.equal(legacy.status, 200);
-let baseRevision = legacy.data.revision;
-for (const action of ['completion', 'reorder', 'recurrence']) {
-  const draft = structuredClone(legacy.data.workspace);
-  if (action === 'completion') draft.tasks[6].completedAt = 1797175504000;
-  if (action === 'reorder') draft.tasks.splice(1, 0, draft.tasks.splice(6, 1)[0]);
-  if (action === 'recurrence') {
-    const task = draft.tasks[6];
-    Object.assign(task, { repeat: 'daily', due: '2026-12-13', completedAt: 1797175504000, successorId: 'trial-next' });
-    draft.tasks.push({ ...task, id: 'trial-next', completedAt: null, due: '2026-12-14', successorId: null });
-  }
-  const { data, ...sample } = await call('/workspace', { method: 'PUT', body: JSON.stringify({ baseRevision, workspace: draft }) });
-  baseRevision = data?.revision ?? baseRevision;
-  console.log(JSON.stringify({ protocol: 'v1', action, ...sample }));
-}
-console.log(JSON.stringify({ protocol: 'v1', action: 'initial-or-idle', responseBytes: legacy.responseBytes }));
 const boot = await read('/v2/snapshot');
 console.log(JSON.stringify({ protocol: 'v2', action: 'bootstrap', pages: boot.count, responseBytes: boot.bytes, lists, perList }));
 let cursor = boot.page.cursor;

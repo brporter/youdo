@@ -50,7 +50,6 @@ export async function checkDeletion(receipt) {
   const storage = workspaceStorage(account);
   storage.forgetTransfer();
   localStorage.removeItem(storage.key);
-  localStorage.removeItem(appStorageKey('youdo.item-sync.' + account));
   sessionStorage.removeItem(receiptKey);
   return { account, message: status.appleRevoked === false
     ? 'Account deleted. Remove YouDo from Sign in with Apple to disconnect Apple access.'

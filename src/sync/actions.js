@@ -109,52 +109,6 @@ export function buildAction(hint, before, after, view) {
   };
 }
 
-export function migrateLegacy(source, view) {
-  if (!source) return [];
-  const { workspace, sync } = source;
-  const baseline = sync?.base ?? emptyWorkspace();
-  const pairs = new Map();
-  const baseTasks = new Map(baseline.tasks.map(task => [task.id, task]));
-  for (const task of workspace.tasks) {
-    const previous = baseTasks.get(task.id);
-    if ((previous?.successorId ?? null) !== (task.successorId ?? null)) {
-      const extra = task.successorId ?? previous.successorId;
-      pairs.set(task.id, extra);
-      pairs.set(extra, task.id);
-    }
-  }
-  const actions = kinds.flatMap(kind => changesBetween(baseline, workspace, kind).map(changed => {
-    const desired = changed.desired;
-    const remote = view.entities.find(item => item.kind === kind && item.id === changed.id)?.value ?? null;
-    if (sameValue(remote, desired)) return null;
-    const after = { ...baseline, [kind + 's']: baseline[kind + 's'].filter(item => item.id !== changed.id) };
-    if (desired) after[kind + 's'].push(desired);
-    const action = buildAction({ type: 'edit', kind, id: changed.id }, baseline, after, view);
-    if (action && (!sync || (kind !== 'task' && !desired) || (kind === 'task' && pairs.has(changed.id)))) {
-      action.problem = 'migration_review';
-    }
-    return action;
-  }).filter(Boolean));
-  if (sync) for (const kind of kinds) {
-    const previous = baseline[kind + 's'].map(item => item.id);
-    const next = workspace[kind + 's'].map(item => item.id);
-    const shared = new Set(next);
-    const known = new Set(previous);
-    const oldOrder = previous.filter(id => shared.has(id));
-    const intended = next.filter(id => known.has(id));
-    if (sameValue(oldOrder, intended)) continue;
-    const desired = intended[0];
-    const record = byId(workspace, kind, desired);
-    actions.push({
-      id: mutationId(), createdAt: Date.now(), generation: view.baseline.generation,
-      operation: { type: 'legacyOrder', kind, previous: oldOrder, intended },
-      problem: 'migration_review', changes: [change(kind, desired, record, record)],
-      reorder: { collection: kind + 's', ids: intended },
-    });
-  }
-  return actions;
-}
-
 function comparePatch(change, current) {
   const result = {};
   const reminderFields = ['reminder', 'reminderDelivered', 'reminderDismissed'];

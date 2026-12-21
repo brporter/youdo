@@ -12,12 +12,10 @@ final class WorkspaceModelTests: XCTestCase {
         XCTAssertFalse(model.hasPendingEdits)
         XCTAssertNil(model.itemConflict)
         XCTAssertFalse(model.canUndo)
-        XCTAssertFalse(model.usesItemSync)
         XCTAssertFalse(model.loadingAccount)
         XCTAssertFalse(model.signedIn)
         XCTAssertEqual(model.reminderScope, "guest")
         model.undoEdit()
-        model.resolveConflict(useRemote: true)
         model.resolveItemConflict(keep: true)
         model.scheduleSync()
         let defaults = UserDefaults.standard
@@ -116,50 +114,7 @@ extension WorkspaceModelTests {
         let account = model.reminderScope
         guard account != "guest" else { return XCTFail("Expected account-specific storage") }
         defer { try? GuestStore.deleteAccount(account) }
-        // A pending conflict keeps the coordinator offline throughout these edits.
-        model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
         try exercise(model, GuestStore.open(account: account))
-    }
-
-    @MainActor
-    func testCachedAccountEdits() async throws {
-        try withAccount { model, store in
-            let local = Workspace(tasks: [TaskRecord(title: "Local")])
-            let cache = AccountCache(revision: 1, base: Workspace(), workspace: local)
-            try store.saveValue(cache)
-            model.resolveConflict(useRemote: true)
-            XCTAssertNotNil(model.accountIssue)
-            model.open()
-            XCTAssertNil(model.accountIssue)
-            XCTAssertEqual(model.workspace, local)
-            XCTAssertTrue(model.change { $0.tasks[0].title = "Edited" })
-            XCTAssertEqual(try store.loadValue(AccountCache.self)?.workspace.tasks.first?.title, "Edited")
-            XCTAssertFalse(model.change { _ in throw WorkspaceError.changed })
-            XCTAssertTrue(model.error?.contains("changed") == true)
-            XCTAssertFalse(model.hasPendingEdits)
-        }
-    }
-
-    @MainActor
-    func testLegacyPendingProjection() async throws {
-        try withAccount { model, store in
-            let original = Workspace(tasks: [TaskRecord(id: "t", title: "Tea")],
-                                     lists: [TaskList(id: "l", name: "Home")],
-                                     groups: [ListGroup(id: "g", name: "Group")])
-            try store.saveValue(AccountCache(revision: 5, base: original, workspace: original))
-            let items = AccountSyncStore(backing: store)
-            try items.initialize()
-            var next = original
-            next.tasks[0].title = "Coffee"
-            let patch = try XCTUnwrap(SyncActions.prepare(.edit(.task, "t"), before: original,
-                                                           after: next, replica: items.load()))
-            _ = try items.enqueue(patch)
-            model.open()
-            XCTAssertNil(model.error)
-            XCTAssertTrue(model.hasPendingEdits)
-            XCTAssertEqual(model.workspace, next)
-            XCTAssertEqual(try JSONDecoder().decode(Workspace.self, from: model.exportWorkspace()), next)
-        }
     }
 
     @MainActor
@@ -229,7 +184,6 @@ extension WorkspaceModelTests {
             try items.stage(0, data: data)
             try items.install(JSONDecoder().decode(SyncPage.self, from: data))
             model.open()
-            XCTAssertTrue(model.usesItemSync)
             XCTAssertEqual(model.workspace, local)
             XCTAssertFalse(model.change { $0.tasks.removeAll() })
             XCTAssertTrue(model.change(intent: .edit(.task, task.id), undoable: true) { $0.tasks[0].title = "New" })
@@ -264,7 +218,6 @@ extension WorkspaceModelTests {
             for keep in [true, false] {
                 let reopened = WorkspaceModel()
                 reopened.configureAccount()
-                reopened.conflict = model.conflict
                 reopened.open()
                 XCTAssertEqual(reopened.itemConflict?.id, pending.id)
                 let view = WorkspaceContent(model: reopened, notifications: ReminderDelegate(),

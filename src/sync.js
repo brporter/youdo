@@ -1,13 +1,6 @@
-import { browserOp, legacyHint, requestId, siteFetch } from './telemetry.js';
-import { appPath } from './app-path.js';
-import { validateWorkspace } from './validation.js';
-import { emptyWorkspace, INBOX, taskSection, workspaceStorage } from './tasks.js';
-
 export { parseWorkspaceBackup } from './validation.js';
 
-export const SYNC_EVENT = 'youdo-workspace-sync';
 const collections = ['groups', 'lists', 'tasks'];
-const encodedLimit = 1_500_000;
 
 export function sameValue(left, right) {
   if (left === right) return true;
@@ -22,7 +15,7 @@ function indexRecords(items) {
   return new Map(items.map(item => [item.id, item]));
 }
 
-function mergeCollection(base, local, remote, collection) {
+function mergeStepEdits(base, local, remote) {
   const maps = [base, local, remote].map(indexRecords);
   const merged = new Map();
   for (const id of new Set(maps.flatMap(map => [...map.keys()]))) {
@@ -39,36 +32,16 @@ function mergeCollection(base, local, remote, collection) {
   const shared = new Set(base.filter(item => merged.has(item.id) && maps[1].has(item.id) && maps[2].has(item.id)).map(item => item.id));
   const sequences = [base, local, remote]
     .map(items => items.filter(item => merged.has(item.id)).map(item => item.id));
-  const scope = id => {
-    const item = merged.get(id);
-    if (collection === 'tasks') return taskSection(item);
-    if (collection === 'lists') return item.groupId;
-    return '';
-  };
-  const sections = new Map();
-  for (const [side, ids] of sequences.entries()) {
-    for (const id of ids) {
-      const key = scope(id);
-      if (!sections.has(key)) sections.set(key, [[], [], []]);
-      sections.get(key)[side].push(id);
-    }
-  }
-  const order = mergeOrder(...sequences, shared, false);
-  const queues = new Map();
-  for (const [key, sides] of sections) {
-    const sectionOrder = mergeOrder(...sides, shared, true);
-    if (!sectionOrder) return null;
-    queues.set(key, sectionOrder.reverse());
-  }
-  return order.map(id => merged.get(queues.get(scope(id)).pop()));
+  const order = mergeOrder(...sequences, shared);
+  return order?.map(id => merged.get(id));
 }
 
-function mergeOrder(base, local, remote, shared, checkConflict) {
+function mergeOrder(base, local, remote, shared) {
   const [baseOrder, localOrder, remoteOrder] = [base, local, remote]
     .map(items => items.filter(id => shared.has(id)));
   const reorderedLocal = !sameValue(localOrder, baseOrder);
   const reorderedRemote = !sameValue(remoteOrder, baseOrder);
-  if (checkConflict && reorderedLocal && reorderedRemote && !sameValue(localOrder, remoteOrder)) return null;
+  if (reorderedLocal && reorderedRemote && !sameValue(localOrder, remoteOrder)) { return null; }
 
   const [primary, secondary] = reorderedRemote ? [remote, local] : [local, remote];
   const order = [...primary];
@@ -88,24 +61,28 @@ function mergeOrder(base, local, remote, shared, checkConflict) {
 export class StepConflict extends Error {}
 
 export function mergeSteps(base, draft, current) {
-  const steps = mergeCollection(base, draft, current, 'steps');
+  const steps = mergeStepEdits(base, draft, current);
   if (!steps) throw new StepConflict('A step changed elsewhere. Review the latest steps before applying your edits.');
   return steps;
 }
 
-export function mergeWorkspaces(base, local, remote) {
-  if (sameValue(local, remote) || sameValue(remote, base)) return local;
-  if (sameValue(local, base)) return remote;
+// Match the upload service. Keep existing order and append new records.
+export function mergeBackup(current, backup) {
   const result = {};
   for (const collection of collections) {
-    result[collection] = mergeCollection(base[collection], local[collection], remote[collection], collection);
-    if (result[collection] === null) return null;
+    const existing = indexRecords(current[collection]);
+    const records = [...current[collection]];
+    for (const record of backup[collection]) {
+      const previous = existing.get(record.id);
+      if (!previous) {
+        records.push(record);
+        continue;
+      }
+      if (!sameValue(previous, record)) { return null; }
+    }
+    result[collection] = records;
   }
-  const lists = indexRecords(result.lists);
-  const groups = indexRecords(result.groups);
-  if (result.tasks.some(task => task.listId !== INBOX && !lists.has(task.listId)) ||
-    result.lists.some(list => list.groupId && !groups.has(list.groupId))) return null;
-  return { tasks: result.tasks, lists: result.lists, groups: result.groups };
+  return result;
 }
 
 export function mergeGuestWorkspace(account, transfer) {
@@ -170,108 +147,4 @@ export function mergeGuestWorkspace(account, transfer) {
       }))),
     },
   };
-}
-
-function completeGuestTransfer(storage, transfer) {
-  const guest = workspaceStorage();
-  // Leave a newer guest workspace intact if it changed in another tab.
-  if (sameValue(guest.read().workspace, transfer.workspace)) guest.write(emptyWorkspace());
-  storage.forgetTransfer();
-}
-
-function applySnapshot(storage, workspace, snapshot) {
-  const current = storage.read();
-  const sync = { revision: snapshot.revision, base: snapshot.workspace };
-  const changed = !sameValue(workspace, current.workspace);
-  if (changed || !sameValue(current.sync, sync)) storage.write(workspace, sync);
-  if (changed) window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: storage.key }));
-}
-
-async function requestWorkspace({ signal, accountId }, { headers, ...options } = {}) {
-  return siteFetch(options.method === 'PUT' ? browserOp.WORKSPACE_WRITE : browserOp.WORKSPACE_READ, appPath('/api/workspace'), {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
-    credentials: 'same-origin',
-    redirect: 'error',
-    cache: 'no-store',
-    headers: { 'X-YouDo-Account': accountId, ...headers },
-    ...options,
-  });
-}
-
-function statusFor(response) {
-  const id = requestId(response);
-  const detail = id ? { requestId: id } : {};
-  if (response.status === 401) return { ...detail, kind: 'unauthorized', message: 'Your session ended. Sign in again to access your account.' };
-  if (response.status === 413) return { ...detail, kind: 'error', message: 'This workspace is too large to save to your account. Export a backup before removing items.' };
-  if (response.status === 422) return { ...detail, kind: 'error', message: 'The server could not accept this workspace. Export a backup to keep a copy.' };
-  return { ...detail, kind: 'offline', message: 'The server is unavailable. Changes stay in this browser while YouDo tries again.' };
-}
-
-async function snapshotFrom(response) {
-  const snapshot = await response.json();
-  if (!Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0) {
-    throw new Error('Invalid server snapshot');
-  }
-  validateWorkspace(snapshot.workspace);
-  return snapshot;
-}
-
-async function reconcile(connection, resolution) {
-  const response = await requestWorkspace(connection);
-  const { storage } = connection;
-  if (response.status === 404 || (response.ok && response.headers.get('content-type')?.includes('text/html'))) {
-    return { kind: 'unavailable', message: 'Account saving is unavailable.' };
-  }
-  if (!response.ok) return statusFor(response);
-  const remote = await snapshotFrom(response);
-  connection.signal.throwIfAborted();
-
-  const { workspace, sync } = storage.read();
-  const conflicted = { kind: 'conflict', revision: remote.revision };
-  const restoredOlderServer = sync && remote.revision < sync.revision && !sameValue(workspace, remote.workspace);
-  let merged = restoredOlderServer ? null : mergeWorkspaces(sync?.base ?? emptyWorkspace(), workspace, remote.workspace);
-  if (merged === null) {
-    if (resolution?.revision !== remote.revision) return conflicted;
-    merged = resolution.choice === 'server' ? remote.workspace : workspace;
-  }
-
-  const transfer = storage.pendingTransfer();
-  const imported = transfer ? mergeGuestWorkspace(merged, transfer) : null;
-  if (imported) merged = imported.workspace;
-
-  // Record the revision we read before pushing. Later edits remain local when
-  // the response arrives, and are compared against the newly acknowledged base.
-  applySnapshot(storage, merged, remote);
-  if (sameValue(merged, remote.workspace)) {
-    if (transfer) completeGuestTransfer(storage, transfer);
-    return { kind: 'synced', imported: imported && { copied: imported.copied } };
-  }
-
-  const body = JSON.stringify({ baseRevision: remote.revision, workspace: merged });
-  if (new TextEncoder().encode(body).length > encodedLimit) return statusFor({ status: 413 });
-  const sent = await requestWorkspace(connection, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...legacyHint(remote.workspace, merged, sameValue) }, body });
-  if (sent.status === 409) {
-    const id = requestId(sent);
-    return id ? { kind: 'retry', requestId: id } : { kind: 'retry' };
-  }
-  if (!sent.ok) return statusFor(sent);
-  const result = await snapshotFrom(sent);
-  connection.signal.throwIfAborted();
-  const latest = storage.read();
-  applySnapshot(storage, latest.workspace, result);
-  if (transfer) completeGuestTransfer(storage, transfer);
-  return { kind: sameValue(latest.workspace, result.workspace) ? 'synced' : 'retry', imported: imported && { copied: imported.copied } };
-}
-
-export async function syncWorkspace(connection, resolution) {
-  try {
-    // Serialize pulls and pushes from tabs sharing this browser workspace.
-    const locks = globalThis.navigator?.locks;
-    return await (locks ? locks.request(connection.storage.key, { signal: connection.signal }, () => reconcile(connection, resolution)) : reconcile(connection, resolution));
-  } catch (error) {
-    if (error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name)) {
-      return { kind: 'error', message: 'The browser could not save your account data. Export a backup to keep a copy.' };
-    }
-    return { kind: 'offline', message: 'Account saving is unavailable. Changes stay in this browser while YouDo tries again.' };
-  }
 }

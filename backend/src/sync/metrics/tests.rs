@@ -7,8 +7,14 @@ fn buckets_use_route_and_verb() {
     let counts = Counts::default();
     let status = StatusCode::OK.as_u16();
     for (route, verb, protocol, scope, method) in [
-        ("/api/shares", "HEAD", "v1", "share", "HEAD"),
-        ("/api/workspace", "PUT", "v1", "personal", "PUT"),
+        (
+            "/api/v2/shares/{share}/snapshot",
+            "HEAD",
+            "v2",
+            "share",
+            "HEAD",
+        ),
+        ("/api/v2/tasks/{id}", "PUT", "v2", "personal", "PUT"),
         ("/api/v2/tasks/{id}", "OPTIONS", "v2", "personal", "other"),
         (
             "/api/v2/shares/{share}/tasks/{id}",

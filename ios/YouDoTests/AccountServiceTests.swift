@@ -52,61 +52,25 @@ final class AccountServiceTests: XCTestCase {
         return AccountService(origin: URL(string: "http://localhost:\(port.rawValue)/prefix")!)
     }
 
-    func testSnapshotSaveAndSignOutPreserveScopeAndRevision() async throws {
-        let workspace = Workspace(tasks: [TaskRecord(id: "task", title: "Bread")])
-        let json = String(decoding: try JSONEncoder().encode(workspace), as: UTF8.self)
+    func testScopedSignOut() async throws {
         let server = try await service { request in
             let headers = request.lowercased()
             guard headers.contains("authorization: bearer fixture\r\n"),
                   headers.contains("x-youdo-account: 72\r\n") else { return (401, "") }
-            if request.hasPrefix("GET /prefix/api/workspace ") {
-                return (200, #"{"revision":7,"workspace":\#(json)}"#)
-            }
-            if request.hasPrefix("PUT /prefix/api/workspace "),
-               headers.contains("content-type: application/json\r\n"),
-               request.contains(#""baseRevision":7"#), request.contains("Bread") {
-                return (200, #"{"revision":8,"workspace":\#(json)}"#)
-            }
             if request.hasPrefix("DELETE /prefix/api/v1/native-session ") { return (204, "") }
             return (404, "")
         }
-        let loaded = try await server.snapshot(credential)
-        XCTAssertEqual(loaded.revision, 7)
-        XCTAssertEqual(loaded.workspace, workspace)
-        let saved = try await server.save(workspace, at: loaded.revision, credential: credential)
-        XCTAssertEqual(saved.revision, 8)
-        XCTAssertEqual(saved.workspace, workspace)
         try await server.signOut(credential)
     }
 
-    func testBadRevisionsRejectedAndHTTPStatusPreserved() async throws {
-        let json = String(decoding: try JSONEncoder().encode(Workspace()), as: UTF8.self)
+    func testSignOutFailure() async throws {
         let server = try await service { request in
-            if request.hasPrefix("GET ") { return (200, #"{"revision":-1,"workspace":\#(json)}"#) }
-            if request.hasPrefix("PUT ") { return (200, #"{"revision":6,"workspace":\#(json)}"#) }
             return (403, "")
         }
-        do {
-            _ = try await server.snapshot(credential)
-            XCTFail("Accepted negative revision")
-        } catch AccountError.invalidResponse {}
-        do {
-            _ = try await server.save(Workspace(), at: 6, credential: credential)
-            XCTFail("Accepted unchanged revision")
-        } catch AccountError.invalidResponse {}
         do {
             try await server.signOut(credential)
             XCTFail("Ignored HTTP failure")
         } catch AccountError.status(403) {}
-    }
-
-    func testOversizedWorkspaceRejectedBeforeSending() async throws {
-        let server = try await service { _ in (500, "") }
-        let huge = Workspace(tasks: [TaskRecord(id: "task", title: String(repeating: "a", count: 1_500_000))])
-        do {
-            _ = try await server.save(huge, at: 1, credential: credential)
-            XCTFail("Accepted oversized workspace")
-        } catch AccountError.status(413) {}
     }
 
     func testDeletionStatusUsesClaimWithoutCredential() async throws {

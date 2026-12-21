@@ -33,7 +33,6 @@ async fn rejects_invalid_config_before_opening_a_database() {
     assert!(!missing_db.status.success());
     assert!(String::from_utf8_lossy(&missing_db.stderr).contains("NotPresent"));
     for (key, value, expected) in [
-        ("YOUDO_ACCESS_KEY", "short", "hexadecimal key"),
         ("YOUDO_BASE_URL", "http://localhost", "HTTPS origin"),
         ("YOUDO_BASE_URL", "https://example.org/", "HTTPS origin"),
         (
@@ -77,7 +76,6 @@ async fn service_migrates_serves_and_shuts_down(pool: sqlx::PgPool) {
         .env("YOUDO_GOOGLE_CLIENT_ID", "test")
         .env("YOUDO_GOOGLE_CLIENT_SECRET", "test")
         .env("YOUDO_IOS_APP_ID", "TESTTEAM01.com.getyoudo.ios")
-        .env("YOUDO_ACCESS_KEY", "a".repeat(64))
         .env("YOUDO_SYNC_METRICS", "1")
         .env(
             "DATABASE_URL",
@@ -126,8 +124,6 @@ async fn service_migrates_serves_and_shuts_down(pool: sqlx::PgPool) {
         serde_json::json!({"webcredentials":{"apps":["TESTTEAM01.com.getyoudo.ios"]}})
     );
     for (verb, path) in [
-        (reqwest::Method::GET, "/api/workspace"),
-        (reqwest::Method::GET, "/api/shares"),
         (reqwest::Method::GET, "/api/v2/snapshot"),
         (reqwest::Method::GET, "/api/v2/shares/31/snapshot"),
         (reqwest::Method::OPTIONS, "/api/v2/tasks/t1"),
@@ -162,7 +158,7 @@ async fn service_migrates_serves_and_shuts_down(pool: sqlx::PgPool) {
         }
     }
     assert!(routes.contains(&"/api/v2/shares/{share}/snapshot".to_owned()));
-    assert!(routes.contains(&"/api/workspace".to_owned()));
+    assert!(routes.contains(&"/api/v2/snapshot".to_owned()));
     assert!(!routes.iter().any(|route| route.contains("/31/")));
 }
 
@@ -173,10 +169,9 @@ async fn startup_trims_tombstones(pool: sqlx::PgPool) {
     use sqlx::ConnectOptions;
 
     sqlx::raw_sql(
-        "UPDATE sync_deployment SET mode='rows';
-         INSERT INTO accounts(provider,issuer,subject) VALUES ('google','test','owner');
-         INSERT INTO account_workspaces(account_id,revision,storage_version)
-             SELECT id,2,2 FROM accounts;
+        "INSERT INTO accounts(provider,issuer,subject) VALUES ('google','test','owner');
+         INSERT INTO account_workspaces(account_id,revision)
+             SELECT id,2 FROM accounts;
          INSERT INTO workspace_changes(owner_id,kind,id,revision,deleted,changed_at)
              SELECT id,'task','old',1,true,now()-interval '91 days' FROM accounts
              UNION ALL SELECT id,'task','recent',2,true,now() FROM accounts;",
@@ -294,7 +289,7 @@ async fn native_exchange_scopes_credentials_and_consumes_the_bound_code(pool: sq
     let client = reqwest::Client::new();
     assert_eq!(
         client
-            .get(format!("{origin}/api/workspace"))
+            .get(format!("{origin}/api/v2/snapshot"))
             .send()
             .await
             .unwrap()
@@ -330,7 +325,7 @@ async fn native_exchange_scopes_credentials_and_consumes_the_bound_code(pool: sq
     let token = credential["token"].as_str().unwrap();
     let workspace = || {
         client
-            .get(format!("{origin}/api/workspace"))
+            .get(format!("{origin}/api/v2/snapshot"))
             .bearer_auth(token)
             .header("x-youdo-account", "1")
     };
@@ -346,7 +341,7 @@ async fn native_exchange_scopes_credentials_and_consumes_the_bound_code(pool: sq
     );
     assert_eq!(
         client
-            .get(format!("{origin}/api/workspace"))
+            .get(format!("{origin}/api/v2/snapshot"))
             .bearer_auth(token)
             .header("x-youdo-account", "2")
             .send()
@@ -355,29 +350,21 @@ async fn native_exchange_scopes_credentials_and_consumes_the_bound_code(pool: sq
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    let update =
-        json!({"tasks": [], "lists": [], "groups": [{"id": "groceries", "name": "Groceries"}]});
-    let native_save = || {
-        client
-            .put(format!("{origin}/api/workspace"))
-            .bearer_auth(token)
-            .header("x-youdo-account", "1")
-            .json(&json!({"baseRevision": 0, "workspace": update}))
-    };
-    let saved: Value = native_save()
+    let snapshot: Value = workspace().send().await.unwrap().json().await.unwrap();
+    let generation = snapshot["generation"].as_str().unwrap();
+    let item = format!("{origin}/api/v2/groups/groceries");
+    let saved = client
+        .put(&item)
+        .bearer_auth(token)
+        .header("x-youdo-account", "1")
+        .header("x-youdo-generation", generation)
+        .header("idempotency-key", "18cdb7dc-6148-48aa-adb1-35a22f2f6e50")
+        .header("if-none-match", "*")
+        .json(&json!({"value":{"id":"groceries","name":"Groceries"}}))
         .send()
         .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(saved, json!({"revision": 1, "workspace": update}));
-    assert_eq!(
-        native_save().send().await.unwrap().status(),
-        StatusCode::CONFLICT
-    );
+    assert_eq!(saved.status(), StatusCode::CREATED);
     let browser_token = URL_SAFE_NO_PAD.encode([4_u8; 32]);
     let token_hash = Sha256::digest(browser_token.as_bytes());
     sqlx::query("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES ($1,1,now()+interval '1 minute')")
@@ -385,36 +372,21 @@ async fn native_exchange_scopes_credentials_and_consumes_the_bound_code(pool: sq
         .execute(&pool)
         .await
         .unwrap();
-    let browser_request = |method| {
-        client
-            .request(method, format!("{origin}/api/workspace"))
-            .header("cookie", format!("__Host-youdo-session={browser_token}"))
-            .header("x-youdo-account", "1")
-    };
-    let from_browser: Value = browser_request(reqwest::Method::GET)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(from_browser, saved);
-    let browser_update =
-        json!({"tasks": [], "lists": [], "groups": [{"id": "groceries", "name": "Shopping"}]});
-    let response = browser_request(reqwest::Method::PUT)
+    let response = client
+        .patch(&item)
+        .header("cookie", format!("__Host-youdo-session={browser_token}"))
+        .header("x-youdo-account", "1")
         .header("origin", "https://getyoudo.com")
-        .json(&json!({"baseRevision": 1, "workspace": browser_update}))
+        .header("x-youdo-generation", generation)
+        .header("idempotency-key", "18cdb7dc-6148-48aa-adb1-35a22f2f6e51")
+        .header("if-match", "\"1\"")
+        .json(&json!({"name":"Shopping"}))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let from_native: Value = workspace().send().await.unwrap().json().await.unwrap();
-    assert_eq!(
-        from_native,
-        json!({"revision": 2, "workspace": browser_update})
-    );
+    assert_eq!(from_native["changes"][0]["value"]["name"], "Shopping");
     assert_eq!(
         client
             .delete(format!("{origin}/api/v1/native-session"))
@@ -525,7 +497,7 @@ async fn serving_exports_otlp_and_survives_exporter_outage(pool: sqlx::PgPool) {
     .await;
     let http = reqwest::Client::new();
     let workspace = http
-        .get(format!("{addr}/api/workspace?secret=otel-canary-123"))
+        .get(format!("{addr}/api/v2/snapshot?secret=otel-canary-123"))
         .header("cookie", "irrelevant=otel-canary-456")
         .send()
         .await
@@ -572,7 +544,7 @@ async fn serving_exports_otlp_and_survives_exporter_outage(pool: sqlx::PgPool) {
         ),
         (
             traces.clone(),
-            ["youdo-api", "/api/workspace", "http.response.status_code"],
+            ["youdo-api", "/api/v2/snapshot", "http.response.status_code"],
         ),
     ] {
         for expected in names {

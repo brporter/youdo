@@ -4,7 +4,6 @@ import Foundation
 actor SyncCoordinator {
     let transport: SyncTransport
     let store: AccountSyncStore
-    private var legacy: AccountCache?
     private var running = false
     private static let preconditionFailed = 412
     private static let conflictLimit = 2
@@ -12,10 +11,9 @@ actor SyncCoordinator {
     private static let expirationDelay: TimeInterval = 60
     private static let headConflict = "structural_conflict"
 
-    init(transport: SyncTransport, store: AccountSyncStore, legacy: AccountCache?) {
+    init(transport: SyncTransport, store: AccountSyncStore) {
         self.transport = transport
         self.store = store
-        self.legacy = legacy
     }
 
     func syncProjection() async throws -> (SyncReplica, Workspace?) {
@@ -152,12 +150,7 @@ actor SyncCoordinator {
                 try store.stage(page.pageIndex, data: data)
                 previous = page
                 if page.cursor != nil {
-                    let legacy = baseline == nil ? self.legacy : nil
-                    try store.install(page) { replica in
-                        if let legacy { return try SyncActions.migrate(legacy, replica: replica) }
-                        return []
-                    }
-                    self.legacy = nil
+                    try store.install(page)
                     return
                 }
             }

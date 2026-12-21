@@ -1,12 +1,23 @@
 import Foundation
 
 extension Workspace {
-    static func merge(base: Self, local: Self, remote: Self) throws -> Self {
-        if local == base { return remote }
-        if remote == base || local == remote { return local }
-        return try Self(tasks: mergeRecords(base.tasks, local.tasks, remote.tasks),
-                        lists: mergeRecords(base.lists, local.lists, remote.lists),
-                        groups: mergeRecords(base.groups, local.groups, remote.groups)).validated()
+    // Match the upload service. Keep existing order and append new records.
+    func addingBackup(_ backup: Self) throws -> Self {
+        func append<T: Identifiable & Equatable>(_ current: [T], _ incoming: [T]) throws -> [T] {
+            let existing = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
+            var records = current
+            for record in incoming {
+                guard let previous = existing[record.id] else {
+                    records.append(record)
+                    continue
+                }
+                guard previous == record else { throw WorkspaceError.changed }
+            }
+            return records
+        }
+
+        return try Self(tasks: append(tasks, backup.tasks), lists: append(lists, backup.lists),
+                        groups: append(groups, backup.groups)).validated()
     }
 
     static func mergeRecords<T: Identifiable & Equatable>(_ base: [T], _ local: [T], _ remote: [T]) throws -> [T] {

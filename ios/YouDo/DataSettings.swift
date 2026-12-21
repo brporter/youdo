@@ -31,18 +31,20 @@ struct WorkspaceBackup {
         exporting = false
     }
 
-    mutating func read(_ result: Result<URL, Error>, itemSync: Bool) {
+    enum Destination { case guest, account }
+
+    mutating func read(_ result: Result<URL, Error>, into destination: Destination) {
         do {
             let url = try result.get()
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let data = try FileHandle(forReadingFrom: url)
             defer { try? data.close() }
-            let limit = itemSync ? 64 * 1024 * 1024 : 2_100_000
+            let limit = destination == .account ? 64 * 1024 * 1024 : 2_100_000
             let bytes = try data.read(upToCount: limit + 1) ?? Data()
             guard bytes.count <= limit else { throw WorkspaceError.invalid }
             let workspace = try JSONDecoder().decode(Workspace.self, from: bytes).validated()
-            importedRaw = itemSync ? try JSONDecoder().decode(SyncValue.self, from: bytes) : nil
+            importedRaw = destination == .account ? try JSONDecoder().decode(SyncValue.self, from: bytes) : nil
             imported = workspace
             message = nil
         } catch { message = "Choose a valid YouDo backup." }
@@ -201,7 +203,7 @@ struct DataSettingsForm: View {
     }
 
     var requestImport: () -> Void { { state.importing = true } }
-    var read: (Result<URL, Error>) -> Void { { state.backup.read($0, itemSync: model.usesItemSync) } }
+    var read: (Result<URL, Error>) -> Void { { state.backup.read($0, into: model.signedIn ? .account : .guest) } }
     var acceptImport: () -> Void { { state.backup.acceptImport(into: model) } }
     var cancelImport: () -> Void { { state.backup.cancelImport() } }
 

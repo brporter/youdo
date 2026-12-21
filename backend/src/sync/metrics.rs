@@ -31,38 +31,19 @@ pub(crate) fn observe(template: &str, method: &str, status: u16, elapsed: Durati
 }
 
 fn record(counts: &Counts, template: &str, method: &str, status: u16, elapsed: Duration) {
-    let (protocol, scope) = if template.starts_with("/api/v2/") {
-        (
-            "v2",
-            if template.starts_with("/api/v2/shares/{share}") {
-                "share"
-            } else {
-                "personal"
-            },
-        )
-    } else if template.starts_with("/api/shares") || template.starts_with("/api/workspace") {
-        (
-            "v1",
-            if template.starts_with("/api/shares") {
-                "share"
-            } else {
-                "personal"
-            },
-        )
-    } else {
+    if !template.starts_with("/api/v2/") {
         return;
+    }
+    let scope = if template.starts_with("/api/v2/shares/{share}") {
+        "share"
+    } else {
+        "personal"
     };
     let method = match method {
         "GET" | "HEAD" | "PATCH" | "PUT" | "POST" | "DELETE" => method,
         _ => "other",
     };
-    let key = (
-        template.to_owned(),
-        protocol,
-        scope,
-        method.to_owned(),
-        status,
-    );
+    let key = (template.to_owned(), "v2", scope, method.to_owned(), status);
     let millis = elapsed.as_millis();
     let Ok(mut counts) = counts.lock() else {
         return;

@@ -116,8 +116,7 @@ impl Activity {
         let name = match operation {
             "task_create" | "task_update" | "task_delete" | "list_create" | "list_update"
             | "group_create" | "group_update" | "command_unknown" | "upload_commit"
-            | "list_share" | "share_revoke" | "share_accept" | "workspace_write"
-            | "shared_list_write" => Some(operation),
+            | "list_share" | "share_revoke" | "share_accept" => Some(operation),
             _ => None,
         };
         Mutex::new(Self {

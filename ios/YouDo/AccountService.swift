@@ -10,18 +10,6 @@ struct NativeCredential: Codable, Sendable {
     let account: Account
 }
 
-struct WorkspaceSnapshot: Decodable {
-    let revision: Int64
-    let workspace: Workspace
-}
-
-struct AccountCache: Codable, Sendable {
-    var revision: Int64
-    var base: Workspace
-    var workspace: Workspace
-    var pendingWorkspace: Workspace?
-}
-
 enum AccountError: Error { case authenticationFailed, invalidResponse, status(Int) }
 
 @MainActor
@@ -175,29 +163,6 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
     func deletionStatus(_ receipt: DeletionReceipt) async throws -> DeletionOutcome {
         let data = try await request("api/v1/account-deletions/" + receipt.id, deletionClaim: receipt.claim)
         return try JSONDecoder().decode(DeletionOutcome.self, from: data)
-    }
-
-    func snapshot(_ credential: NativeCredential) async throws -> WorkspaceSnapshot {
-        try decodeSnapshot(await request("api/workspace", credential: credential))
-    }
-
-    func save(_ workspace: Workspace, at revision: Int64, credential: NativeCredential) async throws -> WorkspaceSnapshot {
-        struct SaveRequest: Encodable {
-            let baseRevision: Int64
-            let workspace: Workspace
-        }
-        let body = try JSONEncoder().encode(SaveRequest(baseRevision: revision, workspace: workspace))
-        guard body.count <= 1_500_000 else { throw AccountError.status(413) }
-        let saved = try decodeSnapshot(await request("api/workspace", method: "PUT", credential: credential, body: body))
-        guard saved.revision == revision + 1, saved.workspace == workspace else { throw AccountError.invalidResponse }
-        return saved
-    }
-
-    private func decodeSnapshot(_ data: Data) throws -> WorkspaceSnapshot {
-        let snapshot = try JSONDecoder().decode(WorkspaceSnapshot.self, from: data)
-        guard (0...9_007_199_254_740_991).contains(snapshot.revision) else { throw AccountError.invalidResponse }
-        _ = try snapshot.workspace.validated()
-        return snapshot
     }
 
     func signOut(_ credential: NativeCredential) async throws {

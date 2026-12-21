@@ -29,7 +29,6 @@ final class SyncStorageTests: XCTestCase {
         let task = TaskRecord(id: "t", title: "Private shopping list")
         let value = Workspace(tasks: [task])
         try store.save(value)
-        XCTAssertFalse(try AccountSyncStore(backing: store).isEnabled())
         XCTAssertNil(try Data(contentsOf: store.file).range(of: Data(task.title.utf8)))
         XCTAssertThrowsError(try GuestStore(file: store.file, key: SymmetricKey(size: .bits256)).load())
         XCTAssertThrowsError(try store.save(Workspace(tasks: [task, task])))
@@ -114,19 +113,16 @@ final class SyncStorageTests: XCTestCase {
         XCTAssertThrowsError(try store.install(first))
         XCTAssertThrowsError(try store.install(last))
         try store.stage(1, data: end)
-        XCTAssertThrowsError(try store.install(last) { _ in throw WorkspaceError.changed })
         XCTAssertNil(try store.load().baseline)
         XCTAssertEqual(try store.load().actions.count, 2)
-        try store.install(last) { replica in
-            XCTAssertEqual(replica.baseline?.cursor, "cursor")
-            return [SyncAction(operation: "mergeGuest", changes: [])]
-        }
+        try store.install(last)
         let replica = try store.load()
-        XCTAssertEqual(replica.actions.map(\.sequence), [-1, pending.sequence])
+        XCTAssertEqual(replica.baseline?.cursor, "cursor")
+        XCTAssertEqual(replica.actions.map(\.sequence), [pending.sequence])
         XCTAssertEqual(replica.actions.last?.problem, "generation_changed")
         XCTAssertThrowsError(try store.remove(pending.sequence, onlyUnsent: UUID()))
         try store.remove(pending.sequence, onlyUnsent: pending.id)
-        XCTAssertEqual(try store.load().actions.map(\.operation), ["mergeGuest"])
+        XCTAssertTrue(try store.load().actions.isEmpty)
         try store.discardPending()
         XCTAssertTrue(try store.load().actions.isEmpty)
     }
@@ -135,7 +131,6 @@ final class SyncStorageTests: XCTestCase {
         let personal = AccountSyncStore(backing: try backing())
         let share = AccountSyncStore(backing: personal.backing, scope: "share")
         try personal.initialize()
-        XCTAssertFalse(try share.isEnabled())
         try share.initialize()
         let content: SyncValue = .object(["kind": .string("content"), "listId": .string("l"), "version": .string("5")])
         func order(_ collection: String, _ id: String, _ section: String) -> SyncValue {

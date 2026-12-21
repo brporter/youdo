@@ -5,7 +5,7 @@ use std::{
 
 use axum::{
     extract::{MatchedPath, Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode},
+    http::{HeaderValue, Method, StatusCode},
     middleware::Next,
     response::Response,
 };
@@ -21,7 +21,6 @@ use super::{
     body::{self, RequestSize, Size},
 };
 
-const OPERATION_HEADER: &str = "x-youdo-operation";
 pub(super) const BROWSER_ROUTE: &str = "/api/telemetry/browser";
 
 macro_rules! operations {
@@ -41,21 +40,17 @@ operations! {
     ListCreate => "list_create", ListUpdate => "list_update", ListRead => "list_read", ListRemove => "list_remove",
     GroupCreate => "group_create", GroupUpdate => "group_update", GroupRead => "group_read", GroupRemove => "group_remove",
     ListShare => "list_share", ShareAccept => "share_accept", ShareRevoke => "share_revoke", ShareCatalog => "share_catalog",
-    WorkspaceRead => "workspace_read", WorkspaceWrite => "workspace_write", SharedListRead => "shared_list_read",
-    SharedListWrite => "shared_list_write", CommandUnknown => "command_unknown", TaskCompleteRecurring => "task_complete_recurring",
+    CommandUnknown => "command_unknown", TaskCompleteRecurring => "task_complete_recurring",
     TaskReopenRecurring => "task_reopen_recurring", TaskMove => "task_move", ListMove => "list_move", GroupMove => "group_move",
     TaskRestore => "task_restore", SnapshotRead => "snapshot_read", ChangesRead => "changes_read", PageRead => "page_read",
     UploadStart => "upload_start", UploadPart => "upload_part", UploadCommit => "upload_commit", SessionRead => "session_read",
-    WorkspaceClaim => "workspace_claim", CapabilitiesRead => "capabilities_read", AuthOther => "auth_other", ApiOther => "api_other",
-    BatchWrite => "batch_write",
+    AuthOther => "auth_other", ApiOther => "api_other",
 }
 
 fn operation(route: &str, method: &str) -> (Operation, &'static str) {
     use Operation::*;
 
     let protocol = match route {
-        "/api/workspace" | "/api/workspace/claim" => "v1",
-        "/api/shares/{id}" if matches!(method, "GET" | "HEAD" | "PUT") => "v1",
         _ if route.starts_with("/api/v2/") => "v2",
         _ => "common",
     };
@@ -74,11 +69,7 @@ fn operation(route: &str, method: &str) -> (Operation, &'static str) {
         ("/api/shares", "POST") => ListShare,
         ("/api/shares/accept", "POST") => ShareAccept,
         ("/api/shares/{id}", "DELETE") => ShareRevoke,
-        ("/api/shares" | "/api/v2/shares", "GET") => ShareCatalog,
-        ("/api/workspace", "GET") => WorkspaceRead,
-        ("/api/workspace", "PUT") => WorkspaceWrite,
-        ("/api/shares/{id}", "GET") => SharedListRead,
-        ("/api/shares/{id}", "PUT") => SharedListWrite,
+        ("/api/v2/shares", "GET") => ShareCatalog,
         ("/api/v2/commands" | "/api/v2/shares/{share}/commands", "POST") => CommandUnknown,
         ("/api/v2/snapshot" | "/api/v2/shares/{share}/snapshot", "GET") => SnapshotRead,
         ("/api/v2/changes" | "/api/v2/shares/{share}/changes", "GET") => ChangesRead,
@@ -87,8 +78,6 @@ fn operation(route: &str, method: &str) -> (Operation, &'static str) {
         ("/api/v2/uploads/{upload}/parts/{index}", "PUT") => UploadPart,
         ("/api/v2/uploads/{upload}/commit", "POST") => UploadCommit,
         ("/api/session", "GET") => SessionRead,
-        ("/api/workspace/claim" | "/api/v2/claim", "POST") => WorkspaceClaim,
-        ("/api/v2/capabilities", "GET") => CapabilitiesRead,
         (route, _) if route.starts_with("/auth/") || route.starts_with("/api/v1/") => AuthOther,
         _ => ApiOther,
     };
@@ -102,42 +91,6 @@ pub(crate) fn refine_command(op: Operation) {
     if let Some(slot) = Context::current().get::<Slot>() {
         *slot.0.lock().expect("request operation") = (op, "server");
     }
-}
-
-pub(crate) fn allow_legacy_hint(req: &Request) {
-    let Some(slot) = req.extensions().get::<Slot>() else {
-        return;
-    };
-    let mut operation = slot.0.lock().expect("request operation");
-    let legacy = operation.0 == Operation::WorkspaceWrite;
-    if !legacy && operation.0 != Operation::SharedListWrite {
-        return;
-    }
-    if let Some(hint) = hint(req.headers(), legacy) {
-        *operation = (hint, "client_hint");
-    }
-}
-
-fn hint(headers: &HeaderMap, workspace: bool) -> Option<Operation> {
-    use Operation::*;
-    let mut values = headers.get_all(OPERATION_HEADER).iter();
-    let value = values.next()?;
-    if values.next().is_some() {
-        return None;
-    }
-    Some(match value.as_bytes() {
-        b"task_create" => TaskCreate,
-        b"task_update" => TaskUpdate,
-        b"task_delete" => TaskDelete,
-        b"batch_write" => BatchWrite,
-        b"list_create" if workspace => ListCreate,
-        b"list_update" if workspace => ListUpdate,
-        b"list_remove" if workspace => ListRemove,
-        b"group_create" if workspace => GroupCreate,
-        b"group_update" if workspace => GroupUpdate,
-        b"group_remove" if workspace => GroupRemove,
-        _ => return None,
-    })
 }
 
 fn normalize_method(method: &Method) -> &'static str {
