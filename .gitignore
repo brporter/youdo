@@ -15,3 +15,4 @@ xcuserdata/
 deploy/vm/telemetry/grafana.key
 /youdo-telemetry-*.tgz*
 deploy/vm/telemetry/container-stats/
+/ios/SignIn.local.xcconfig

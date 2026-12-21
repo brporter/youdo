@@ -1,3 +1,4 @@
+import AuthenticationServices
 import CryptoKit
 import Network
 import SwiftUI
@@ -8,7 +9,7 @@ struct YouDoApp: App {
     @UIApplicationDelegateAdaptor(ReminderDelegate.self) private var notifications
 
     var body: some Scene {
-        WindowGroup { WorkspaceView(notifications: notifications, model: notifications.model).tint(Color(red: 0.08, green: 0.37, blue: 0.35)) }
+        WindowGroup { WorkspaceView(notifications: notifications, model: notifications.model).onOpenURL(perform: AppClient.handle).tint(Color(red: 0.08, green: 0.37, blue: 0.35)) }
     }
 }
 
@@ -126,15 +127,30 @@ final class WorkspaceModel {
         catch { accountIssue = "Your saved sign-in couldn’t be read. Try signing in again." }
     }
 
-    func signIn(_ provider: String) async {
+    private(set) var options: ProviderOptions?
+
+    func loadProviders() async {
+        options = try? await accountService?.options()
+    }
+
+    func signIn(_ provider: String, apple: AppClient.AppleRequest? = nil) async {
         guard let accountService, !accountBusy else { return }
         accountBusy = true
         accountIssue = nil
         defer { accountBusy = false }
         do {
-            let candidate = try await accountService.signIn(provider: provider)
+            let candidate: NativeCredential
+            if let apple, let client = options?.ios?.first(where: { $0.provider == provider && $0.installed }) {
+                candidate = try await accountService.nativeLogin(provider) { nonce in
+                    try await client.authenticate(nonce, apple: apple)
+                }
+            } else {
+                candidate = try await accountService.signIn(provider: provider)
+            }
+            let available = options == nil ? nil : try? await accountService.methods(candidate)
             try CredentialStore.save(candidate, origin: accountService.origin)
             clearAccount()
+            methods = available
             credential = candidate
             workspace = nil
             store = nil
@@ -160,6 +176,46 @@ final class WorkspaceModel {
     private func cacheAccount(_ account: String, origin: URL) -> String {
         let host = Data(SHA256.hash(data: Data(origin.absoluteString.utf8))).base64URL
         return host + "-" + account
+    }
+
+    private(set) var methods: SignInMethods?
+    private(set) var signInReview: SignInReview?
+    private(set) var methodMessage: String?
+
+    func manageSignIns() { Task { await updateMethods(.load) } }
+    func verifySignIn(_ name: String) -> () -> Void { { Task { await self.updateMethods(.verify(name)) } } }
+    func confirmSignIn() { Task { await updateMethods(.confirm) } }
+    func cancelSignIn() { signInReview = nil }
+
+    enum MethodAction { case load, verify(String), confirm }
+
+    func updateMethods(_ action: MethodAction) async {
+        guard let credential, let accountService, !accountBusy else { return }
+        accountBusy = true
+        defer { accountBusy = false }
+        methodMessage = nil
+        do {
+            if needsUpload || conflict != nil || hasPendingEdits {
+                methodMessage = "Sync your edits before changing sign-ins."
+                return
+            }
+            switch action {
+            case .load:
+                await loadProviders()
+            case .verify(let provider):
+                signInReview = try await accountService.prove(provider, credential: credential)
+                return
+            case .confirm:
+                guard let review = signInReview, let id = review.id else { return }
+                _ = try await accountService.review(id, credential: credential, version: review.version)
+                signInReview = nil
+                methodMessage = "Sign-in methods updated."
+                scheduleSync()
+            }
+            methods = try await accountService.methods(credential)
+        } catch {
+            methodMessage = "Couldn’t verify this change. Check your sign-ins and try again."
+        }
     }
 
     func deleteAccount() async {
@@ -274,6 +330,9 @@ final class WorkspaceModel {
     }
 
     private func clearAccount() {
+        signInReview = nil
+        methods = nil
+        methodMessage = nil
         BackgroundUpload.cancel()
         uploadLease.end()
         syncTask?.cancel()
@@ -932,6 +991,7 @@ struct WorkspaceContent: View {
     let model: WorkspaceModel
     let notifications: ReminderDelegate
     @Bindable var navigation: WorkspaceNavigation
+    @Environment(\.authorizationController) private var authorizationController
     @Binding var started: Bool
     @Environment(\.scenePhase) private var phase
     @FocusState private var captureFocused: Bool
@@ -948,8 +1008,7 @@ struct WorkspaceContent: View {
                 } actions: {
                     Button("Use on this device", action: useDevice).buttonStyle(.borderedProminent)
                     if model.accountService != nil {
-                        Button("Continue with Apple", action: signIn("apple")).disabled(model.accountBusy)
-                        Button("Continue with Microsoft", action: signIn("microsoft")).disabled(model.accountBusy)
+                        providerButtons.disabled(model.accountBusy)
                     }
                     if let issue = model.accountIssue { Text(issue).foregroundStyle(.secondary) }
                 }
@@ -977,6 +1036,7 @@ struct WorkspaceContent: View {
                 }
             }
         }
+        .task(id: model.accountService?.origin) { await model.loadProviders() }
         .task {
             model.configureAccount()
             if model.hasDeletionRequest { await model.checkDeletion() }
@@ -1020,9 +1080,24 @@ struct WorkspaceContent: View {
     }
 
     func signIn(_ provider: String) -> () -> Void {
-        { Task { await model.signIn(provider) } }
+        { Task { await model.signIn(provider, apple: authorizationController.performRequest) } }
     }
 
+    @ViewBuilder private var providerButtons: some View {
+        if let options = model.options {
+            ForEach(options.providers, id: \.self) { name in
+                if name == "apple" {
+                    AppleSignInButton(action: signIn(name)).frame(height: 44)
+                } else if let label = ProviderOptions.labels[name] {
+                    Button("Continue with " + label, action: signIn(name))
+                }
+            }
+        } else {
+            Button("Load sign-in options", action: reloadProviders)
+        }
+    }
+
+    func reloadProviders() { Task { await model.loadProviders() } }
     func signOut() { Task { await model.signOut() } }
     func discardAndSignOut() { Task { await model.signOut(discardPending: true) } }
     func confirmSignOut() { navigation.showSignOut = true }
@@ -1049,6 +1124,7 @@ struct WorkspaceContent: View {
 
     func accountChanged() {
         if model.signedIn { started = true }
+        if model.methods?.suggested == true { showSettings() }
         navigation.taskID = nil
         navigation.selected = "today"
     }
@@ -1107,8 +1183,7 @@ struct WorkspaceContent: View {
             Button("Sync now", action: model.scheduleSync)
             Button("Sign out", action: confirmSignOut)
         } else {
-            Button("Continue with Apple", action: signIn("apple"))
-            Button("Continue with Microsoft", action: signIn("microsoft"))
+            providerButtons
         }
     }
 

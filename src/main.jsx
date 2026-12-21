@@ -147,7 +147,7 @@ function App({ storage, session }) {
   const searchInput = useRef(null);
   const [pane, setPane] = useState(null);
   const [drawer, setDrawer] = useState(false);
-  const [dialog, setDialog] = useState(() => session.moveLegacy || pendingDeletion() ? { kind: 'data' } : null);
+  const [dialog, setDialog] = useState(() => session.moveLegacy || session.suggestLink || pendingDeletion() ? { kind: 'data' } : null);
   // Keep the reviewed snapshot stable if another tab edits the guest workspace.
   const deviceTasks = useMemo(() => session.account && dialog?.kind === 'data'
     ? deviceWorkspace(storage) : null, [session.account, dialog, storage]);
@@ -763,6 +763,7 @@ export function Root() {
       if (Array.isArray(result?.providers) && (result.account === null ||
         (typeof result.account?.id === 'string' && /^[1-9]\d*$/.test(result.account.id)))) {
         if (outcome === 'complete' && result.account) {
+          result.suggestLink = result.signIns?.suggested;
           try {
             if (sessionStorage.getItem(pendingSignInKey) === 'yes') {
               workspaceStorage(result.account.id).stageTransfer(workspaceStorage().read().workspace);

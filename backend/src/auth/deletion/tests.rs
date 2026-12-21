@@ -87,6 +87,8 @@ async fn deletion_checks_reauthenticated_identity_and_leaves_a_receipt(pool: PgP
     let identity = |subject: &str| VerifiedIdentity {
         issuer: "issuer".into(),
         subject: subject.into(),
+        email: None,
+        verified: false,
         revocation_token: None,
     };
     assert_eq!(
@@ -165,4 +167,10 @@ async fn deletion_checks_reauthenticated_identity_and_leaves_a_receipt(pool: PgP
     .0;
     assert!(complete.completed);
     assert_eq!(complete.apple_revoked, Some(false));
+}
+
+#[test]
+fn google_supports_deletion() {
+    assert_eq!(require_supported_provider("google"), Ok(()));
+    assert!(require_supported_provider("development").is_err());
 }

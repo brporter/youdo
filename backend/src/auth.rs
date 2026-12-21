@@ -1,4 +1,6 @@
 mod deletion;
+mod links;
+mod merge;
 pub(crate) mod native;
 
 use std::sync::Arc;
@@ -49,6 +51,9 @@ struct SessionResponse {
     #[serde(rename = "itemSync")]
     item_sync: bool,
     account: Option<Account>,
+    #[serde(rename = "signIns")]
+    sign_ins: Option<serde_json::Value>,
+    ios: Vec<serde_json::Value>,
     providers: Vec<&'static str>,
     #[serde(rename = "developmentLogin")]
     development_login: bool,
@@ -109,7 +114,7 @@ impl Auth {
                 return Ok(None);
             };
             crate::telemetry::client("db.session.lookup", sqlx::query_as(
-                "SELECT a.id, a.provider
+                "SELECT a.id, coalesce(s.provider,a.provider) AS provider
                  FROM sessions s JOIN accounts a ON a.id = s.account_id
                  WHERE s.token_hash = $1 AND s.expires_at > now() AND (a.provider <> 'development' OR $2)",
             )
@@ -129,10 +134,16 @@ impl Auth {
     ) -> ResultStatus<i64> {
         telemetry::internal("account.ensure", async {
         let rows = crate::sync::legacy_mode(connection, true).await?;
+        // Serialize first sign-in with a concurrent link of the same identity.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(subject).execute(&mut *connection).await.map_err(unavailable)?;
         let id: i64 = telemetry::client("db.account.ensure", sqlx::query_scalar(
-            "INSERT INTO accounts(provider, issuer, subject) VALUES ($1, $2, $3)
-             ON CONFLICT (provider, issuer, subject) DO UPDATE SET subject = EXCLUDED.subject
-             RETURNING id",
+            "WITH existing AS (
+                SELECT account_id FROM account_identities WHERE provider=$1 AND issuer=$2 AND subject=$3 FOR UPDATE
+             ), created AS (
+                INSERT INTO accounts(provider, issuer, subject)
+                SELECT $1,$2,$3 WHERE NOT EXISTS(SELECT FROM existing) RETURNING id
+             ) SELECT account_id FROM existing UNION ALL SELECT id FROM created",
         )
         .bind(provider)
         .bind(issuer)
@@ -158,18 +169,20 @@ impl Auth {
         issuer: &str,
         subject: &str,
         previous: Option<&str>,
+        profile: Option<&crate::oidc::VerifiedIdentity>,
     ) -> ResultStatus<String> {
         telemetry::internal("session.create", async {
         let token = new_session()?;
         let mut transaction = telemetry::begin(&self.pool).await.map_err(unavailable)?;
         let id = Self::ensure_account(&mut transaction, provider, issuer, subject).await?;
+        if let Some(profile)=profile {remember_email(&mut transaction,provider,profile).await?;}
         telemetry::client("db.session.cleanup", sqlx::query("DELETE FROM sessions WHERE expires_at <= now() OR token_hash = $1")
             .bind(previous.map(digest).as_ref().map(<[u8; 32]>::as_slice))
             .execute(&mut *transaction))
             .await
             .map_err(unavailable)?;
-        telemetry::client("db.session.create", sqlx::query("INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ($1, $2, now() + interval '7 days')")
-            .bind(digest(&token).as_slice()).bind(id)
+        telemetry::client("db.session.create", sqlx::query("INSERT INTO sessions (token_hash, account_id, provider, expires_at) VALUES ($1, $2, $3, now() + interval '7 days')")
+            .bind(digest(&token).as_slice()).bind(id).bind(provider)
             .execute(&mut *transaction)).await.map_err(unavailable)?;
         telemetry::client("db.commit", transaction.commit()).await.map_err(unavailable)?;
         telemetry::action("sign_in");
@@ -227,12 +240,28 @@ async fn session_info(
     Extension(flags): Extension<SiteFlags>,
     jar: CookieJar,
 ) -> ResultStatus<Json<SessionResponse>> {
+    let account = auth.account(&jar).await?;
+    let sign_ins = if let Some(active) = account.clone() {
+        Some(
+            links::methods(State(auth.clone()), Extension(active))
+                .await?
+                .0,
+        )
+    } else {
+        None
+    };
     Ok(Json(SessionResponse {
+        sign_ins,
         sharing: true,
         item_sync: std::env::var("YOUDO_SYNC_V2_WEB").as_deref() == Ok("1"),
-        account: auth.account(&jar).await?,
+        account,
         browser_telemetry: flags.browser,
         development_login: cfg!(debug_assertions) && auth.development_login,
+        ios: auth
+            .providers
+            .iter()
+            .filter_map(Provider::ios_config)
+            .collect(),
         providers: auth
             .providers
             .iter()
@@ -275,6 +304,7 @@ enum LoginPurpose {
     Browser,
     Native(native::Initiate),
     Delete(String),
+    Link(String),
 }
 
 async fn start_login(
@@ -283,6 +313,11 @@ async fn start_login(
     jar: CookieJar,
     purpose: LoginPurpose,
 ) -> ResultStatus<impl IntoResponse> {
+    let link_id = if let LoginPurpose::Link(id) = &purpose {
+        Some(id)
+    } else {
+        None
+    };
     let (challenge, app_state, deletion_id) = match &purpose {
         LoginPurpose::Native(parameters) => (
             Some(parameters.challenge.as_str()),
@@ -290,11 +325,11 @@ async fn start_login(
             None,
         ),
         LoginPurpose::Delete(id) => (None, None, Some(id.as_str())),
-        LoginPurpose::Browser => (None, None, None),
+        LoginPurpose::Link(_) | LoginPurpose::Browser => (None, None, None),
     };
     let provider = auth.provider(&name)?;
     let attempt = provider
-        .authorize(deletion_id.is_some())
+        .authorize(deletion_id.is_some() || link_id.is_some())
         .await
         .map_err(|error| {
             eprintln!("{} authorization unavailable: {error}", provider.name);
@@ -326,8 +361,8 @@ async fn start_login(
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     telemetry::client("db.login.create", sqlx::query(
-        "INSERT INTO login_attempts (state_hash, provider, nonce, verifier, expires_at, native_challenge, native_state, deletion_id)
-         VALUES ($1, $2, $3, $4, now() + interval '10 minutes', $5, $6, $7)",
+        "INSERT INTO login_attempts (state_hash, provider, nonce, verifier, expires_at, native_challenge, native_state, deletion_id, link_id)
+         VALUES ($1, $2, $3, $4, now() + interval '10 minutes', $5, $6, $7, $8)",
     )
     .bind(digest(&attempt.state).as_slice())
     .bind(provider.name)
@@ -335,7 +370,7 @@ async fn start_login(
     .bind(attempt.verifier)
     .bind(challenge)
     .bind(app_state)
-    .bind(deletion_id)
+    .bind(deletion_id).bind(link_id)
     .execute(&mut *transaction))
     .await
     .map_err(unavailable)?;
@@ -364,6 +399,7 @@ enum LoginDestination {
     Browser(String),
     Native(String),
     Deleted,
+    Next(String, String),
 }
 
 #[derive(sqlx::FromRow)]
@@ -373,6 +409,7 @@ struct LoginAttempt {
     native_challenge: Option<String>,
     native_state: Option<String>,
     deletion_id: Option<String>,
+    link_id: Option<String>,
 }
 async fn consume_attempt<'a>(
     auth: &'a Auth,
@@ -391,7 +428,7 @@ async fn consume_attempt<'a>(
     }
     let attempt: Option<LoginAttempt> = telemetry::client("db.login.consume", sqlx::query_as(
         "DELETE FROM login_attempts WHERE state_hash = $1 AND provider = $2 AND expires_at > now()
-         RETURNING nonce, verifier, native_challenge, native_state, deletion_id",
+         RETURNING nonce, verifier, native_challenge, native_state, deletion_id, link_id",
     )
     .bind(digest(state).as_slice())
     .bind(provider.name)
@@ -429,20 +466,16 @@ async fn callback(
                 eprintln!("{} sign-in failed: {error}", provider.name);
                 StatusCode::UNAUTHORIZED
             })?;
+        if let Some(id) = attempt.link_id {
+            return links::prove(auth, id, provider.name, identity).await;
+        }
         if let Some(id) = attempt.deletion_id {
             deletion::apply(auth, &id, provider, identity).await?;
             return Ok(LoginDestination::Deleted);
         }
         if let (Some(challenge), Some(state)) = (attempt.native_challenge, attempt.native_state) {
-            let callback = native::handoff(
-                auth,
-                provider.name,
-                &identity.issuer,
-                &identity.subject,
-                challenge,
-                state,
-            )
-            .await?;
+            let callback =
+                native::handoff(auth, provider.name, &identity, challenge, state).await?;
             return Ok(LoginDestination::Native(callback));
         }
         auth.session(
@@ -450,6 +483,7 @@ async fn callback(
             &identity.issuer,
             &identity.subject,
             jar.get(SESSION).map(Cookie::value),
+            Some(&identity),
         )
         .await
         .map(LoginDestination::Browser)
@@ -471,7 +505,12 @@ async fn finish(auth: Auth, name: String, jar: CookieJar, data: Callback) -> Res
         return (jar, Redirect::to(&auth.browser_return("failed"))).into_response();
     };
     // Only the consumed attempt can select the return path and app state.
-    let failure = if attempt.deletion_id.is_some() {
+    let failure = if attempt.link_id.is_some() {
+        format!(
+            "{}/auth/link/complete?error=auth_failed",
+            auth.public_base()
+        )
+    } else if attempt.deletion_id.is_some() {
         format!(
             "{}/auth/delete/complete?error=auth_failed",
             auth.public_base()
@@ -485,6 +524,11 @@ async fn finish(auth: Auth, name: String, jar: CookieJar, data: Callback) -> Res
         auth.browser_return("failed")
     };
     match callback(&auth, provider, attempt, &jar, data).await {
+        Ok(LoginDestination::Next(id, target)) => {
+            start_login(State(auth), Path(target), jar, LoginPurpose::Link(id))
+                .await
+                .into_response()
+        }
         Ok(LoginDestination::Deleted) => (
             jar.remove(remove(SESSION)),
             Redirect::to(&format!("{}/auth/delete/complete", auth.public_base())),
@@ -540,6 +584,7 @@ async fn development_sign_in(
             "youdo-local",
             "developer",
             jar.get(SESSION).map(Cookie::value),
+            None,
         )
         .await?;
     Ok((
@@ -548,11 +593,26 @@ async fn development_sign_in(
     ))
 }
 
+async fn remember_email(
+    db: &mut sqlx::PgConnection,
+    provider: &str,
+    profile: &crate::oidc::VerifiedIdentity,
+) -> ResultStatus<()> {
+    if let Some(email) = &profile.email {
+        sqlx::query("UPDATE account_identities SET email=$4,verified=$5 WHERE provider=$1 AND issuer=$2 AND subject=$3")
+            .bind(provider).bind(&profile.issuer).bind(&profile.subject).bind(email).bind(profile.verified)
+            .execute(db).await.map_err(unavailable)?;
+    }
+    Ok(())
+}
+
 pub fn routes(auth: Auth) -> Router {
     let router = Router::new();
     #[cfg(debug_assertions)]
     let router = router.route("/auth/development", post(development_sign_in));
     let authenticated = Router::new()
+        .route("/api/v1/sign-ins", get(links::methods).post(links::review))
+        .route("/api/v1/sign-ins/{provider}", post(links::prepare))
         .route("/api/v1/account-deletions", post(deletion::prepare))
         .route_layer(axum::middleware::from_fn_with_state(
             auth.clone(),
@@ -560,6 +620,11 @@ pub fn routes(auth: Auth) -> Router {
         ));
     router
         .merge(authenticated)
+        .route(
+            "/auth/link/complete",
+            get(|| async { "Return to YouDo to review your sign-in methods." }),
+        )
+        .route("/auth/link/{id}", get(links::begin))
         .route("/api/v1/account-deletions/{id}", get(deletion::status))
         .route("/auth/delete/{id}", get(deletion::begin))
         .route(
@@ -568,6 +633,8 @@ pub fn routes(auth: Auth) -> Router {
         )
         .route("/api/session", get(session_info))
         .route("/auth/logout", post(logout))
+        .route("/api/v1/ios/{provider}/challenge", post(native::challenge))
+        .route("/api/v1/ios/{provider}/login", post(native::app_login))
         .route("/auth/native/{provider}", get(native::begin))
         .route(
             "/api/v1/native-session",

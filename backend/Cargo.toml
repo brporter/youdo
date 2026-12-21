@@ -8,7 +8,7 @@ rust-version = "1.94"
 axum = "0.8.9"
 axum-extra = { version = "0.12", features = ["cookie"] }
 base64 = "0.22"
-openidconnect = { version = "4.1.0", default-features = false, features = ["reqwest", "rustls-tls"] }
+openidconnect = { version = "4.1.0", default-features = false, features = ["reqwest", "rustls-tls", "accept-string-booleans"] }
 ring = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 uuid = { version = "1", features = ["serde"] }

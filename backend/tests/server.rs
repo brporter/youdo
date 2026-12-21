@@ -20,6 +20,15 @@ fn server() -> Command {
 
 #[tokio::test]
 async fn rejects_invalid_config_before_opening_a_database() {
+    let apple = server()
+        .env("YOUDO_APPLE_CLIENT_ID", "web")
+        .env("YOUDO_APPLE_CLIENT_SECRET", "jwt")
+        .env("YOUDO_APPLE_IOS_CLIENT_ID", "app")
+        .env("YOUDO_APPLE_IOS_CLIENT_SECRET", "native-jwt")
+        .output()
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&apple.stderr).contains("NotPresent"));
     let missing_db = server().output().await.unwrap();
     assert!(!missing_db.status.success());
     assert!(String::from_utf8_lossy(&missing_db.stderr).contains("NotPresent"));
@@ -684,4 +693,21 @@ async fn stop_child(child: &mut tokio::process::Child, signal: &str) {
             .unwrap()
             .success()
     );
+}
+
+#[tokio::test]
+async fn invalid_ios_credentials() {
+    for (provider, expected) in [
+        ("APPLE", "Apple iOS requires"),
+        ("MICROSOFT", "Microsoft iOS must"),
+    ] {
+        let output = server()
+            .env(format!("YOUDO_{provider}_CLIENT_ID"), "client")
+            .env(format!("YOUDO_{provider}_CLIENT_SECRET"), "secret")
+            .env(format!("YOUDO_{provider}_IOS_CLIENT_ID"), "app")
+            .output()
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+    }
 }

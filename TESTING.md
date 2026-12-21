@@ -67,6 +67,8 @@ tunnel is connected. Each developer uses their own PostgreSQL volume. Caddy on
 `shell.betaporter.dev` serves HTTPS and routes requests by path. Use test
 accounts and data when the tunnel is open.
 
+See the [Apple and Google checklist](docs/sign-in.md) for credentials, callbacks and simulator tests.
+
 1. Set the developer path to your VM login. From the repository root, start the
    tunnel variant of the devcontainer and build the frontend.
    ```sh
@@ -128,7 +130,7 @@ Debug builds use device-only mode by default. For native sign-in testing, set
 `-YouDoAccountOrigin` in the Xcode scheme launch arguments to an HTTPS backend
 URL without a trailing slash. Release builds default to `https://getyoudo.com`.
 
-Configure Microsoft or Apple on the test backend and set `YOUDO_IOS_APP_ID` to
+Configure Microsoft, Google or Apple on the test backend and set `YOUDO_IOS_APP_ID` to
 the full application identifier from the signed app. The app's signed
 `webcredentials` entitlement must include the callback domain. Check that the
 backend lists the same app identifier at `/.well-known/apple-app-site-association`.
@@ -137,7 +139,7 @@ The web **Sign in as developer** button creates a browser session.
 
 Sign in using the same provider identity on the browser and native app. Verify that a new account starts with an empty workspace and an existing account opens its tasks. Create a task in the browser, edit it on iPhone, and read the result on iPad. Repeat while temporarily offline and with two competing edits. Verify cancellation, sign-out, session expiry, and adding device-only tasks. The backend integration test checks that both session types read and write the same workspace, that a stale write returns a conflict, and that a native credential cannot act as a different account.
 
-Test native account deletion only with a disposable account. From **Data settings → Delete account**, confirm the impact and reauthenticate the same provider identity. The app checks a short-lived receipt before deleting that account's local cache and keys. It can check the receipt again after interrupted authentication. Test wrong-account reauthentication, a cancelled attempt, and process termination after the server commits. Server deletion removes live records and invalidates sessions. Validate historical backup and device-copy retention separately. The server attempts Apple token revocation during the verified callback and the app displays the outcome if Apple access needs to be removed manually. [Apple account-deletion guidance](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple)
+Test native account deletion only with a disposable account. From **Data settings → Delete account**, confirm the impact and reauthenticate the requested linked identity (Apple takes priority for revocation). The app checks a short-lived receipt before deleting that account's local cache and keys. It can check the receipt again after interrupted authentication. Test wrong-account reauthentication, a cancelled attempt, and process termination after the server commits. Server deletion removes live records and invalidates sessions. Validate historical backup and device-copy retention separately. The server attempts Apple token revocation during the verified callback and the app displays the outcome if Apple access needs to be removed manually. [Apple account-deletion guidance](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple)
 
 The [iOS handoff](plans/ios-app.md) covers the remaining native sharing, TestFlight, and App Store checks.
 

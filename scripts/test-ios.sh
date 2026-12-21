@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Xcode can stall downloading the MSAL binary. Populate SwiftPM's cache
+# with the archive and checksum from the pinned package manifest.
+cache="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
+url=https://github.com/AzureAD/microsoft-authentication-library-for-objc/releases/download/2.19.2/MSAL.zip
+checksum=d60a7dd234042a96fe29da3a604bb98e79585a19f072fc3ee266fcafac437010
+artifact="$cache/${url//[^a-zA-Z0-9]/_}"
+if [[ ! -f "$artifact" ]]; then
+    mkdir -p "$cache"
+    archive=$(mktemp "$cache/youdo-msal.XXXXXX")
+    curl --fail --silent --show-error --location --max-time 90 --retry 2 "$url" -o "$archive"
+    printf '%s  %s\n' "$checksum" "$archive" | shasum -a 256 --check
+    mv -n "$archive" "$artifact"
+fi
+
 device=${1:-$(xcrun simctl list devices available --json | python3 -c '
 import json, sys
 devices = json.load(sys.stdin)["devices"]

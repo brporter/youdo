@@ -43,7 +43,7 @@ export function AccountDeletion({ session }) {
 
   return <>
     {message && <p role="status">{message}</p>}
-    {['apple', 'microsoft'].includes(account?.provider) && (review ? <>
+    {['apple', 'microsoft', 'google'].includes(account?.provider) && (review ? <>
       <p>Permanently delete your account, synced lists, tasks and local account edits? Other devices will lose access. Export a backup first to keep a copy.</p>
       <div className="dialog-inline">
         <button className="button secondary" disabled={busy} onClick={() => setReview(false)}>Cancel deletion</button>

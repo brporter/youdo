@@ -32,15 +32,15 @@ async fn account_lifecycle_and_atomic_workspace_updates(pool: PgPool) {
         legacy_key: Some(digest("transfer-key")),
     };
     let original = auth
-        .session("google", "issuer", "first", None)
+        .session("google", "issuer", "first", None, None)
         .await
         .unwrap();
     let token = auth
-        .session("google", "issuer", "first", Some(&original))
+        .session("google", "issuer", "first", Some(&original), None)
         .await
         .unwrap();
     let other = auth
-        .session("google", "issuer", "second", None)
+        .session("google", "issuer", "second", None, None)
         .await
         .unwrap();
     let (app, trace) = crate::telemetry::trace_app(auth);
@@ -298,4 +298,14 @@ async fn signup_total_tracks_commits_and_preserves_roles(pool: PgPool) {
     assert_ne!(sign_in(&pool, "google", "same").await, one);
     sign_in(&pool, "development", "developer").await;
     assert_eq!(total(&pool).await, 2);
+}
+
+#[test]
+fn google_supports_native_login() {
+    let attempt = native::Initiate {
+        challenge: new_session().unwrap(),
+        state: new_session().unwrap(),
+    };
+    assert_eq!(attempt.validate("google"), Ok(()));
+    assert!(attempt.validate("development").is_err());
 }

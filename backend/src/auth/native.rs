@@ -14,7 +14,7 @@ pub(super) struct Initiate {
 
 impl Initiate {
     pub(super) fn validate(&self, provider: &str) -> ResultStatus<()> {
-        if !matches!(provider, "apple" | "microsoft") {
+        if !matches!(provider, "apple" | "microsoft" | "google") {
             return Err(StatusCode::NOT_FOUND);
         }
         if !valid_secret(&self.challenge) || !valid_secret(&self.state) {
@@ -37,21 +37,21 @@ pub(super) async fn begin(
 pub(super) async fn handoff(
     auth: &Auth,
     provider: &str,
-    issuer: &str,
-    subject: &str,
+    identity: &crate::oidc::VerifiedIdentity,
     challenge: String,
     state: String,
 ) -> ResultStatus<String> {
     telemetry::internal("native.handoff", async {
     let code = new_session()?;
     let mut tx = telemetry::begin(&auth.pool).await.map_err(unavailable)?;
-    let account_id = Auth::ensure_account(&mut tx, provider, issuer, subject).await?;
+    let account_id = Auth::ensure_account(&mut tx, provider, &identity.issuer, &identity.subject).await?;
+    remember_email(&mut tx,provider,identity).await?;
     telemetry::client("db.native.cleanup_codes", sqlx::query("DELETE FROM native_login_codes WHERE expires_at<=now()")
         .execute(&mut *tx))
         .await
         .map_err(unavailable)?;
-    telemetry::client("db.native.create_code", sqlx::query("INSERT INTO native_login_codes (code_hash, account_id, challenge, expires_at) VALUES ($1,$2,$3,now()+interval '1 minute')")
-        .bind(digest(&code).as_slice()).bind(account_id).bind(challenge)
+    telemetry::client("db.native.create_code", sqlx::query("INSERT INTO native_login_codes (code_hash, account_id, challenge, provider, expires_at) VALUES ($1,$2,$3,$4,now()+interval '1 minute')")
+        .bind(digest(&code).as_slice()).bind(account_id).bind(challenge).bind(provider)
         .execute(&mut *tx)).await.map_err(unavailable)?;
     telemetry::client("db.commit", tx.commit()).await.map_err(unavailable)?;
     Ok(format!(
@@ -88,8 +88,8 @@ pub(super) async fn exchange(
         sqlx::query_as(
             "WITH exchanged AS (
             DELETE FROM native_login_codes WHERE code_hash=$1 AND challenge=$2 AND expires_at>now()
-            RETURNING account_id
-        ) SELECT a.id,a.provider FROM exchanged JOIN accounts a ON a.id=exchanged.account_id",
+            RETURNING account_id,provider
+        ) SELECT a.id,coalesce(exchanged.provider,a.provider) AS provider FROM exchanged JOIN accounts a ON a.id=exchanged.account_id",
         )
         .bind(digest(input.code).as_slice())
         .bind(challenge)
@@ -100,6 +100,13 @@ pub(super) async fn exchange(
     let Some(account) = account else {
         return Err(StatusCode::UNAUTHORIZED);
     };
+    issue(tx, account).await
+}
+
+async fn issue(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    account: Account,
+) -> ResultStatus<Json<Credential>> {
     let token = new_session()?;
     telemetry::client(
         "db.native.cleanup_sessions",
@@ -107,8 +114,8 @@ pub(super) async fn exchange(
     )
     .await
     .map_err(unavailable)?;
-    telemetry::client("db.native.create_session", sqlx::query("INSERT INTO native_sessions (token_hash,account_id,expires_at) VALUES ($1,$2,now()+interval '7 days')")
-        .bind(digest(&token).as_slice()).bind(account.id).execute(&mut *tx)).await.map_err(unavailable)?;
+    telemetry::client("db.native.create_session", sqlx::query("INSERT INTO native_sessions (token_hash,account_id,provider,expires_at) VALUES ($1,$2,$3,now()+interval '7 days')")
+        .bind(digest(&token).as_slice()).bind(account.id).bind(&account.provider).execute(&mut *tx)).await.map_err(unavailable)?;
     telemetry::client("db.commit", tx.commit())
         .await
         .map_err(unavailable)?;
@@ -138,7 +145,7 @@ pub(crate) async fn authenticate(
             }
             let token = bearer(headers).ok_or(StatusCode::UNAUTHORIZED)?;
             let account: Account = telemetry::client("db.session.lookup", sqlx::query_as(
-            "SELECT a.id,a.provider FROM native_sessions s JOIN accounts a ON a.id=s.account_id
+            "SELECT a.id,coalesce(s.provider,a.provider) AS provider FROM native_sessions s JOIN accounts a ON a.id=s.account_id
              WHERE s.token_hash=$1 AND s.expires_at>now()",
         )
         .bind(digest(token).as_slice())
@@ -173,4 +180,72 @@ pub(super) async fn revoke(
     .await
     .map_err(unavailable)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub(super) struct Challenge {
+    challenge: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Proof {
+    nonce: String,
+    verifier: String,
+    proof: String,
+}
+
+pub(super) async fn challenge(
+    State(auth): State<Auth>,
+    Path(name): Path<String>,
+    Json(input): Json<Challenge>,
+) -> ResultStatus<Json<serde_json::Value>> {
+    auth.provider(&name)?
+        .ios_config()
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if !valid_secret(&input.challenge) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let nonce = new_session()?;
+    let mut tx = auth.pool.begin().await.map_err(unavailable)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(4655151207290295)")
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+    sqlx::query("DELETE FROM native_challenges WHERE expires_at<=now()")
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+    sqlx::query_scalar::<_, String>(
+        "INSERT INTO native_challenges(nonce,provider,challenge)
+        SELECT $1,$2,$3 WHERE (SELECT count(*) FROM native_challenges)<2000 RETURNING nonce",
+    )
+    .bind(&nonce)
+    .bind(name)
+    .bind(input.challenge)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(unavailable)?
+    .ok_or(StatusCode::TOO_MANY_REQUESTS)?;
+    tx.commit().await.map_err(unavailable)?;
+    Ok(Json(serde_json::json!({"nonce":nonce})))
+}
+
+pub(super) async fn app_login(
+    State(auth): State<Auth>,
+    Path(name): Path<String>,
+    Json(input): Json<Proof>,
+) -> ResultStatus<Json<Credential>> {
+    let provider = auth.provider(&name)?;
+    provider.ios_config().ok_or(StatusCode::NOT_FOUND)?;
+    let nonce:String=sqlx::query_scalar("DELETE FROM native_challenges WHERE nonce=$1 AND provider=$2 AND challenge=$3 AND expires_at>now() RETURNING nonce")
+        .bind(input.nonce).bind(&name).bind(URL_SAFE_NO_PAD.encode(digest(input.verifier)))
+        .fetch_optional(&auth.pool).await.map_err(unavailable)?.ok_or(StatusCode::UNAUTHORIZED)?;
+    let identity = provider
+        .verify_app(input.proof, nonce)
+        .await
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let mut tx = auth.pool.begin().await.map_err(unavailable)?;
+    let id = Auth::ensure_account(&mut tx, &name, &identity.issuer, &identity.subject).await?;
+    remember_email(&mut tx, &name, &identity).await?;
+    issue(tx, Account { id, provider: name }).await
 }
