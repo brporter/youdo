@@ -1,3 +1,4 @@
+import { watchAccount } from './sync/live.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { syncWorkspace } from './sync';
 
@@ -41,14 +42,14 @@ export function useSync(workspace, storage, session) {
     const controller = new AbortController();
     active.current = { storage, accountId: session.account.id, signal: controller.signal, running: false, queued: null };
     const trigger = () => { void run(); };
+    const unwatch = watchAccount(session.account.id, trigger);
     trigger();
-    const poll = window.setInterval(trigger, 10_000);
     window.addEventListener('online', trigger);
     window.addEventListener('focus', trigger);
     return () => {
+      unwatch();
       active.current = null;
       controller.abort();
-      window.clearInterval(poll);
       window.removeEventListener('online', trigger);
       window.removeEventListener('focus', trigger);
     };

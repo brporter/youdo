@@ -1,3 +1,4 @@
+import { watchAccount } from './live.js';
 import { useEffect, useRef, useState } from 'react';
 import { createRunner } from './runner.js';
 
@@ -25,9 +26,9 @@ export function useItemSync(account, shareId, legacy, onExpired, onRevoked) {
         status: { kind: 'error', message: 'Couldn’t open your saved workspace. Export a copy before clearing browser data.' },
       });
     });
-    const timer = setInterval(() => {
+    const unwatch = watchAccount(account, wake, () => {
       void ref.current?.wake(document.hidden ? 'hidden' : 'visible');
-    }, 10_000);
+    });
     window.addEventListener('online', wake);
     window.addEventListener('focus', wake);
     const visible = () => { if (!document.hidden) wake(); };
@@ -41,9 +42,9 @@ export function useItemSync(account, shareId, legacy, onExpired, onRevoked) {
     };
     window.addEventListener('storage', olderTab);
     return () => {
+      unwatch();
       ref.current = null;
       controller.abort();
-      clearInterval(timer);
       window.removeEventListener('online', wake);
       window.removeEventListener('focus', wake);
       document.removeEventListener('visibilitychange', visible);

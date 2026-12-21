@@ -1,3 +1,4 @@
+import { watchAccount } from './sync/live.js';
 import { browserOp, legacyHint, serverError, siteFetch } from './telemetry.js';
 import { appStorageKey, appPath } from './app-path.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -82,9 +83,9 @@ export function useShares(account, itemSync) {
   useEffect(() => {
     if (!account) return;
     refresh();
-    const timer = setInterval(refresh, 10000);
+    const unwatch = watchAccount(account, refresh);
     window.addEventListener('focus', refresh);
-    return () => { sequence.current++; clearInterval(timer); window.removeEventListener('focus', refresh); };
+    return () => { sequence.current++; unwatch(); window.removeEventListener('focus', refresh); };
   }, [account, refresh]);
   return { shares, refresh, error: error?.message, requestId: error?.requestId };
 }
@@ -166,10 +167,10 @@ export function SharedTasks({ account, share, itemSync, onExpired }) {
   useEffect(() => {
     if (itemSync) return;
     refresh();
-    const timer = setInterval(refresh, 10000);
+    const unwatch = watchAccount(account, refresh);
     window.addEventListener('focus', refresh);
-    return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [refresh, itemSync]);
+    return () => { unwatch(); window.removeEventListener('focus', refresh); };
+  }, [account, refresh, itemSync]);
   const itemStatus = item?.status;
   useEffect(() => {
     if (itemStatus?.kind === 'revoked') { setDialog(null); setTitle(''); }

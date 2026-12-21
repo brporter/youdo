@@ -29,6 +29,7 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
         var staged: String
         var committed = "[]"
     }
+    private static let changedHosts = Mutex<Set<String>>([])
     private static let uploads = Mutex<[String: Upload]>([:])
 
     private func uploadedRows() throws -> String {
@@ -108,6 +109,16 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
             }
             let mutation = request.value(forHTTPHeaderField: "Idempotency-Key")!
             response = (200, #"{"mutationId":"\#(mutation)","committedThrough":"2","affected":[]}"#)
+        case "wait" where mode == "live":
+            XCTAssertEqual(url.path, "/live/api/v2/wait")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-YouDo-Account"), "72")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+            let first = Self.changedHosts.withLock { $0.insert(url.host!).inserted }
+            response = (first ? 200 : 503, "")
+        case "workspace" where mode == "live" && Self.changedHosts.withLock({ $0.contains(url.host!) }):
+            let workspace = Workspace(tasks: [TaskRecord(title: "Added elsewhere")])
+            let document = String(decoding: try! JSONEncoder().encode(workspace), as: UTF8.self)
+            response = (200, #"{"revision":2,"workspace":\#(document)}"#)
         case "workspace":
             let snapshot = #"{"revision":1,"workspace":{"tasks":[],"groups":[],"lists":[]}}"#
             response = (Int(mode.dropFirst()) ?? 200, snapshot)
@@ -334,6 +345,19 @@ final class AccountLifecycleTests: XCTestCase {
                 XCTAssertTrue(model.accountIssue?.contains(message) == true)
                 XCTAssertEqual(model.signedIn, !["expired", "locked", "e401"].contains(mode))
             }
+        }
+    }
+
+    func testLongPollRefresh() async throws {
+        try await fixture("live") { model, _ in
+            XCTAssertEqual(model.workspace, Workspace())
+            let observation = Task { await model.watchChanges() }
+            for _ in 0..<100 where model.workspace?.tasks.isEmpty == true {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            observation.cancel()
+            await observation.value
+            XCTAssertEqual(model.workspace?.tasks.first?.title, "Added elsewhere")
         }
     }
 

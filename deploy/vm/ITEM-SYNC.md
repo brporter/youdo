@@ -89,3 +89,20 @@ unit tests, 17 Chromium tests, and the YouDo scheme on the iPhone 17 Pro and
 iPad Pro 11-inch simulators. Rust covered 4,831 of 4,831 lines and the browser
 covered 1,826 of 1,826 lines. Both coverage gates passed. Physical-device
 validation is pending. Keep client rollout disabled pending release validation.
+
+## Live updates
+
+Migration 0010 enables change signals in document and row storage. Each server
+uses one PostgreSQL connection for LISTEN after the first subscription. Keep
+that connection on the same database session. Transaction pooling breaks LISTEN.
+
+Forward WebSocket upgrades at `/api/v2/live`. Preserve Origin, cookies and
+Sec-WebSocket-Protocol for browsers and Authorization and X-YouDo-Account for
+native clients. Allow more than 25 seconds of idle time for the socket and
+`GET /api/v2/wait`. Both paths use the configured developer prefix.
+
+To check delivery, open one account in two separate browser profiles. Add a
+task in one profile. The other should receive `changed` and fetch the update.
+Block the socket and repeat. A pending wait should return 200 on change or
+204 after 25 idle seconds. The socket reconnects at least every five minutes
+to recheck sign-in. Clients also reconcile periodically to recover missed signals.

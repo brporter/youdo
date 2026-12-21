@@ -411,6 +411,13 @@ final class WorkspaceModel {
         }
     }
 
+    func watchChanges() async {
+        guard let credential, let accountService else { return }
+        await accountService.transport(for: credential).observeChanges {
+            self.scheduleSync()
+        }
+    }
+
     func scheduleSync() { scheduleSync(.foreground) }
 
     private func scheduleSync(_ source: SyncSource) {
@@ -1111,13 +1118,21 @@ struct WorkspaceContent: View {
             if model.signedIn { started = true }
             if started, model.workspace == nil { model.open() }
             model.refreshReminders()
+        }
+        // Restart when the scene activates so an inactive launch cannot suppress later polls.
+        .task(id: phase) {
+            guard phase == .active else { return }
+
             while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: .seconds(15))
-                    if phase == .active { model.now = Date(); model.scheduleSync() }
-                }
-                catch { break }
+                do { try await Task.sleep(for: .seconds(15)) }
+                catch { return }
+
+                model.now = Date()
+                model.scheduleSync()
             }
+        }
+        .task(id: phase == .active ? model.credential?.account.id : nil) {
+            if phase == .active { await model.watchChanges() }
         }
         .onChange(of: phase) {
             if phase == .active { model.now = Date(); model.refreshReminders(); model.scheduleSync() }

@@ -4,6 +4,7 @@ mod activity;
 mod cleanup;
 mod commands;
 mod conversion;
+mod live;
 pub(crate) mod metrics;
 mod protocol;
 mod read;
@@ -113,6 +114,7 @@ pub(crate) fn routes(auth: Auth) -> Router {
         )
         .layer(DefaultBodyLimit::max(WORKSPACE_LIMIT))
         .route_layer(from_fn_with_state(auth.clone(), authenticate))
+        .merge(live::routes(auth.clone()))
         .with_state(auth.pool)
 }
 

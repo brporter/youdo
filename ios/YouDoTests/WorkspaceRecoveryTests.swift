@@ -75,6 +75,28 @@ final class WorkspaceRecoveryTests: XCTestCase {
         XCTFail("Workspace sync timed out")
     }
 
+    func testForegroundPolling() async throws {
+        try await withAccount { model, _ in
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            let content = WorkspaceContent(model: model, notifications: ReminderDelegate(),
+                                           navigation: WorkspaceNavigation(selection: "today"), started: .constant(true))
+            let host = UIHostingController(rootView: content.environment(\.scenePhase, .inactive))
+            window.rootViewController = host
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await waitUntil { model.workspace != nil }
+
+            // Launch inactive, then leave the list open past the first refresh.
+            let launch = model.now
+            host.rootView = content.environment(\.scenePhase, .active)
+            try await waitUntil { model.now > launch }
+            let activation = model.now
+            try await Task.sleep(for: .seconds(17))
+            XCTAssertGreaterThan(model.now, activation)
+        }
+    }
+
     func testLostSaveResponse() async throws {
         try await withAccount { model, store in
             let later = RecoveryProtocol.workspace("Later edit")

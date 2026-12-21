@@ -24,6 +24,10 @@ final class WorkspaceModelTests: XCTestCase {
         let key = "YouDoAccountOrigin"
         let previous = defaults.object(forKey: key)
         defer { defaults.set(previous, forKey: key) }
+        defaults.removeObject(forKey: key)
+        model.configureAccount()
+        XCTAssertNil(model.accountService)
+
         for origin in ["http://example.org", "https://example.org/a/b", "https://name@example.org",
                        "https://example.org/?secret", "https://example.org/#route"] {
             defaults.set(origin, forKey: key)

@@ -70,3 +70,29 @@ test('ordinary completion replays the frozen request after a lost reply', async 
   await expect(other.getByRole('checkbox', { name: 'Reopen Buy coffee' })).toBeVisible();
   expect(legacyRequests).toEqual([]);
 });
+
+test('an open list receives remote additions over socket and fallback', async ({ page }) => {
+  let socket;
+  let pending;
+  const workspace = makeWorkspace(1, 3);
+  let count = 1;
+  await page.routeWebSocket('**/api/v2/live', connection => { socket = connection; });
+  await page.route('**/api/v2/wait', route => { pending = route; });
+  await page.route('**/api/session', route => route.fulfill({ json: { account: { id: '7' }, providers: [] } }));
+  await page.route('**/api/workspace', route => route.fulfill({
+    json: { revision: count, workspace: { ...workspace, tasks: workspace.tasks.slice(0, count) } },
+  }));
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'List 0', exact: true }).click();
+  await expect(page.locator('.task-row')).toHaveCount(1);
+  count++;
+  socket.send('changed');
+  await expect(page.locator('.task-row')).toHaveCount(2, { timeout: 3000 });
+  await socket.close();
+  await expect.poll(() => Boolean(pending)).toBe(true);
+  expect(pending.request().headers()['x-youdo-account']).toBe('7');
+  count++;
+  await pending.fulfill({ status: 200 });
+  await expect(page.locator('.task-row')).toHaveCount(3, { timeout: 3000 });
+});
