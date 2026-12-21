@@ -2,6 +2,41 @@ import XCTest
 
 final class WorkspaceTests: XCTestCase {
     @MainActor
+    func testGuestAccountControls() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-YouDoUITestStore", UUID().uuidString, "-guestWorkspaceEnabled", "NO"]
+        app.launch()
+        let start = app.buttons["Use on this device"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Sign in"].exists)
+        start.tap()
+        let bars = app.navigationBars
+        let signIn = bars.buttons["Sign in"]
+        XCTAssertTrue(bars["Today"].waitForExistence(timeout: 10))
+        guard signIn.exists else { return XCTFail("Missing sign-in action on Today") }
+        XCTAssertFalse(bars.buttons["Data settings"].exists)
+        signIn.tap()
+        XCTAssertTrue(bars["Sign in"].waitForExistence(timeout: 5))
+        bars.buttons["Cancel"].tap()
+        bars.buttons["Suggestions"].tap()
+        XCTAssertTrue(bars["Suggestions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(signIn.exists)
+        bars.buttons["Done"].tap()
+        bars.buttons.firstMatch.tap()
+        XCTAssertTrue(bars["Lists"].waitForExistence(timeout: 5))
+        XCTAssertTrue(signIn.exists)
+        bars.buttons["Data settings"].tap()
+        XCTAssertTrue(bars["Data settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(signIn.exists)
+        XCTAssertFalse(app.buttons["Sign out"].exists)
+        bars.buttons["Done"].tap()
+        app.buttons["Inbox"].tap()
+        XCTAssertTrue(bars["Inbox"].waitForExistence(timeout: 5))
+        XCTAssertTrue(signIn.exists)
+        XCTAssertFalse(bars.buttons["Data settings"].exists)
+    }
+
+    @MainActor
     func testCaptureSurvivesRelaunchAndAppearsInInbox() {
         let app = XCUIApplication()
         app.launchArguments = ["-YouDoUITestStore", UUID().uuidString]
@@ -27,5 +62,8 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons.matching(identifier: title).count, 1)
+        app.buttons[title].tap()
+        XCTAssertTrue(app.navigationBars["Task details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars.buttons["Sign in"].exists)
     }
 }

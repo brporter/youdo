@@ -133,9 +133,8 @@ extension WorkspaceRecoveryTests {
     private func renderAccount(_ model: WorkspaceModel, started: Bool) {
         let view = WorkspaceContent(model: model, notifications: ReminderDelegate(),
                                     navigation: WorkspaceNavigation(selection: "today"), started: .constant(started))
-        _ = view.accountActions()
-        _ = view.signOutActions(pending: true)
-        _ = view.signOutActions(pending: false)
+        _ = view.settings().body.signOutActions(pending: true)
+        _ = view.settings().body.signOutActions(pending: false)
         let host = UIHostingController(rootView: view)
         let size = CGSize(width: 390, height: 844)
         host.view.frame = CGRect(origin: .zero, size: size)

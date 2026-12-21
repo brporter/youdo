@@ -68,6 +68,7 @@ final class DataSettingsState {
     var importing = false
     var deviceCopy: Workspace?
     var reviewDeviceTasks = false
+    var showSignOut = false
     var confirmDeletion = false
 }
 
@@ -113,6 +114,10 @@ struct DataSettingsForm: View {
                 }
                 if model.signedIn || model.hasDeletionRequest {
                     Section("Account") {
+                        if model.signedIn {
+                            Button("Sign out", action: confirmSignOut)
+                            if let issue = model.accountIssue { Text(issue).foregroundStyle(.secondary) }
+                        }
                         if model.hasDeletionRequest {
                             Button("Check deletion status", action: checkStatus)
                             Button("Continue account deletion", role: .destructive, action: continueDeletion)
@@ -126,7 +131,17 @@ struct DataSettingsForm: View {
                 if let error = model.error { Text(error).foregroundStyle(.red) }
             }
             .navigationTitle("Data settings")
-            .toolbar { Button("Done", action: close) }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done", action: close) }
+                ToolbarItem(placement: .topBarTrailing) { SignInButton(model: model) }
+            }
+        }
+        .confirmationDialog("Sign out?", isPresented: $state.showSignOut) {
+            signOutActions(pending: model.hasPendingEdits)
+        } message: {
+            Text(model.hasPendingEdits
+                 ? "Some edits are still waiting to sync. Edits the server already received may appear on other devices."
+                 : "Saved edits stay on this device. Sign in again to continue syncing.")
         }
         .task(loadDeviceTasks)
         .confirmationDialog("Permanently delete account?", isPresented: $state.confirmDeletion) {
@@ -145,6 +160,18 @@ struct DataSettingsForm: View {
         .fileExporter(isPresented: $state.backup.exporting, item: state.backup.exportFile, contentTypes: WorkspaceFile.readableContentTypes,
                       defaultFilename: "youdo-workspace", onCompletion: finishExport, onCancellation: cancelExport)
         .fileImporter(isPresented: $state.importing, allowedContentTypes: WorkspaceFile.readableContentTypes, onCompletion: read)
+    }
+
+    func confirmSignOut() { state.showSignOut = true }
+    func signOut() { Task { await model.signOut() } }
+    func discardAndSignOut() { Task { await model.signOut(discardPending: true) } }
+
+    @ViewBuilder func signOutActions(pending: Bool) -> some View {
+        Button("Sign out", action: signOut)
+        if pending {
+            Button("Stay signed in and sync", action: model.scheduleSync)
+            Button("Discard local edits and sign out", role: .destructive, action: discardAndSignOut)
+        }
     }
 
     var loadDeviceTasks: @MainActor @Sendable () async -> Void {

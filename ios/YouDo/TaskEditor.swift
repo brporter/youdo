@@ -115,7 +115,12 @@ struct TaskEditorForm: View {
             Button("Delete task", role: .destructive, action: requestRemoval)
         }
         .navigationTitle("Task details")
-        .toolbar { Button("Save changes", action: save).disabled(!hasText(draft.task.title)) }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("Save changes", action: save).disabled(!hasText(draft.task.title))
+                SignInButton(model: model)
+            }
+        }
         .confirmationDialog("Delete \(draft.baseline.title)?", isPresented: $draft.confirmRemoval) {
             Button("Delete task", role: .destructive, action: remove)
         }
