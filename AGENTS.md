@@ -38,6 +38,13 @@ Rule 7: Use the body to explain what and why vs. how. Assume the code explains t
 
 - If the prompt indicates that a bug is being fixed, don't write the fix right away. First write the test. Observe it failing. Then write the fix. And observe the test passing.
 
+## Project plans
+
+Store plans and ideas intended for implementation as Markdown files in
+`docs/todo/`. Treat everything in that folder as unimplemented. When you
+implement a plan, delete its file in the same PR. Move any lasting setup
+or operating instructions into the relevant project documentation.
+
 ## Pull requests and publication
 
 Start from current main on a feature branch. Every change requires a PR.
