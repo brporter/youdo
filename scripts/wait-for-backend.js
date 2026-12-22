@@ -1,3 +1,4 @@
+import { constants } from 'node:http2';
 import { setTimeout as delay } from 'node:timers/promises';
 
 // RustRover starts both configurations in parallel. Only print Vite's
@@ -9,7 +10,7 @@ while (true) {
     signal: AbortSignal.timeout(1500),
     redirect: 'manual',
   }).catch(() => null);
-  if (response?.status === 200) { break; }
+  if (response?.status === constants.HTTP_STATUS_OK) { break; }
   if (Date.now() >= deadline) {
     throw new Error('Backend unavailable after five minutes. Check the YouDo backend console.');
   }

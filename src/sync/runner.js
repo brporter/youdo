@@ -2,12 +2,13 @@ import { httpStatus } from '../http.js';
 import { interaction } from '../telemetry.js';
 import { emptyWorkspace } from '../tasks.js';
 import { validateWorkspace } from '../validation.js';
-import { mergeGuestWorkspace, sameValue } from '../sync.js';
+import { mergeGuestWorkspace } from '../sync.js';
 import { buildAction, freezeAction, mutationId } from './actions.js';
 import { readPage, readReceipt, SyncError, transport } from './protocol.js';
 import { ordered, project } from './project.js';
 import { discardAccountEdits, hasAccountEdits, openStore, scopeFor, storeFor, storeName } from './store.js';
-
+import { nextAction, checkDependencies } from './queue.js';
+import { reverseEdit } from './undo.js';
 import { upload } from './upload.js';
 
 const batchSize = 16;
@@ -154,30 +155,6 @@ export async function createRunner({ account, shareId, transfers, signal, onChan
     await changed();
   }
 
-  const identities = action => action.changes.map(change => change.kind + '/' + change.id);
-  function nextAction() {
-    const held = new Set();
-    const parents = new Set();
-    let earliest = Infinity;
-    for (const action of view.actions) {
-      const ids = identities(action);
-      const delay = (action.after ?? 0) - Date.now();
-      const waiting = action.changes.some(({ desired }) =>
-        parents.has('list/' + desired?.listId) || parents.has('group/' + desired?.groupId))
-        || parents.has('list/' + action.operation.destination)
-        || held.has(action.operation.kind + '/' + action.operation.beforeId);
-      if (!waiting && !action.problem && !action.receipt && !ids.some(id => held.has(id))) {
-        if (delay <= 0) { return action; }
-        earliest = Math.min(earliest, delay);
-      }
-      for (const id of ids) { held.add(id); }
-      for (const edit of action.changes) {
-        if (!edit.original && edit.desired) { parents.add(edit.kind + '/' + edit.id); }
-      }
-    }
-    if (Number.isFinite(earliest)) { timeout(earliest); }
-  }
-
   async function send(action, fence) {
     if (!action.frozen) {
       const frozen = freezeAction(action, view);
@@ -268,7 +245,7 @@ export async function createRunner({ account, shareId, transfers, signal, onChan
     }
     await queueGuestTransfer(fence);
     for (let count = 0; count < batchSize && !signal.aborted; count++) {
-      const action = nextAction();
+      const action = nextAction(view.actions, Date.now(), timeout);
       if (!action) { break; }
       await send(action, fence);
       if (count === batchSize - 1) { rerun = true; }
@@ -382,58 +359,16 @@ export async function createRunner({ account, shareId, transfers, signal, onChan
       await reload();
       const queued = view.actions.find(item => item.sequence === action.sequence);
       if (queued && !queued.frozen) {
-        if (view.actions.slice(view.actions.indexOf(queued) + 1).some(item =>
-          identities(item).some(id => identities(queued).includes(id)))) { throw new Error('A later edit depends on this change'); }
+        checkDependencies(view.actions, queued);
         await store.cancelUnsent(action.sequence);
         await changed();
         return;
       }
-      if (queued && action.operation.type === 'patch') {
-        const visible = project(ordered(view.entities), view.actions);
-        const item = action.changes[0];
-        const collection = item.kind + 's';
-        const prior = Object.fromEntries(Object.keys(item.patch).map(key => [key, item.original[key] ?? null]));
-        const inverse = { ...visible, [collection]: visible[collection].map(record => record.id === item.id
-          ? { ...record, ...prior } : record) };
-        return this.enqueue({ type: 'edit', kind: item.kind, id: item.id }, visible, inverse);
-      }
-      if (queued) { throw new Error('This change is still syncing. Try Undo again when it finishes.'); }
-      const confirmed = ordered(view.entities);
-      const { kind, id, original, desired, afterId } = action.changes[0];
-      for (const item of action.changes) {
-        const latest = view.entities.find(row => row.kind === item.kind && row.id === item.id);
-        const fields = action.operation.type === 'patch' ? item.patch : item.desired;
-        if (fields && (!latest || Object.keys(fields).some(field =>
-          !sameValue(latest.value[field] ?? null, item.desired[field] ?? null)))) {
-          throw new Error('This item changed since the edit.');
-        }
-      }
-      if (action.operation.type === 'completeRecurring') {
-        const next = { ...confirmed, tasks: confirmed.tasks.filter(item => item.id !== action.operation.successorId)
-          .map(item => item.id === id ? original : item) };
-        return this.enqueue({ type: 'completion', kind, id }, confirmed, next);
-      }
-      if (action.changes.length === 1 && original && desired) {
-        const prior = Object.fromEntries(Object.keys(action.changes[0].patch ?? {}).map(key => [key, original[key] ?? null]));
-        const next = { ...confirmed, [kind + 's']: confirmed[kind + 's'].map(item => item.id === id ? { ...item, ...prior } : item) };
-        return this.enqueue({ type: 'edit', kind, id }, confirmed, next);
-      }
-      if (action.changes.length === 1 && !original && kind === 'task') {
-        const next = { ...confirmed, tasks: confirmed.tasks.filter(item => item.id !== id) };
-        return this.enqueue({ type: 'edit', kind, id }, confirmed, next);
-      }
-      const inverse = { ...action, id: mutationId(), operation: { type: 'restoreSelection' },
-        generation: view.baseline.generation, changes: action.changes.map(item => {
-          const row = view.entities.find(row => row.kind === item.kind && row.id === item.id);
-          const tombstone = view.metadata.find(entry => entry.kind === 'tombstone' && entry.entity === item.kind && entry.id === item.id);
-          if (!item.original || (!row && !tombstone)) { throw new Error('This item can no longer be restored.'); }
-          return { kind: item.kind, id: item.id, original: item.desired, desired: item.original,
-            afterId: item.afterId ?? afterId, deletedVersion: row ? undefined : tombstone.version,
-            expectedVersion: row?.version };
-        }) };
-      await store.enqueue(inverse);
-      await changed();
-      timeout(editDelay);
+      return reverseEdit(view, action, queued, this.enqueue, async inverse => {
+        await store.enqueue(inverse);
+        await changed();
+        timeout(editDelay);
+      });
     },
   };
 }

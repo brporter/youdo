@@ -1,3 +1,4 @@
+import { listSorts, validId as recordId } from '../validation.js';
 import { httpStatus } from '../http.js';
 import { browserOp, requestId, siteFetch } from '../telemetry.js';
 import { appPath } from '../app-path.js';
@@ -6,7 +7,6 @@ const entityKinds = ['group', 'list', 'task'];
 const maxCounter = 9223372036854775807n;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const tokenPattern = /^[A-Za-z0-9_-]{1,512}$/;
-const idPattern = /^[A-Za-z0-9_-]{1,80}$/;
 
 export function counter(value, kind = 'version') {
   if (typeof value !== 'string' || !/^(0|-?[1-9]\d{0,18})$/.test(value)) { throw new Error('Invalid sync counter'); }
@@ -16,7 +16,6 @@ export function counter(value, kind = 'version') {
 }
 
 const some = (value, pattern) => typeof value === 'string' && pattern.test(value);
-const recordId = value => some(value, idPattern);
 const uuid = value => some(value, uuidPattern);
 
 function validChange(change) {
@@ -36,7 +35,7 @@ function validMetadata(value) {
   }
   if (value.kind === 'content') { return recordId(value.listId); }
   return value.kind === 'listInfo' && recordId(value.id) && typeof value.name === 'string'
-    && ['manual', 'date', 'priority', 'title'].includes(value.sort);
+    && listSorts.includes(value.sort);
 }
 
 export function readPage(value, shareId, previous = null) {

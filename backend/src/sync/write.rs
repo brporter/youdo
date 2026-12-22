@@ -157,47 +157,77 @@ impl WriteRequest<'_> {
             Uuid,
         ) -> Pin<Box<dyn Future<Output = Result<Effect>> + Send + 'a>>,
     {
-        telemetry::internal("sync.write", async {
-        let path = self.share.map_or_else(
-            || route.to_owned(),
-            |share| format!("shares/{share}/{route}"),
-        );
-        let mutation = telemetry::local("sync.mutation", || mutation(self.headers, &self.method, &path, self.actor, self.body))?;
-        let mut tx = access::transaction(pool, access::Intent::Write).await?;
-        let access = access::resolve(&mut tx, self.actor, self.share, access::Intent::Write).await?;
-        if mutation.generation != access.generation {
-            return Err(ApiError::new(StatusCode::GONE, "generation_changed"));
-        }
-        // A single actor may attempt to reuse the same key on two different owners concurrently.
-        // Serialize the receipt key after acquiring the owner and rechecking access.
-        let lock_id =
-            i64::from_be_bytes(mutation.id.as_bytes()[..8].try_into().expect("UUID prefix"));
-        telemetry::client("db.receipt_lock", sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(lock_id)
-            .execute(&mut *tx))
-            .await?;
-        if let Some(existing) = telemetry::client("db.receipt_lookup", receipt(&mut tx, self.actor, mutation.id)).await? {
-            let response = existing.respond(&mutation);
-            telemetry::outcome(if response.is_ok() { "replayed" } else { "conflict" });
-            if response.is_ok() { telemetry::replay(); }
-            return response;
-        }
-        let result = telemetry::internal("sync.apply", operation(&mut tx, &access, mutation.id)).await?;
+        let write = async {
+            let path = self.share.map_or_else(
+                || route.to_owned(),
+                |share| format!("shares/{share}/{route}"),
+            );
+            let mutation = telemetry::local("sync.mutation", || {
+                mutation(self.headers, &self.method, &path, self.actor, self.body)
+            })?;
+            let mut tx = access::transaction(pool, access::Intent::Write).await?;
+            let access =
+                access::resolve(&mut tx, self.actor, self.share, access::Intent::Write).await?;
+            if mutation.generation != access.generation {
+                return Err(ApiError::new(StatusCode::GONE, "generation_changed"));
+            }
+            if let Some(existing) = self.lock_receipt(&mut tx, mutation.id).await? {
+                let response = existing.respond(&mutation);
+                telemetry::outcome(if response.is_ok() {
+                    "replayed"
+                } else {
+                    "conflict"
+                });
+                if response.is_ok() {
+                    telemetry::replay();
+                }
+                return response;
+            }
+            let result =
+                telemetry::internal("sync.apply", operation(&mut tx, &access, mutation.id)).await?;
+            self.save_receipt(&mut tx, &access, &mutation, &result)
+                .await?;
+            telemetry::client("db.commit", tx.commit()).await?;
+            if result.staging_upload.is_none() {
+                telemetry::committed(result.changed);
+            }
+            Ok(protocol::json_response(
+                result.status,
+                result.response,
+                result.tag.as_deref(),
+            ))
+        };
+        telemetry::internal("sync.write", write).await
+    }
+
+    // Lock the receipt after checking owner access. A key may span owners.
+    async fn lock_receipt(&self, db: &mut PgConnection, id: Uuid) -> Result<Option<Receipt>> {
+        let lock_id = i64::from_be_bytes(id.as_bytes()[..8].try_into().expect("UUID prefix"));
+        let lock = sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(lock_id);
+        telemetry::client("db.receipt_lock", lock.execute(&mut *db)).await?;
+        telemetry::client("db.receipt_lookup", receipt(db, self.actor, id)).await
+    }
+
+    async fn save_receipt(
+        &self,
+        db: &mut PgConnection,
+        access: &Access,
+        mutation: &Mutation,
+        result: &Effect,
+    ) -> Result<()> {
         telemetry::client("db.receipt_insert", sqlx::query("INSERT INTO mutation_receipts(actor_id,mutation_id,owner_id,share_id,request_hash,generation,status,response,etag,staging_upload)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-            .bind(self.actor).bind(mutation.id).bind(access.owner).bind(self.share).bind(mutation.hash.as_slice())
-            .bind(mutation.generation).bind(result.status.as_u16() as i16).bind(&result.response)
-            .bind(&result.tag).bind(result.staging_upload).execute(&mut *tx)).await?;
-        telemetry::client("db.commit", tx.commit()).await?;
-        if result.staging_upload.is_none() {
-            telemetry::committed(result.changed);
-        }
-        Ok(protocol::json_response(
-            result.status,
-            result.response,
-            result.tag.as_deref(),
-        ))
-        }).await
+            .bind(self.actor)
+            .bind(mutation.id)
+            .bind(access.owner)
+            .bind(self.share)
+            .bind(mutation.hash.as_slice())
+            .bind(mutation.generation)
+            .bind(result.status.as_u16() as i16)
+            .bind(&result.response)
+            .bind(&result.tag)
+            .bind(result.staging_upload).execute(db)).await?;
+        Ok(())
     }
 
     pub(super) async fn command(self, pool: &PgPool) -> Result<Response> {

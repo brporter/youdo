@@ -4,6 +4,13 @@ use super::*;
 fn templates_keep_labels_finite() {
     use Operation::*;
     let routes = [
+        ("/api/v2/live", "GET", LiveSocket),
+        ("/api/v2/wait", "GET", LiveWait),
+        ("/api/v2/shares", "GET", ShareCatalog),
+        ("/api/v2/commands", "POST", CommandUnknown),
+        ("/api/v2/snapshot", "GET", SnapshotRead),
+        ("/api/v2/shares/{share}/changes", "GET", ChangesRead),
+        ("/api/v2/shares/{share}/pages/{token}", "GET", PageRead),
         ("/api/v2/tasks/{id}", "PUT", TaskCreate),
         ("/api/v2/shares/{share}/tasks/{id}", "PATCH", TaskUpdate),
         ("/api/v2/tasks/{id}", "HEAD", TaskRead),

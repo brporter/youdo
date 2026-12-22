@@ -1,6 +1,5 @@
 import { appPath } from './app-path.js';
 
-export const providerLabels = Object.freeze({ apple: 'Apple', microsoft: 'Microsoft', google: 'Google' });
 const endpoint = appPath('/api/v1/sign-ins');
 
 export async function signIns(account, path = '', data) {

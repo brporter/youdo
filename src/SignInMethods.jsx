@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { appPath } from './app-path.js';
-import { signIns, providerLabels as labels } from './sign-ins.js';
+import { signIns } from './sign-ins.js';
+import { providerLabels as labels } from './providers.jsx';
 
 export function SignInMethods({ session: { account, providers, suggestLink, signIns: initial }, synced, refresh }) {
   const [info, setInfo] = useState(suggestLink ? initial : null);
@@ -8,7 +9,7 @@ export function SignInMethods({ session: { account, providers, suggestLink, sign
   const [review, setReview] = useState();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  if (!labels[account?.provider]) { return null; }
+  if (!Object.hasOwn(labels, account?.provider)) { return null; }
 
   function cancel() {
     setReview(null);
@@ -51,7 +52,7 @@ export function SignInMethods({ session: { account, providers, suggestLink, sign
       {!synced && <p>Sync your changes before continuing.</p>}
       {!id && <>
         {info.suggested && <p>Another sign-in may use your email. Verify both accounts to connect them.</p>}
-        {providers.filter(name => labels[name] && name !== account.provider).map(name =>
+        {providers.filter(name => Object.hasOwn(labels, name) && name !== account.provider).map(name =>
           <button className="button secondary" disabled={busy || !synced} key={name}
             onClick={() => run(() => start(name))}>{info.methods.includes(name) ? 'Remove' : 'Connect'} {labels[name]}</button>)}
       </>}

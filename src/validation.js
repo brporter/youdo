@@ -1,6 +1,8 @@
 export const INBOX = 'inbox';
 const reserved = ['today', INBOX, 'upcoming', 'priority', 'completed', 'search'];
 const idPattern = /^[A-Za-z0-9_-]{1,80}$/;
+export const listSorts = Object.freeze(['manual', 'date', 'priority', 'title']);
+export const validId = value => typeof value === 'string' && idPattern.test(value);
 
 export function isWorkspace(data) {
   return Array.isArray(data?.tasks) && Array.isArray(data.lists) && Array.isArray(data.groups);
@@ -9,7 +11,7 @@ export function isWorkspace(data) {
 function validRecords(items, validRecord) {
   const ids = new Set();
   return Array.isArray(items) && items.every(item => {
-    if (!item || typeof item.id !== 'string' || !idPattern.test(item.id) || ids.has(item.id) || !validRecord(item)) { return false; }
+    if (!item || !validId(item.id) || ids.has(item.id) || !validRecord(item)) { return false; }
     ids.add(item.id);
     return true;
   });
@@ -38,14 +40,14 @@ export function validateWorkspace(value, shareId) {
   const groupIndex = new Set(groups.map(group => group.id));
   if (!validRecords(lists, list => textPresent(list.name) && !reserved.includes(list.id) &&
     (list.groupId === '' || groupIndex.has(list.groupId)) &&
-    ['manual', 'date', 'priority', 'title'].includes(list.sort))) { throw new Error('The backup has invalid lists.'); }
+    listSorts.includes(list.sort))) { throw new Error('The backup has invalid lists.'); }
   const listIndex = new Set(lists.map(list => list.id));
-  if (!validRecords(tasks, task => textPresent(task.title) && (shareId ? typeof task.listId === 'string' && idPattern.test(task.listId) : task.listId === INBOX || listIndex.has(task.listId)) &&
+  if (!validRecords(tasks, task => textPresent(task.title) && (shareId ? validId(task.listId) : task.listId === INBOX || listIndex.has(task.listId)) &&
     validDate(task.due) && validDate(task.selectedDate) &&
     ['', 'daily', 'weekdays', 'weekly', 'monthly'].includes(task.repeat) && (!task.repeat || task.due) &&
     validTimestamp(task.reminder) && validTimestamp(task.completedAt) &&
     (task.anchorDay == null || (Number.isInteger(task.anchorDay) && task.anchorDay >= 1 && task.anchorDay <= 31)) &&
-    (task.successorId == null || (typeof task.successorId === 'string' && idPattern.test(task.successorId) && task.successorId !== task.id)) &&
+    (task.successorId == null || (validId(task.successorId) && task.successorId !== task.id)) &&
     typeof task.priority === 'boolean' && typeof task.reminderDelivered === 'boolean' &&
     (task.reminderDismissed === undefined || typeof task.reminderDismissed === 'boolean') && typeof task.notes === 'string' &&
     validRecords(task.steps, step => textPresent(step.title) && typeof step.done === 'boolean'))) {

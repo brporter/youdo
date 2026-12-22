@@ -44,6 +44,7 @@ operations! {
     TaskReopenRecurring => "task_reopen_recurring", TaskMove => "task_move", ListMove => "list_move", GroupMove => "group_move",
     TaskRestore => "task_restore", SnapshotRead => "snapshot_read", ChangesRead => "changes_read", PageRead => "page_read",
     UploadStart => "upload_start", UploadPart => "upload_part", UploadCommit => "upload_commit", SessionRead => "session_read",
+    LiveSocket => "live_socket", LiveWait => "live_wait",
     AuthOther => "auth_other", ApiOther => "api_other",
 }
 
@@ -52,6 +53,8 @@ fn operation(route: &str, method: &str) -> Operation {
 
     let method = if method == "HEAD" { "GET" } else { method };
     match (route, method) {
+        ("/api/v2/live", "GET") => LiveSocket,
+        ("/api/v2/wait", "GET") => LiveWait,
         ("/api/v2/tasks/{id}" | "/api/v2/shares/{share}/tasks/{id}", "PUT") => TaskCreate,
         ("/api/v2/tasks/{id}" | "/api/v2/shares/{share}/tasks/{id}", "PATCH") => TaskUpdate,
         ("/api/v2/tasks/{id}" | "/api/v2/shares/{share}/tasks/{id}", "GET") => TaskRead,
