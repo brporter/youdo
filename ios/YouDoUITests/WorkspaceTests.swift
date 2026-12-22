@@ -2,6 +2,18 @@ import XCTest
 
 final class WorkspaceTests: XCTestCase {
     @MainActor
+    private func openLists(_ app: XCUIApplication) {
+        let bars = app.navigationBars
+        if !bars["Lists"].exists {
+            // Toolbar order differs across iOS releases.
+            let back = app.buttons["BackButton"]
+            XCTAssertTrue(back.waitForExistence(timeout: 10))
+            back.tap()
+        }
+        XCTAssertTrue(bars["Lists"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testGuestAccountControls() {
         let app = XCUIApplication()
         app.launchArguments = ["-YouDoUITestStore", UUID().uuidString, "-guestWorkspaceEnabled", "NO"]
@@ -22,8 +34,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(bars["Suggestions"].waitForExistence(timeout: 5))
         XCTAssertTrue(signIn.exists)
         bars.buttons["Done"].tap()
-        bars.buttons.firstMatch.tap()
-        XCTAssertTrue(bars["Lists"].waitForExistence(timeout: 5))
+        openLists(app)
         XCTAssertTrue(signIn.exists)
         bars.buttons["Data settings"].tap()
         XCTAssertTrue(bars["Data settings"].waitForExistence(timeout: 5))
@@ -53,11 +64,7 @@ final class WorkspaceTests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 10))
-        if !app.buttons["Inbox"].exists {
-            let toggle = app.navigationBars.buttons.firstMatch
-            XCTAssertTrue(toggle.exists)
-            toggle.tap()
-        }
+        openLists(app)
         app.buttons["Inbox"].tap()
         XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 5))
