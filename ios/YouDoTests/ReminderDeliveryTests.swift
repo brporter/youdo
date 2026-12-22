@@ -33,6 +33,18 @@ private final class TestReminderCenter: ReminderCenter {
 
 @MainActor
 final class ReminderDeliveryTests: XCTestCase {
+    func testCancelAbsentReminder() async {
+        let center: any ReminderCenter = UNUserNotificationCenter.current()
+        let identifier = UUID().uuidString
+
+        // Replaying a cancellation must be safe after the reminder is gone.
+        center.cancelReminders(withIdentifiers: [identifier])
+        center.cancelReminders(withIdentifiers: [identifier])
+
+        let pending = await center.pendingNotificationRequests()
+        XCTAssertFalse(pending.contains { $0.identifier == identifier })
+    }
+
     func testPermissionAndDelivery() async throws {
         let model = WorkspaceModel()
         let task = TaskRecord(title: "Call", reminder: Date.distantFuture.milliseconds)
