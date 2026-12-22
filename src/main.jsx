@@ -13,8 +13,7 @@ import {
   prettyDate, reopenTask, reorderListTask, scheduledDate, sortTasks,
   suggestions, updateTask, views, visibleTasks, workspaceStorage,
 } from './tasks';
-import { mergeSteps, StepConflict, mergeWorkspaces, sameValue, SYNC_EVENT } from './sync';
-import { useSync } from './useSync';
+import { mergeSteps, StepConflict, mergeBackup, sameValue } from './sync';
 import { useItemSync } from './sync/useItemSync.js';
 import './style.css';
 
@@ -87,21 +86,20 @@ function Composer({ view, today, tasks, taskSource, edit, reopen, remove, add, e
 
 function useWorkspace(storage) {
   const [state, setState] = useState(() => {
+    if (!storage.read) { return { data: emptyWorkspace() }; }
     try { return { data: storage.read().workspace, loadError: '' }; }
     catch { return { data: emptyWorkspace(), loadError: 'Your saved tasks could not be loaded. Reload to try again.' }; }
   });
   useEffect(() => {
+    if (!storage.read) { return; }
     function refresh(event) {
       if (event.type === 'storage' && event.key !== storage.key && event.key !== null) return;
-      if (event.type === SYNC_EVENT && event.detail !== storage.key) return;
       try { setState({ data: storage.read().workspace, loadError: '' }); }
       catch { setState(previous => ({ ...previous, loadError: 'Your saved tasks could not be loaded. Reload to try again.' })); }
     }
     window.addEventListener('storage', refresh);
-    window.addEventListener(SYNC_EVENT, refresh);
     return () => {
       window.removeEventListener('storage', refresh);
-      window.removeEventListener(SYNC_EVENT, refresh);
     };
   }, [storage]);
   return [state, setState];
@@ -118,18 +116,16 @@ function deviceWorkspace(storage) {
 }
 
 function App({ storage, session }) {
-  const [{ data: legacyData, loadError }, setWorkspace] = useWorkspace(storage);
-  const [itemState, itemRunner] = useItemSync(session.itemSync && session.account?.id, null, storage, session.onExpired);
-  const data = itemState?.data ?? legacyData;
-  const legacySync = useSync(data, storage, session);
-  const sync = session.itemSync ? {
+  const [{ data: guestData, loadError }, setWorkspace] = useWorkspace(storage);
+  const [itemState, itemRunner] = useItemSync(session.account?.id, null, storage, session.onExpired);
+  const data = itemState?.data ?? guestData;
+  const sync = session.account ? {
     status: itemState?.status ?? { kind: 'checking' }, conflict: itemState?.conflict,
     retry: () => itemRunner.current?.wake(), resolve: choice => itemRunner.current?.resolve(choice === 'device'),
-    claim: key => itemRunner.current?.claim(key),
-  } : legacySync;
+  } : { status: { kind: 'local' } };
   const [view, setView] = useState('today');
   const [invitation, setInvitation] = useState(pendingInvitation);
-  const sharing = useShares(session.sharing && session.account?.id, session.itemSync);
+  const sharing = useShares(session.sharing && session.account?.id);
   const sharedView = view.startsWith('shared:');
   const received = sharing.shares.find(share => !share.owned && 'shared:' + share.id === view);
   const ownedShares = sharing.shares.filter(share => share.owned && share.listId === view);
@@ -147,7 +143,7 @@ function App({ storage, session }) {
   const searchInput = useRef(null);
   const [pane, setPane] = useState(null);
   const [drawer, setDrawer] = useState(false);
-  const [dialog, setDialog] = useState(() => session.moveLegacy || session.suggestLink || pendingDeletion() ? { kind: 'data' } : null);
+  const [dialog, setDialog] = useState(() => session.suggestLink || pendingDeletion() ? { kind: 'data' } : null);
   // Keep the reviewed snapshot stable if another tab edits the guest workspace.
   const deviceTasks = useMemo(() => session.account && dialog?.kind === 'data'
     ? deviceWorkspace(storage) : null, [session.account, dialog, storage]);
@@ -199,18 +195,18 @@ function App({ storage, session }) {
       return false;
     }
     try {
-      const before = session.itemSync ? data : storage.read().workspace;
+      const before = session.account ? data : storage.read().workspace;
       const after = transform(before);
       if (after === before) return false;
       function finish(action) {
         interaction(intent?.type ?? 'edit');
         requestAnimationFrame(() => interaction('render', performance.now() - started));
         setFailure(null);
-        setUndoEntry(undoable ? (session.itemSync ? { action } : { before, after }) : null);
+        setUndoEntry(undoable ? (session.account ? { action } : { before, after }) : null);
         setFeedback(message ? { message } : null);
         return true;
       }
-      if (session.itemSync) {
+      if (session.account) {
         if (!itemRunner.current || !intent) throw new Error('Could not open the edit queue');
         return itemRunner.current.enqueue(intent, before, after).then(action => action ? finish(action) : false).catch(fail);
       }
@@ -230,7 +226,7 @@ function App({ storage, session }) {
     if (!undoEntry) return;
     interaction('undo');
     try {
-      if (session.itemSync) {
+      if (session.account) {
         if (!itemRunner.current) return;
         await itemRunner.current.undo(undoEntry.action);
       } else {
@@ -246,7 +242,7 @@ function App({ storage, session }) {
       setFailure(null);
       setFeedback({ message: 'Change undone' });
       requestAnimationFrame(() => (showPane ? paneBack.current : viewHeading.current)?.focus());
-    } catch (error) { setFailure({ location: 'undo', message: session.itemSync ? error.message : saveError }); }
+    } catch (error) { setFailure({ location: 'undo', message: session.account ? error.message : saveError }); }
   }
 
   useEffect(() => {
@@ -268,7 +264,7 @@ function App({ storage, session }) {
   // A reminder stays visible until dismissed, including after a reload.
   useEffect(() => {
     if (!data.tasks.some(task => task.completedAt == null && !task.reminderDelivered && task.reminder !== null && task.reminder <= clock)) return;
-    if (session.itemSync) {
+    if (session.account) {
       if (!itemRunner.current) return;
       for (const task of data.tasks.filter(task => task.completedAt == null && !task.reminderDelivered
         && task.reminder !== null && task.reminder <= clock)) {
@@ -298,7 +294,7 @@ function App({ storage, session }) {
       } : entry);
       setFailure(previous => previous?.location === 'reminder' ? null : previous);
     } catch { setFailure({ location: 'reminder', message: 'Reminder status could not be saved. YouDo will retry.' }); }
-  }, [clock, data, session.itemSync]);
+  }, [clock, data, session.account]);
 
   useEffect(() => {
     if (activeList || activeView || view === 'search' || sharedView) return;
@@ -536,16 +532,12 @@ function App({ storage, session }) {
       <main ref={main} className="main-content">
         <div className="content-inner">
           {sharing.error && <><p className="error banner" role="alert">{sharing.error}</p><RequestDetails id={sharing.requestId} /></>}
-          {sharedView && (received ? <SharedTasks key={view} account={session.account.id} share={received} itemSync={session.itemSync} onExpired={session.onExpired} /> :
+          {sharedView && (received ? <SharedTasks key={view} account={session.account.id} share={received} onExpired={session.onExpired} /> :
             <p role="status">This shared list is unavailable.</p>)}
           {!sharedView && <>
           {loadError && <p className="error banner" role="alert">{loadError}</p>}
           {session.deletionNotice && <p role="status">{session.deletionNotice}</p>}
           {session.authError && <p className="error banner" role="alert">{session.authError}</p>}
-          {sync.importNotice && <div className="transfer-notice">
-            <p role="status">{sync.importNotice}</p>
-            <IconButton icon="close" label="Dismiss import message" onClick={sync.dismissImportNotice} />
-          </div>}
           {sync.status.kind === 'conflict' && <div className="sync-banner">
             <p role="status">This device and the server have conflicting changes.</p>
             <button className="button secondary" onClick={() => openDialog({ kind: 'data' })}>Resolve conflict</button>
@@ -672,15 +664,15 @@ function App({ storage, session }) {
         void sync.retry();
       }}
       importWorkspace={async backup => {
-        const current = session.itemSync ? data : storage.read().workspace;
-        const merged = mergeWorkspaces(emptyWorkspace(), current, backup);
+        const current = session.account ? data : storage.read().workspace;
+        const merged = mergeBackup(current, backup);
         if (!merged) throw new Error('Some imported records differ from records already in this workspace.');
         if (sameValue(current, merged)) return 'This backup is already in your workspace.';
         if (await commit(latest => {
-          const next = mergeWorkspaces(emptyWorkspace(), latest, backup);
+          const next = mergeBackup(latest, backup);
           if (!next) throw new Error('Workspace changed during import');
           return next;
-        }, 'Workspace imported', { location: 'dialog', undoable: !session.itemSync, intent: { type: 'transfer' } })) return 'Workspace imported.';
+        }, 'Workspace imported', { location: 'dialog', undoable: !session.account, intent: { type: 'transfer' } })) return 'Workspace imported.';
         return '';
       }} />}
     {dialog && !['deleteTask', 'reopen', 'data', 'signin', 'share'].includes(dialog.kind) && <ListDialog key={dialog.kind + (dialog.id ?? '')}
@@ -701,18 +693,18 @@ const offlineAccountKey = appStorageKey('youdo.offline-account');
 function checkedOfflineAccount() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(offlineAccountKey));
-    if (saved?.itemSync && /^[1-9]\d*$/.test(saved.account?.id)) {
-      const { account, providers, sharing, itemSync, developmentLogin } = saved;
-      return { account, providers, sharing, itemSync, developmentLogin };
+    if (/^[1-9]\d*$/.test(saved?.account?.id)) {
+      const { account, providers, sharing, developmentLogin } = saved;
+      return { account, providers, sharing, developmentLogin };
     }
   } catch { /* The signed-in cache is optional. */ }
   return null;
 }
 function rememberOfflineAccount(result) {
   try {
-    if (result?.account && result.itemSync) {
-      const { account, providers, sharing, itemSync, developmentLogin } = result;
-      sessionStorage.setItem(offlineAccountKey, JSON.stringify({ account, providers, sharing, itemSync, developmentLogin }));
+    if (result?.account) {
+      const { account, providers, sharing, developmentLogin } = result;
+      sessionStorage.setItem(offlineAccountKey, JSON.stringify({ account, providers, sharing, developmentLogin }));
     }
     else sessionStorage.removeItem(offlineAccountKey);
   } catch { /* The signed-in cache is optional. */ }
@@ -723,7 +715,6 @@ export function Root() {
   const [guestChoice, setGuestChoice] = useState(() => {
     try { return localStorage.getItem(guestChoiceKey) === 'yes'; } catch { return false; }
   });
-  const [moveLegacy] = useState(() => window.location.hash === '#move-data');
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [identity, setIdentity] = useState({ account: null, providers: [], loading: true });
   const [deletionNotice, setDeletionNotice] = useState('');
@@ -746,7 +737,6 @@ export function Root() {
   }
 
   useEffect(() => {
-    try { sessionStorage.removeItem(appStorageKey('youdo.sync-access-key')); } catch { /* Storage may be blocked. */ }
     const url = new URL(window.location.href);
     const outcome = url.searchParams.get('auth');
     if (outcome === 'failed') {
@@ -774,13 +764,6 @@ export function Root() {
           } catch {
             setAuthError('Your lists could not be added to your account. They are still stored in this browser.');
           }
-        }
-        if (result.account) {
-          const marker = appStorageKey('youdo.item-sync.' + result.account.id);
-          try {
-            if (result.itemSync) localStorage.setItem(marker, '1');
-            else result.itemSync = localStorage.getItem(marker) === '1';
-          } catch { /* The row store reports storage failures independently. */ }
         }
         reports.decide(result.browserTelemetry);
         rememberOfflineAccount(result);
@@ -833,5 +816,5 @@ export function Root() {
       }}>Try again</button>
     </div>
   </main>;
-  return <App key={storage.key} storage={storage} session={{ ...identity, guestChoice, continueAsGuest, startSignIn, moveLegacy: moveLegacy && Boolean(identity.account), authError, deletionNotice, signOut, onExpired, onDeleted }} />;
+  return <App key={storage.key} storage={storage} session={{ ...identity, guestChoice, continueAsGuest, startSignIn, authError, deletionNotice, signOut, onExpired, onDeleted }} />;
 }

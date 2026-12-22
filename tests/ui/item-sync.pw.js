@@ -1,3 +1,4 @@
+import { serveSnapshot } from './snapshot.js';
 import { expect, test } from '@playwright/test';
 import { makeWorkspace } from '../../scripts/item-sync-fixture.mjs';
 
@@ -21,7 +22,7 @@ test('ordinary completion replays the frozen request after a lost reply', async 
   });
 
   await context.route('**/api/session', route => route.fulfill({ json: {
-    account: { id: '7' }, providers: [], itemSync: true, sharing: true,
+    account: { id: '7' }, providers: [], sharing: true,
   } }));
   await context.route('**/api/workspace**', route => {
     legacyRequests.push(route.request().url());
@@ -79,9 +80,18 @@ test('an open list receives remote additions over socket and fallback', async ({
   await page.routeWebSocket('**/api/v2/live', connection => { socket = connection; });
   await page.route('**/api/v2/wait', route => { pending = route; });
   await page.route('**/api/session', route => route.fulfill({ json: { account: { id: '7' }, providers: [] } }));
-  await page.route('**/api/workspace', route => route.fulfill({
-    json: { revision: count, workspace: { ...workspace, tasks: workspace.tasks.slice(0, count) } },
-  }));
+  await serveSnapshot(page, { ...workspace, tasks: workspace.tasks.slice(0, count) });
+  await page.route('**/api/v2/changes?*', route => {
+    const since = Number(new URL(route.request().url()).searchParams.get('cursor').split('-')[1]);
+    const changes = workspace.tasks.slice(since, count).map((value, index) => ({
+      kind: 'task', id: value.id, version: String(since + index + 1),
+      position: String((since + index + 1) * 1024), deleted: false, value,
+    }));
+    return route.fulfill({ json: {
+      mode: 'changes', generation, scope: { type: 'personal' }, readId, pageIndex: 0,
+      through: String(count), changes, metadata: [], nextPage: null, cursor: 'cursor-' + count,
+    } });
+  });
 
   await page.goto('/');
   await page.getByRole('button', { name: 'List 0', exact: true }).click();

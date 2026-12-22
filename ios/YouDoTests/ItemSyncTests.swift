@@ -34,9 +34,7 @@ final class ItemSyncTests: XCTestCase {
         let key = SymmetricKey(size: .bits256)
         let backing = GuestStore(file: file, key: key)
         let local = AccountSyncStore(backing: backing)
-        XCTAssertFalse(try local.isEnabled())
         try local.initialize()
-        XCTAssertTrue(try local.isEnabled())
         let task = TaskRecord(id: "t7", title: "Coffee")
         let value = try SyncValue.encode(task)
         let page: SyncValue = .object([

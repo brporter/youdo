@@ -1,8 +1,7 @@
 import { appPath } from './app-path.js';
 
 export const browserOp = Object.freeze({
-  SESSION: 'session', LOGOUT: 'logout', CLAIM: 'claim',
-  WORKSPACE_READ: 'workspace_read', WORKSPACE_WRITE: 'workspace_write',
+  SESSION: 'session', LOGOUT: 'logout',
   SHARES: 'shares', SHARE_CATALOG: 'share_catalog',
   SYNC_READ: 'sync_read', SYNC_WRITE: 'sync_write', SYNC_UPLOAD: 'sync_upload',
 });
@@ -161,32 +160,3 @@ export function serverError(response, message) {
 }
 
 const removals = { task: 'delete', list: 'remove', group: 'remove' };
-
-export function legacyHint(before, after, equal) {
-  if (!active?.enabled || !before) { return {}; }
-  let change;
-  try {
-    for (const [collection, kind] of [['tasks', 'task'], ['lists', 'list'], ['groups', 'group']]) {
-      if (!(collection in before) && !(collection in after)) { continue; }
-      const old = new Map(before[collection].map(record => [record.id, record]));
-      const next = new Map(after[collection].map(record => [record.id, record]));
-      const common = [...old.keys()].filter(id => next.has(id));
-      if (!equal(common, [...next.keys()].filter(id => old.has(id)))) { return {}; }
-      for (const [id, record] of next) {
-        const action = !old.has(id) ? 'create' : equal(record, old.get(id)) ? null : 'update';
-        if (!action) { continue; }
-        if (change) { change = 'batch_write'; break; }
-        change = kind + '_' + action;
-      }
-      if (change === 'batch_write') { continue; }
-      for (const id of old.keys()) {
-        if (next.has(id)) { continue; }
-        if (change) { change = 'batch_write'; break; }
-        change = kind + '_' + removals[kind];
-      }
-    }
-  } catch {
-    return {};
-  }
-  return change ? { 'X-YouDo-Operation': change } : {};
-}

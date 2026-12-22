@@ -2,7 +2,7 @@ import { interaction } from '../telemetry.js';
 import { emptyWorkspace } from '../tasks.js';
 import { validateWorkspace } from '../validation.js';
 import { mergeGuestWorkspace, sameValue } from '../sync.js';
-import { buildAction, freezeAction, migrateLegacy, mutationId } from './actions.js';
+import { buildAction, freezeAction, mutationId } from './actions.js';
 import { readPage, readReceipt, SyncError, transport } from './protocol.js';
 import { ordered, project } from './project.js';
 import { openStore, storeFor, storeName } from './store.js';
@@ -63,7 +63,7 @@ async function upload(request, action, saveUpload) {
   return commit(id);
 }
 
-export async function createRunner({ account, shareId, legacy, signal, onChange, onExpired, onRevoked, backoffHiddenReads }) {
+export async function createRunner({ account, shareId, transfers, signal, onChange, onExpired, onRevoked, backoffHiddenReads }) {
   const scope = shareId ? account + '/share/' + shareId : account + '/personal';
   const db = await openStore();
   if (signal.aborted) { db.close(); throw signal.reason; }
@@ -73,7 +73,6 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
   let view = emptyView;
   let lastPublished;
   let lastData;
-  let old;
   let running = false;
   let rerun = false;
   let blocked = false;
@@ -85,7 +84,7 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
   const publish = () => {
     if (signal.aborted) return;
     if (lastPublished !== view) {
-      const confirmed = view.baseline?.cursor ? ordered(view.entities) : old?.workspace ?? emptyWorkspace();
+      const confirmed = view.baseline?.cursor ? ordered(view.entities) : emptyWorkspace();
       lastData = project(confirmed, view.actions);
       lastPublished = view;
     }
@@ -117,7 +116,6 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
       activeStatus = { kind: 'revoked', message: 'You no longer have access to this list.' };
       onRevoked?.();
     }
-    if (!view.baseline?.cursor) old = legacy?.read();
     publish();
   } catch (error) {
     db.close();
@@ -132,8 +130,6 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
   async function pull(fence, hydrate = false, incorporate = false, scheduled) {
     const previous = view.baseline?.cursor;
     const installed = [];
-    const initialEntities = !previous && old ? [] : null;
-    const initialMetadata = initialEntities ? [] : null;
     let page;
     const read = scheduled ? async endpoint => {
       const start = performance.now();
@@ -163,8 +159,6 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
         }
         signal.throwIfAborted();
         await store.stage(page, fence);
-        initialEntities?.push(...page.changes);
-        initialMetadata?.push(...page.metadata);
         prior = page;
       } while (page.nextPage);
     } catch (error) {
@@ -172,17 +166,14 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
       throw error;
     }
 
-    const migrated = initialEntities && migrateLegacy(old, {
-      baseline: page, entities: initialEntities, metadata: initialMetadata,
-    });
     signal.throwIfAborted();
     await store.install(page, {
-      fence, migrate: migrated, afterInstall: action => installed.push(action),
+      fence, afterInstall: action => installed.push(action),
       validate: page.mode === 'snapshot' && !shareId ? rows => validateWorkspace(ordered(rows)) : null,
     });
     for (const action of installed) {
-      if (legacy && action.operation.transferSource && legacy.pendingTransfer()?.id === action.operation.transferSource) {
-        legacy.forgetTransfer();
+      if (transfers && action.operation.transferSource && transfers.pendingTransfer()?.id === action.operation.transferSource) {
+        transfers.forgetTransfer();
       }
     }
     await changed();
@@ -190,13 +181,13 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
   }
 
   async function queueGuestTransfer(fence) {
-    const source = legacy?.pendingTransfer();
+    const source = transfers?.pendingTransfer();
     if (!source || !view.baseline?.cursor || view.actions.some(action => action.operation.transferSource === source.id)) return;
     const confirmed = ordered(view.entities);
     const merged = mergeGuestWorkspace(confirmed, source);
     const action = buildAction({ type: 'transfer', operation: 'mergeGuest', transferSource: source.id }, confirmed, merged.workspace, view);
     if (action) await store.enqueue(action);
-    else if (legacy.pendingTransfer()?.id === source.id) legacy.forgetTransfer();
+    else if (transfers.pendingTransfer()?.id === source.id) transfers.forgetTransfer();
     await changed();
   }
 
@@ -290,7 +281,7 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
     await reload();
     const canBackOff = backoffHiddenReads && !shareId && scheduled === scheduledWakeEvents.get('hidden')
       && activeStatus.kind === 'synced' && view.baseline?.cursor && !view.actions.length
-      && !legacy?.pendingTransfer();
+      && !transfers?.pendingTransfer();
     if (canBackOff && performance.now() < readAgainAt) return;
     readAgainAt = 0;
     const empty = await pull(fence, false, false, scheduled);
@@ -396,26 +387,6 @@ export async function createRunner({ account, shareId, legacy, signal, onChange,
       clearTimeout(timer);
       await store.discardPending();
       await changed();
-    },
-    async claim(key) {
-      const baseline = view.baseline;
-      if (!baseline?.generation) throw new Error('Load your account before moving data.');
-      const claimId = await store.claimId(mutationId());
-      await wake();
-      try {
-        const { value } = await request('/claim', { method: 'POST', body: JSON.stringify({ key }),
-          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': claimId, 'X-YouDo-Generation': baseline.generation } });
-        readReceipt(value, claimId);
-        await wake();
-        await store.finishClaim(claimId);
-        return value;
-      } catch (error) {
-        if (error.status === 401) onExpired?.();
-        const message = error.status === 403 ? 'The previous access key was rejected.'
-          : error.status === 409 ? 'This workspace was already moved, or your account already has synced tasks.'
-          : 'Couldn’t move this workspace. Try again with the same access key.';
-        throw Object.assign(new Error(message), { requestId: error.requestId });
-      }
     },
     async undo(action) {
       await reload();

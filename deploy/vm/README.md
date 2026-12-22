@@ -21,10 +21,9 @@ at the repository root. Publication does not update a running installation.
 ## Runtime requirements
 
 Provide a Compose project with an app service and a db service using PostgreSQL 17.
-Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials and account migration.
+Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials. Read the [Item Sync notes](ITEM-SYNC.md) before updating an existing installation.
 
 - `POSTGRES_PASSWORD` is used by the database and the app.
-- `YOUDO_ACCESS_KEY` is optional and only used to assign the pre-account workspace to its owner during migration.
 
 ```sh
 cd /opt/youdo
@@ -40,7 +39,7 @@ The Rust service applies its embedded database migrations on startup.
 
 ```sh
 curl -fsS https://getyoudo.com/ready
-curl -sS -o /dev/null -w '%{http_code}\n' https://getyoudo.com/api/workspace
+curl -sS -o /dev/null -w '%{http_code}\n' https://getyoudo.com/api/v2/snapshot
 ```
 
 The workspace API returns 401 to anonymous requests without a browser authentication prompt. Use **Sign In** in the list toolbar. On the first visit, the sign-in dialog also offers browser-only use.
@@ -49,7 +48,7 @@ The workspace API returns 401 to anonymous requests without a browser authentica
 
 Open the updated YouDo frontend at the original browser origin and choose **Data settings → Export workspace**. Open the hosted URL and select the JSON file under **Data settings → Import workspace**. Sign in first if the imported tasks should belong to a synced account. Browser storage is scoped to each origin, including its port. The import merges records with distinct IDs and leaves the existing workspace intact when a matching ID has different data.
 
-YouDo saves edits locally first. It syncs shortly after edits and checks the server about every ten seconds while open. Independent changes merge automatically. If both devices changed the same record or their edits cannot be merged safely, the app asks which workspace version to keep. Export the device version first if you want a copy.
+YouDo saves edits locally first. It syncs shortly after edits and checks the server about every ten seconds while open. Independent changes merge automatically. If edits conflict, review the affected item in Data settings.
 
 ## Updates and backups
 

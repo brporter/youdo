@@ -39,7 +39,7 @@ final class AccountFallbackTests: XCTestCase {
             try store.initialize()
             let origin = try XCTUnwrap(URL(string: "https://\(status).invalid"))
             let transport = SyncTransport(origin: origin, credential: credential, injectedSession: session)
-            let coordinator = SyncCoordinator(transport: transport, store: store, legacy: nil)
+            let coordinator = SyncCoordinator(transport: transport, store: store)
             let replica = try await coordinator.sync()
             let task = TaskRecord(id: "draft", title: "Unsent work")
             let change = try XCTUnwrap(SyncActions.prepare(.edit(.task, task.id),

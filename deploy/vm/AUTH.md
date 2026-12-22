@@ -44,18 +44,6 @@ sign-in.
 
 [Microsoft Entra app registration](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app) · [Microsoft authorization-code flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
 
-## Move the pre-account workspace
-
-Before replacing the access-key release, export a JSON backup if a device has
-unsynced edits. The database migration retains the original workspace. Sign in
-to the account that should own it, then open
-`https://getyoudo.com/#move-data` directly. Enter the existing
-`YOUDO_ACCESS_KEY` in **Data settings**. This can succeed once, into an account
-that has never saved to the server. Use a fresh browser profile without guest
-lists for this migration to avoid importing guest items first.
-Import any exported local edits into that account separately. Remove the old
-key from the VM environment and recreate the container after the move.
-
 ## Optional providers
 
 Each provider appears in the sign-in dialog only when both its client ID and

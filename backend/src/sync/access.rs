@@ -26,25 +26,34 @@ pub(super) struct Access {
     pub(super) incarnation: Option<Uuid>,
 }
 
-pub(super) async fn mode(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Intent {
+    Read,
+    Write,
+}
+
+pub(super) async fn maintenance(
     db: &mut PgConnection,
-    locking: bool,
-) -> std::result::Result<String, sqlx::Error> {
+    intent: Intent,
+) -> std::result::Result<bool, sqlx::Error> {
     telemetry::client(
-        "db.sync.mode",
-        sqlx::query_scalar(if locking {
-            "SELECT mode FROM sync_deployment WHERE singleton FOR SHARE"
+        "db.sync.maintenance",
+        sqlx::query_scalar(if intent == Intent::Write {
+            "SELECT maintenance FROM sync_deployment WHERE singleton FOR SHARE"
         } else {
-            "SELECT mode FROM sync_deployment WHERE singleton"
+            "SELECT maintenance FROM sync_deployment WHERE singleton"
         })
         .fetch_one(db),
     )
     .await
 }
 
-pub(super) async fn transaction(pool: &PgPool, writing: bool) -> Result<Transaction<'_, Postgres>> {
+pub(super) async fn transaction(
+    pool: &PgPool,
+    intent: Intent,
+) -> Result<Transaction<'_, Postgres>> {
     let mut tx = telemetry::begin(pool).await?;
-    if !writing {
+    if intent == Intent::Read {
         telemetry::client(
             "db.transaction.isolation",
             sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx),
@@ -61,21 +70,22 @@ pub(super) async fn transaction(pool: &PgPool, writing: bool) -> Result<Transact
         sqlx::query("SET LOCAL lock_timeout='3s'").execute(&mut *tx),
     )
     .await?;
-    match mode(&mut tx, writing).await?.as_str() {
-        "rows" => Ok(tx),
-        "maintenance" => Err(ApiError::new(
+
+    if maintenance(&mut tx, intent).await? {
+        return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "temporarily_unavailable",
-        )),
-        _ => Err(ApiError::unavailable()),
+        ));
     }
+
+    Ok(tx)
 }
 
 pub(super) async fn resolve(
     db: &mut PgConnection,
     actor: i64,
     share: Option<i64>,
-    writing: bool,
+    intent: Intent,
 ) -> Result<Access> {
     telemetry::internal("sync.resolve", async {
     let owner = if let Some(share) = share {
@@ -89,6 +99,7 @@ pub(super) async fn resolve(
         actor
     };
 
+    let writing = intent == Intent::Write;
     if writing {
         telemetry::client("db.account.lock", sqlx::query("SELECT id FROM accounts WHERE id IN ($1,$2) ORDER BY id FOR KEY SHARE")
             .bind(actor)
@@ -97,9 +108,9 @@ pub(super) async fn resolve(
             .await?;
     }
     let head = telemetry::client(if writing { "db.workspace.lock" } else { "db.workspace.read" }, sqlx::query_as::<_, (Uuid, i64, i64)>(if writing {
-        "SELECT generation,revision,floor_revision FROM account_workspaces WHERE account_id=$1 AND storage_version=2 FOR UPDATE"
+        "SELECT generation,revision,floor_revision FROM account_workspaces WHERE account_id=$1 FOR UPDATE"
     } else {
-        "SELECT generation,revision,floor_revision FROM account_workspaces WHERE account_id=$1 AND storage_version=2"
+        "SELECT generation,revision,floor_revision FROM account_workspaces WHERE account_id=$1"
     }).bind(owner).fetch_optional(&mut *db)).await?.ok_or_else(ApiError::unavailable)?;
     if let Some(share) = share {
         let sql = "SELECT l.id,l.incarnation,l.content_version,l.floor_revision FROM list_shares s \

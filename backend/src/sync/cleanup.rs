@@ -4,7 +4,7 @@ use super::protocol::Result;
 
 pub(super) async fn run(pool: &PgPool) -> Result<()> {
     let mut tx = pool.begin().await?;
-    if super::access::mode(&mut tx, true).await? != "rows" {
+    if super::access::maintenance(&mut tx, super::access::Intent::Write).await? {
         return Ok(());
     }
     sqlx::query(

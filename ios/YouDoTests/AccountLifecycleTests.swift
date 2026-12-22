@@ -29,7 +29,6 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
         var staged: String
         var committed = "[]"
     }
-    private static let changedHosts = Mutex<Set<String>>([])
     private static let uploads = Mutex<[String: Upload]>([:])
 
     private func uploadedRows() throws -> String {
@@ -46,6 +45,10 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
         }
 
         let workspace = try JSONDecoder().decode(Workspace.self, from: data)
+        return try rows(for: workspace)
+    }
+
+    private func rows(for workspace: Workspace) throws -> String {
         let rows = try SyncKind.allCases.flatMap { kind in
             try workspace.syncIDs(kind).enumerated().map { index, id in
                 try SyncRow(kind: kind, id: id, version: SyncVersion(2), deleted: false, position: String(index),
@@ -82,17 +85,22 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
         case "native-session":
             let id = mode == "invalid" ? "0" : "72"
             response = (201, #"{"token":"fixture","account":{"id":"\#(id)","provider":"test"}}"#)
-        case "capabilities":
-            switch mode {
-            case "expired": response = (401, "")
-            case "legacy": response = (404, "")
-            case "offline": response = (503, "")
-            case "items", "locked", "broken", "bundle", "head": response = (200, #"{"itemSync":true}"#)
-            default: response = (200, #"{"itemSync":false}"#)
+        case "wait" where mode == "live":
+            XCTAssertEqual(url.path, "/live/api/v2/wait")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-YouDo-Account"), "72")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+            let task = TaskRecord(title: "Added elsewhere")
+            let changes = try! rows(for: Workspace(tasks: [task]))
+            let first = Self.uploads.withLock { uploads in
+                guard uploads[url.host!] == nil else { return false }
+                uploads[url.host!] = Upload(staged: "[]", committed: changes)
+                return true
             }
+            response = (first ? 200 : 503, "")
         case "snapshot", "changes":
             let changes = Self.uploads.withLock { $0[url.host!]?.committed } ?? "[]"
-            let page = #"{"mode":"\#(url.lastPathComponent)","scope":{"type":"personal"},"readId":"00000000-0000-0000-0000-000000000001","generation":"00000000-0000-0000-0000-000000000002","through":"2","cursor":"cursor","pageIndex":0,"nextPage":null,"changes":\#(changes),"metadata":[]}"#
+            let through = mode == "live" && changes == "[]" ? "1" : "2"
+            let page = #"{"mode":"\#(url.lastPathComponent)","scope":{"type":"personal"},"readId":"00000000-0000-0000-0000-000000000001","generation":"00000000-0000-0000-0000-000000000002","through":"\#(through)","cursor":"cursor","pageIndex":0,"nextPage":null,"changes":\#(changes),"metadata":[]}"#
             response = (mode == "locked" ? 401 : mode == "broken" ? 503 : 200, page)
         case "uploads" where mode == "head":
             response = (409, #"{"error":{"code":"structural_conflict"}}"#)
@@ -109,19 +117,6 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
             }
             let mutation = request.value(forHTTPHeaderField: "Idempotency-Key")!
             response = (200, #"{"mutationId":"\#(mutation)","committedThrough":"2","affected":[]}"#)
-        case "wait" where mode == "live":
-            XCTAssertEqual(url.path, "/live/api/v2/wait")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "X-YouDo-Account"), "72")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
-            let first = Self.changedHosts.withLock { $0.insert(url.host!).inserted }
-            response = (first ? 200 : 503, "")
-        case "workspace" where mode == "live" && Self.changedHosts.withLock({ $0.contains(url.host!) }):
-            let workspace = Workspace(tasks: [TaskRecord(title: "Added elsewhere")])
-            let document = String(decoding: try! JSONEncoder().encode(workspace), as: UTF8.self)
-            response = (200, #"{"revision":2,"workspace":\#(document)}"#)
-        case "workspace":
-            let snapshot = #"{"revision":1,"workspace":{"tasks":[],"groups":[],"lists":[]}}"#
-            response = (Int(mode.dropFirst()) ?? 200, snapshot)
         case "account-deletions":
             let id = Data(repeating: 1, count: 32).base64URL
             response = (201, #"{"id":"\#(id)","claim":"\#(id)"}"#)
@@ -222,10 +217,6 @@ final class AccountLifecycleTests: XCTestCase {
             let credential = try XCTUnwrap(model.credential)
             let settings = SignInSettings(model: model, credential: credential)
             _ = settings.body
-            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
-            await model.updateMethods(.load)
-            XCTAssertNotNil(model.methodMessage)
-            model.conflict = nil
             model.manageSignIns()
             await Task.yield()
             for _ in 0..<100 where model.accountBusy || model.methods == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -337,13 +328,10 @@ final class AccountLifecycleTests: XCTestCase {
     }
 
     func testSessionErrors() async throws {
-        for (mode, message) in [("expired", "session ended"), ("e409", "workspace changed"),
-                                ("locked", "session ended"), ("e401", "session ended"),
-                                ("broken", "load your account"), ("offline", "check account sync"),
-                                ("e413", "too large"), ("e500", "load your account")] {
+        for (mode, message) in [("locked", "session ended"), ("broken", "load your account")] {
             try await fixture(mode) { model, _ in
                 XCTAssertTrue(model.accountIssue?.contains(message) == true)
-                XCTAssertEqual(model.signedIn, !["expired", "locked", "e401"].contains(mode))
+                XCTAssertEqual(model.signedIn, mode != "locked")
             }
         }
     }
@@ -361,22 +349,18 @@ final class AccountLifecycleTests: XCTestCase {
         }
     }
 
-    func testItemSyncAndLegacyFallback() async throws {
-        for mode in ["items", "legacy"] {
-            try await fixture(mode) { model, _ in
-                XCTAssertEqual(model.usesItemSync, mode == "items")
-                XCTAssertEqual(model.workspace, Workspace())
-                XCTAssertNil(model.accountIssue)
-                if model.usesItemSync {
-                    model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
-                    let task = TaskRecord(id: "draft", title: "Pending")
-                    XCTAssertTrue(model.change(intent: .edit(.task, task.id)) { $0.tasks.append(task) })
-                    XCTAssertTrue(model.hasPendingEdits)
-                    await model.signOut(discardPending: true)
-                    XCTAssertFalse(model.hasPendingEdits)
-                    XCTAssertFalse(model.signedIn)
-                }
-            }
+    func testPendingSignOut() async throws {
+        try await fixture("items") { model, _ in
+            XCTAssertEqual(model.workspace, Workspace())
+            XCTAssertNil(model.accountIssue)
+            let task = TaskRecord(id: "draft", title: "Pending")
+            XCTAssertTrue(model.change(intent: .edit(.task, task.id)) { $0.tasks.append(task) })
+            XCTAssertTrue(model.hasPendingEdits)
+            await model.updateMethods(.load)
+            XCTAssertNotNil(model.methodMessage)
+            await model.signOut(discardPending: true)
+            XCTAssertFalse(model.hasPendingEdits)
+            XCTAssertFalse(model.signedIn)
         }
     }
 
@@ -426,26 +410,18 @@ private final class TestWindow: UploadWindow {
 }
 
 extension AccountLifecycleTests {
-    private func pauseUploads(_ model: WorkspaceModel) async throws {
-        // Join the sign-in worker before blocking further connectivity callbacks.
+    private func finishSignIn(_ model: WorkspaceModel) async throws {
+        // Join the sign-in worker before queuing local edits.
         let foreground = TestWindow()
         model.runUpload(foreground)
-        model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
         try await foreground.waitForCompletion()
         XCTAssertEqual(foreground.results, [true])
     }
 
     private func queueShoppingList(_ model: WorkspaceModel) async throws -> String {
-        try await pauseUploads(model)
-        defer { model.conflict = nil }
+        try await finishSignIn(model)
 
         let list = try XCTUnwrap(model.createList("Shopping"))
-
-        // A background launch can arrive between the two edits.
-        let early = TestWindow()
-        model.runUpload(early)
-        try await early.waitForCompletion()
-        XCTAssertNil(model.itemConflict)
 
         XCTAssertTrue(model.addTask("Bread", to: list, due: Date()))
         return list
@@ -467,7 +443,6 @@ extension AccountLifecycleTests {
             model.runUpload(window)
             try await window.waitForCompletion()
             XCTAssertEqual(model.itemConflict?.operation, "create")
-            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
             XCTAssertTrue(model.addTask("Milk", to: list, due: Date()))
             model.resolveItemConflict(keep: false)
             XCTAssertNil(model.error)
@@ -479,7 +454,6 @@ extension AccountLifecycleTests {
         for move in [true, false] {
             try await fixture("head") { model, _ in
                 let list = try await failedList(model)
-                model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
                 let target = try XCTUnwrap(model.createList("Other"))
                 for name in ["Tea", "Milk"] {
                     XCTAssertTrue(model.addTask(name, to: list, due: Date()))
@@ -491,41 +465,6 @@ extension AccountLifecycleTests {
                 XCTAssertEqual(model.workspace?.tasks.map(\.listId), move ? [target, target] : [])
                 if move { XCTAssertEqual(model.workspace?.tasks.last?.priority, true) }
             }
-        }
-    }
-
-    func testReversedSavePending() async throws {
-        try await fixture("broken") { model, _ in
-            let store = try GuestStore.open(account: model.reminderScope)
-            let pending = Workspace(tasks: [TaskRecord(id: "draft", title: "Draft")])
-            try store.saveValue(AccountCache(revision: 1, base: Workspace(), workspace: Workspace(), pendingWorkspace: pending))
-
-            let cold = WorkspaceModel()
-            cold.configureAccount { _ in model.accountService! }
-            let window = TestWindow()
-            cold.runUpload(window)
-            try await window.waitForCompletion()
-            XCTAssertTrue(cold.hasPendingEdits)
-        }
-    }
-
-    func testLegacyUploadPending() async throws {
-        try await fixture("broken") { model, _ in
-            let store = try GuestStore.open(account: model.reminderScope)
-            let dirty = Workspace(tasks: [TaskRecord(id: "draft", title: "Draft")])
-            try store.saveValue(AccountCache(revision: 1, base: Workspace(), workspace: dirty, pendingWorkspace: dirty))
-            let cold = WorkspaceModel()
-            cold.configureAccount { _ in model.accountService! }
-            let window = TestWindow()
-            cold.runUpload(window)
-            try await window.waitForCompletion()
-            XCTAssertTrue(cold.hasPendingEdits)
-
-            await cold.signOut(discardPending: true)
-            XCTAssertFalse(cold.signedIn)
-            let saved = try XCTUnwrap(store.loadValue(AccountCache.self))
-            XCTAssertEqual(saved.workspace, saved.base)
-            XCTAssertNil(saved.pendingWorkspace)
         }
     }
 
@@ -565,7 +504,6 @@ extension AccountLifecycleTests {
     func testKeepOtherListRemoval() async throws {
         try await fixture("head") { model, _ in
             _ = try await failedList(model)
-            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
             let bread = try XCTUnwrap(model.workspace?.tasks.first)
             let other = try XCTUnwrap(model.createList("Other"))
             XCTAssertTrue(model.addTask("Tea", to: other, due: Date()))
@@ -584,7 +522,6 @@ extension AccountLifecycleTests {
     func testDiscardRecurringEdits() async throws {
         try await fixture("head") { model, _ in
             _ = try await failedList(model)
-            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
             let bread = try XCTUnwrap(model.workspace?.tasks.first)
             XCTAssertTrue(model.change(intent: .edit(.task, bread.id)) {
                 $0.tasks[0].due = "2026-12-16"
@@ -654,7 +591,6 @@ extension AccountLifecycleTests {
             XCTAssertEqual(model.itemConflict?.headRetries, 2)
             XCTAssertEqual(model.workspace, edits)
 
-            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
             XCTAssertTrue(model.addTask("Milk", to: list, due: Date()))
             let milk = try XCTUnwrap(model.workspace?.tasks.last)
             model.togglePriority(milk.id)
@@ -685,27 +621,6 @@ extension AccountLifecycleTests {
         }
     }
 
-    func testBlockedUpload() async throws {
-        try await fixture("legacy") { model, _ in
-            model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: Workspace())
-            _ = try XCTUnwrap(model.createList("Shopping"))
-            let window = TestWindow()
-            model.runUpload(window)
-            try await window.waitForCompletion()
-            XCTAssertEqual(window.results, [true])
-            XCTAssertNotNil(model.conflict)
-            XCTAssertNil(window.expirationHandler)
-
-            model.resolveConflict(useRemote: true)
-            let resumed = TestWindow()
-            model.runUpload(resumed)
-            try await resumed.waitForCompletion()
-            XCTAssertEqual(resumed.results, [true])
-            XCTAssertNil(model.conflict)
-            XCTAssertEqual(model.workspace, Workspace())
-        }
-    }
-
     func testBackgroundUploadLifecycle() async throws {
         let model = WorkspaceModel()
         let locked = TestWindow()
@@ -732,24 +647,31 @@ extension AccountLifecycleTests {
 
     func testBackgroundReopensAccount() async throws {
         try await fixture("bundle") { model, _ in
-            try await pauseUploads(model)
+            try await finishSignIn(model)
 
-            let list = try XCTUnwrap(model.createList("Shopping"))
-            XCTAssertTrue(model.addTask("Bread", to: list, due: Date()))
-            XCTAssertTrue(model.addTask("Milk", to: list, due: Date()))
+            // Seed durable edits without starting a competing foreground upload.
+            let store = AccountSyncStore(backing: try GuestStore.open(account: model.reminderScope))
+            let initial = try store.load()
+            let list = TaskList(name: "Shopping")
+            let tasks = ["Bread", "Milk"].map { TaskRecord(title: $0, listId: list.id) }
+            let expected = Workspace(tasks: tasks, lists: [list])
+            for (kind, id) in [(SyncKind.list, list.id)] + tasks.map({ (SyncKind.task, $0.id) }) {
+                let action = try XCTUnwrap(SyncActions.prepare(.edit(kind, id), before: Workspace(),
+                                                              after: expected, replica: initial))
+                _ = try store.enqueue(action)
+            }
 
             let cold = WorkspaceModel()
             cold.configureAccount { _ in model.accountService! }
             let window = TestWindow()
             cold.runUpload(window)
-            XCTAssertEqual(cold.workspace, model.workspace)
+            XCTAssertEqual(cold.workspace, expected)
             XCTAssertTrue(cold.hasPendingEdits)
             try await window.waitForCompletion()
             XCTAssertEqual(window.results, [true])
             XCTAssertFalse(cold.hasPendingEdits)
-            XCTAssertEqual(cold.workspace, model.workspace)
-            let reopened = AccountSyncStore(backing: try GuestStore.open(account: model.reminderScope))
-            XCTAssertEqual(try reopened.load().workspace(), model.workspace)
+            XCTAssertEqual(cold.workspace, expected)
+            XCTAssertEqual(try store.load().workspace(), expected)
         }
     }
 }

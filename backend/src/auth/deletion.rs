@@ -119,7 +119,7 @@ pub(super) async fn apply(
     // Also reject attempts issued before a provider was excluded.
     require_supported_provider(provider.name)?;
     let mut tx = telemetry::begin(&auth.pool).await.map_err(unavailable)?;
-    crate::sync::legacy_mode(&mut tx, true).await?;
+    crate::sync::ensure_writable(&mut tx).await?;
     let account_id: i64 = telemetry::client(
         "db.deletion.lock",
         sqlx::query_scalar(
@@ -147,16 +147,6 @@ pub(super) async fn apply(
     telemetry::client(
         "db.workspace.lock",
         sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
-            .bind(account_id)
-            .execute(&mut *tx),
-    )
-    .await
-    .map_err(unavailable)?;
-    // The old singleton can still reference this account. Drop it only if this
-    // account claimed it. The unclaimed singleton and other accounts stay intact.
-    telemetry::client(
-        "db.deletion.workspace",
-        sqlx::query("DELETE FROM workspace WHERE claimed_by=$1")
             .bind(account_id)
             .execute(&mut *tx),
     )

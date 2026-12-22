@@ -58,8 +58,8 @@ macro_rules! labels {
 }
 
 labels!(Operation {
-    Session => "session", Logout => "logout", Claim => "claim", WorkspaceRead => "workspace_read",
-    WorkspaceWrite => "workspace_write", Shares => "shares", ShareCatalog => "share_catalog",
+    Session => "session", Logout => "logout",
+    Shares => "shares", ShareCatalog => "share_catalog",
     SyncRead => "sync_read", SyncWrite => "sync_write", SyncUpload => "sync_upload",
 });
 labels!(Interaction {

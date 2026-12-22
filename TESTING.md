@@ -99,9 +99,9 @@ See the [Apple and Google checklist](docs/sign-in.md) for credentials, callbacks
 Put OAuth client credentials in `~/.config/youdo-local/local-auth.env` or set
 `YOUDO_TUNNEL_AUTH_FILE` to another private file outside the checkout. The tunnel
 variant loads it when the workspace is created. Microsoft uses
-`YOUDO_MICROSOFT_CLIENT_ID` and `YOUDO_MICROSOFT_CLIENT_SECRET`, and Apple uses
-`YOUDO_APPLE_CLIENT_ID` and `YOUDO_APPLE_CLIENT_SECRET`. Use development
-credentials.
+`YOUDO_MICROSOFT_CLIENT_ID` and `YOUDO_MICROSOFT_CLIENT_SECRET`. For Apple,
+follow the [signing key setup](docs/sign-in.md#generate-credentials-and-enable-the-backend).
+Use development credentials.
 
 In the Microsoft Entra web app, register
 `https://local.getyoudo.com/brporter/auth/microsoft/callback`. In the Apple

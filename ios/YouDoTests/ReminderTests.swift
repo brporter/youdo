@@ -69,7 +69,6 @@ final class ReminderTests: XCTestCase {
         }
         let data = Workspace(tasks: tasks + [TaskRecord(title: "Done", completedAt: 1)], lists: [list])
         model.workspace = data
-        model.conflict = AccountCache(revision: 1, base: Workspace(), workspace: data)
         model.accountIssue = "Retry"
         model.error = "Offline"
         for view in ["today", "upcoming", "completed", "priority", "search", list.id] {
@@ -82,7 +81,6 @@ final class ReminderTests: XCTestCase {
             host.view.layoutIfNeeded()
             XCTAssertGreaterThan(host.sizeThatFits(in: size).height, 0)
             XCTAssertEqual(model.workspace, data)
-            XCTAssertNotNil(model.conflict)
         }
     }
 }

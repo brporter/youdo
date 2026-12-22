@@ -6,6 +6,11 @@ import userEvent from '@testing-library/user-event';
 import { Root } from '../src/main';
 import { createTask, dateKey, emptyWorkspace, workspaceStorage } from '../src/tasks.js';
 
+import { createRunner } from '../src/sync/runner.js';
+
+vi.mock('../src/sync/runner.js', () => ({ createRunner: vi.fn() }));
+let remote;
+let expire;
 const guest = workspaceStorage();
 const user = () => userEvent.setup();
 const button = (name) => screen.getByRole('button', { name, exact: true });
@@ -21,6 +26,22 @@ async function start() {
   await screen.findByRole('heading', { name: 'Today' });
 }
 beforeEach(() => {
+  remote = emptyWorkspace();
+  createRunner.mockImplementation(async ({ onChange, onExpired }) => {
+    expire = onExpired;
+    function wake() {
+      onChange({ data: remote, ready: true, status: { kind: 'synced' } });
+    }
+    return {
+      wake,
+      enqueue: vi.fn(async (intent, before, after) => {
+        expect(before).toEqual(remote);
+        remote = after;
+        wake();
+        return intent;
+      }),
+    };
+  });
   window.history.replaceState(null, '', '/');
   vi.stubGlobal(
     'fetch',
@@ -249,21 +270,16 @@ test('backup import, duplicate import, and schema errors', async () => {
   expect(data().tasks[0].title).toBe('imported');
 });
 
-test('guest transfer, sync notices, sign out and session expiration', async () => {
+test('sign-in stages guest tasks and sign-out retries', async () => {
   guest.write({ ...emptyWorkspace(), tasks: [task('guest')] });
   window.history.replaceState(null, '', '/?auth=complete');
   sessionStorage.setItem('youdo.pending-sign-in', 'yes');
-  let remote = { workspace: emptyWorkspace(), revision: 0 };
   fetch.mockImplementation(async (url, opts) => {
     if (url === '/api/session') return Response.json({ account: { id: '42' }, providers: ['google'] });
     if (url === '/auth/logout') return new Response(null, { status: 204 });
-    if (opts.method === 'PUT') remote = { workspace: JSON.parse(opts.body).workspace, revision: 1 };
-    return Response.json(remote);
   });
   await start();
-  await screen.findByText(/tasks from this browser were added/);
-  click('Dismiss import message');
-  expect(data()).toEqual(emptyWorkspace());
+  expect(workspaceStorage('42').pendingTransfer().workspace.tasks[0].title).toBe('guest');
   expect(window.location.search).toBe('');
   click('Suggestions');
   const signOut = button('Sign Out');
@@ -274,7 +290,6 @@ test('guest transfer, sync notices, sign out and session expiration', async () =
   expect(signOut.disabled).toBe(false);
   fireEvent.click(signOut);
   await waitFor(() => expect(screen.queryByText('Sign Out')).toBeNull());
-  expect(workspaceStorage('42').read().workspace.tasks[0].title).toBe('guest');
 });
 
 test('external storage events refresh the active list and preserve a newer edit during undo', async () => {
@@ -333,35 +348,6 @@ test('stale recurring reopen confirmation leaves the changed successor intact', 
   expect(screen.getByText(/Only the latest occurrence/, { selector: '.toast span' })).toBeTruthy();
 });
 
-test('sync conflicts can be resolved, queued checks detect session expiry and preserve private storage', async () => {
-  const account = workspaceStorage('42');
-  const base = { ...emptyWorkspace(), tasks: [task('t')] };
-  account.write({ ...base, tasks: [task('t', { notes: 'local' })] }, { revision: 1, base });
-  const remote = { revision: 2, workspace: { ...base, tasks: [task('t', { notes: 'remote' })] } };
-  fetch.mockImplementation(async (url) =>
-    url === '/api/session' ? Response.json({ account: { id: '42' }, providers: [] }) : Response.json(remote),
-  );
-  await start();
-  fireEvent.click(await screen.findByText('Resolve conflict'));
-  click('Use server version');
-  await screen.findByText('Your lists and tasks are saved to your account.');
-  expect(account.read().workspace.tasks[0].notes).toBe('remote');
-  let settle;
-  fetch
-    .mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          settle = resolve;
-        }),
-    )
-    .mockResolvedValueOnce(new Response(null, { status: 401 }));
-  fireEvent(window, new Event('focus'));
-  fireEvent(window, new Event('online'));
-  await act(async () => settle(Response.json(remote)));
-  expect(await screen.findByText(/Your session ended/)).toBeTruthy();
-  expect(data().tasks).toHaveLength(0);
-});
-
 test('undo write failures preserve recovery and reminder delivery retries after a storage failure', async () => {
   guest.write({ ...emptyWorkspace(), tasks: [task('item', { selectedDate: dateKey() })] });
   await start();
@@ -394,7 +380,7 @@ test('transfer staging failure retains original guest data', async () => {
   fetch.mockImplementation(async (url) =>
     url === '/api/session'
       ? Response.json({ account: { id: '42' }, providers: [] })
-      : Response.json({ revision: 0, workspace: emptyWorkspace() }),
+      : new Response(null, { status: 404 }),
   );
   await start();
   expect(await screen.findByText(/Your lists could not be added/)).toBeTruthy();
@@ -487,43 +473,28 @@ test('malformed session metadata cannot select the guest cache for account sync'
   expect(data().tasks[0].title).toBe('Guest');
 });
 
-test('account edits are debounced and transient save feedback expires', async () => {
-  let remote = { revision: 0, workspace: emptyWorkspace() };
-  fetch.mockImplementation(async (url, options) => {
-    if (url === '/api/session') return Response.json({ account: { id: '7' }, providers: [] });
-    if (options.method === 'PUT') remote = { revision: 1, workspace: JSON.parse(options.body).workspace };
-    return Response.json(remote);
-  });
+test('account edits queue immediately and stay private on expiry', async () => {
+  fetch.mockResolvedValueOnce(Response.json({ account: { id: '7' }, providers: [] }));
   await start();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   field('Task title', 'Local edit');
-  click('Add task');
-  expect(remote.workspace.tasks).toHaveLength(0);
-  await act(async () => vi.advanceTimersByTimeAsync(450));
-  expect(remote.workspace.tasks[0].title).toBe('Local edit');
+  await act(async () => { click('Add task'); });
   await act(async () => vi.advanceTimersByTimeAsync(4500));
   expect(screen.queryByText('Task added')).toBeNull();
+  expect(remote.tasks[0].title).toBe('Local edit');
+  act(() => expire());
+  expect(data()).toEqual(emptyWorkspace());
+  expect(screen.getByText(/Your session ended/)).toBeTruthy();
 });
 
 test('dropping a task saves its manual order to the account and restores it after a fresh load', async () => {
   const workTask = id => task(id, { listId: 'work' });
-  let remote = {
-    revision: 1,
-    workspace: {
+  remote = {
       tasks: [workTask('A'), task('inbox-task'), workTask('B'), workTask('C')],
       lists: [list('work', 'Work')],
       groups: [],
-    },
   };
-  fetch.mockImplementation(async (url, options) => {
-    if (url === '/api/session') return Response.json({ account: { id: '7' }, providers: [] });
-    if (options.method === 'PUT') {
-      const body = JSON.parse(options.body);
-      expect(body.baseRevision).toBe(remote.revision);
-      remote = { revision: remote.revision + 1, workspace: body.workspace };
-    }
-    return Response.json(remote);
-  });
+  fetch.mockImplementation(async () => Response.json({ account: { id: '7' }, providers: [] }));
   const rowTitles = () => [...document.querySelectorAll('.task-title > span:first-child')].map(el => el.textContent);
   await start();
   fireEvent.click(await screen.findByRole('button', { name: 'Work' }));
@@ -547,18 +518,21 @@ test('dropping a task saves its manual order to the account and restores it afte
   fireEvent.pointerUp(document, { ...pointer, clientY: 150 });
 
   expect(rowTitles()).toEqual(['B', 'C', 'A']);
-  await waitFor(() => expect(remote.workspace.tasks.map(item => item.id)).toEqual(['B', 'inbox-task', 'C', 'A']));
+  await waitFor(() => expect(remote.tasks.map(item => item.id)).toEqual(['B', 'inbox-task', 'C', 'A']));
   field('Sort tasks', 'title');
   expect(rowTitles()).toEqual(['A', 'B', 'C']);
   expect(screen.queryByRole('button', { name: 'Reorder A' })).toBeNull();
-  field('Sort tasks', 'manual');
+  await act(async () => { field('Sort tasks', 'manual'); });
   expect(rowTitles()).toEqual(['B', 'C', 'A']);
 
   cleanup();
   localStorage.clear();
   await start();
-  fireEvent.click(await screen.findByRole('button', { name: 'Work' }));
-  expect(rowTitles()).toEqual(['B', 'C', 'A']);
+  // The drag sensor briefly consumes clicks after a drop.
+  await waitFor(() => {
+    click("Work");
+    expect(rowTitles()).toEqual(["B", "C", "A"]);
+  });
 });
 
 test('matching tasks offer Edit and Delete, and only the confirmed match is removed', async () => {
@@ -597,9 +571,8 @@ test('matching tasks offer Edit and Delete, and only the confirmed match is remo
   expect(data().tasks).toEqual([first, second]);
 });
 
-test('developer sign-in stages guest tasks and merges them into the account workspace', async () => {
+test('developer sign-in stages guest tasks for item sync', async () => {
   const browserTask = task('merge-test', { title: 'Browser task' });
-  const accountTask = task('merge-test', { title: 'Account task' });
   guest.write({ ...emptyWorkspace(), tasks: [browserTask] });
   localStorage.setItem('youdo.continue-as-guest', 'yes');
   fetch.mockResolvedValueOnce(Response.json({ account: null, providers: [], developmentLogin: true }));
@@ -615,21 +588,13 @@ test('developer sign-in stages guest tasks and merges them into the account work
 
   cleanup();
   window.history.replaceState(null, '', '/?auth=complete');
-  let workspace = { ...emptyWorkspace(), tasks: [accountTask] };
   fetch.mockImplementation(async (url, options) => {
     if (url === '/api/session') {
       return Response.json({ account: { id: '42', provider: 'development' }, providers: [], developmentLogin: true });
     }
-    if (options.method === 'PUT') {
-      workspace = JSON.parse(options.body).workspace;
-      return Response.json({ revision: 2, workspace });
-    }
-    return Response.json({ revision: 1, workspace });
   });
   await start();
-  await screen.findByText(/Conflicting versions were kept as copies/);
-  expect(workspace.tasks.map((item) => item.title)).toEqual(['Account task', 'Browser task (from this browser)']);
-  expect(data()).toEqual(emptyWorkspace());
+  expect(workspaceStorage('42').pendingTransfer().workspace.tasks).toEqual([browserTask]);
   expect(sessionStorage.getItem('youdo.pending-sign-in')).toBeNull();
 });
 
@@ -710,7 +675,7 @@ test('settings and toolbar share logout pending state and show errors at the ini
   fetch.mockImplementation(url => {
     if (url === '/api/session') return Promise.resolve(Response.json({ account: { id: '7' }, providers: [] }));
     if (url === '/auth/logout') return new Promise(resolve => { finish = resolve; });
-    return Promise.resolve(Response.json({ revision: 0, workspace: emptyWorkspace() }));
+    return Promise.resolve(new Response(null, { status: 404 }));
   });
   await start();
   const toolbar = button('Sign Out');
@@ -803,7 +768,7 @@ test('signed-in users can move reviewed browser tasks without signing in again',
   const account = { id: '42', provider: 'microsoft' };
   fetch.mockImplementation(async path => path === '/api/session'
     ? Response.json({ account, providers: ['microsoft'] })
-    : Response.json({ revision: 1, workspace: emptyWorkspace() }));
+    : new Response(null, { status: 404 }));
   await start();
   click('Data settings');
   click('Add device tasks to account');
@@ -811,7 +776,7 @@ test('signed-in users can move reviewed browser tasks without signing in again',
   expect(guest.read().workspace.tasks).toHaveLength(1);
   click('Add device tasks to account');
   click('Add tasks');
-  await waitFor(() => expect(workspaceStorage(account.id).read().workspace.tasks[0]?.title).toBe('Local'));
+  await waitFor(() => expect(workspaceStorage(account.id).pendingTransfer().workspace.tasks[0]?.title).toBe('Local'));
 });
 
 test('conflicting backups leave local tasks intact', async () => {
@@ -880,7 +845,7 @@ test('browser reminders open their task and close on dismissal', async () => {
 test('deletion requires identity confirmation and clears only the deleted account', async () => {
   const account = { id: '42', provider: 'apple' };
   const saved = workspaceStorage(account.id);
-  saved.write({ ...emptyWorkspace(), tasks: [task('Private')] });
+  saved.stageTransfer({ ...emptyWorkspace(), tasks: [task('Private')] });
   guest.write({ ...emptyWorkspace(), tasks: [task('Local')] });
   const receipt = { id: 'a'.repeat(43), claim: 'b'.repeat(43) };
   const endpoint = '/api/v1/account-deletions';
@@ -902,7 +867,7 @@ test('deletion requires identity confirmation and clears only the deleted accoun
   expect(fetch).toHaveBeenCalledWith(endpoint, expect.objectContaining({ method: 'POST', headers: { 'X-YouDo-Account': '42' } }));
   click('Check deletion status');
   await screen.findByText(/awaiting confirmation/);
-  expect(saved.read().workspace.tasks).toHaveLength(1);
+  expect(saved.pendingTransfer().workspace.tasks).toHaveLength(1);
   click('Done');
   completed = true;
   click(/^Data settings/);
@@ -911,7 +876,7 @@ test('deletion requires identity confirmation and clears only the deleted accoun
   expect(fetch).toHaveBeenCalledWith(endpoint + '/' + receipt.id, expect.objectContaining({
     headers: { 'X-YouDo-Deletion-Claim': receipt.claim },
   }));
-  expect(saved.read().workspace).toEqual(emptyWorkspace());
+  expect(saved.pendingTransfer()).toBeNull();
   expect(data().tasks[0].title).toBe('Local');
   expect(button('Sign In')).toBeTruthy();
 });

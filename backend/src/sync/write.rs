@@ -167,8 +167,8 @@ impl WriteRequest<'_> {
             |share| format!("shares/{share}/{route}"),
         );
         let mutation = telemetry::local("sync.mutation", || mutation(self.headers, &self.method, &path, self.actor, self.body))?;
-        let mut tx = access::transaction(pool, true).await?;
-        let access = access::resolve(&mut tx, self.actor, self.share, true).await?;
+        let mut tx = access::transaction(pool, access::Intent::Write).await?;
+        let access = access::resolve(&mut tx, self.actor, self.share, access::Intent::Write).await?;
         if mutation.generation != access.generation {
             return Err(ApiError::new(StatusCode::GONE, "generation_changed"));
         }
@@ -273,8 +273,8 @@ pub(super) async fn point(
     if !workspace::valid_id(id) {
         return Err(ApiError::invalid());
     }
-    let mut tx = access::transaction(pool, false).await?;
-    let access = access::resolve(&mut tx, actor, share, false).await?;
+    let mut tx = access::transaction(pool, access::Intent::Read).await?;
+    let access = access::resolve(&mut tx, actor, share, access::Intent::Read).await?;
     let mut record = repository::record(&mut tx, access.owner, kind, id)
         .await?
         .ok_or_else(ApiError::unavailable)?;

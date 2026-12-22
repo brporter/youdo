@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { serveSnapshot } from './snapshot.js';
 import { expect, test } from '@playwright/test';
 
 for (const width of [320, 1440]) {
@@ -11,7 +12,7 @@ for (const width of [320, 1440]) {
     await page.route('**/api/session', route => route.fulfill({
       json: { account: deleted ? null : account, providers: ['microsoft'] },
     }));
-    await page.route('**/api/workspace', route => route.fulfill({ json: { revision: 1, workspace } }));
+    await serveSnapshot(page, workspace);
     await page.route('**/api/v1/account-deletions', route => route.fulfill({ json: receipt }));
     await page.route('**/api/v1/account-deletions/*', route => route.fulfill({ json: { completed: deleted } }));
     await page.goto('/');

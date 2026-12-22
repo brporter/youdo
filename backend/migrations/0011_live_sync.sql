@@ -1,21 +1,7 @@
 -- PostgreSQL delivers these hints only after commit. Keep task data out of the channel.
-CREATE FUNCTION shared_content(doc jsonb, list_id text) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
-    SELECT jsonb_build_array(
-        jsonb_path_query_array(doc, '$.lists[*] ? (@.id == $id)', jsonb_build_object('id', list_id)),
-        jsonb_path_query_array(doc, '$.tasks[*] ? (@.listId == $id)', jsonb_build_object('id', list_id))
-    );
-$$;
-
 CREATE FUNCTION wake_workspace() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM pg_notify('youdo_sync', NEW.account_id::text);
-    IF NEW.storage_version = 1 THEN
-        -- Legacy saves replace a document. Compare only what each recipient can see.
-        PERFORM pg_notify('youdo_sync', recipient_id::text)
-        FROM list_shares
-        WHERE owner_id = NEW.account_id AND recipient_id IS NOT NULL
-          AND (shared_content(OLD.document, list_id) IS DISTINCT FROM shared_content(NEW.document, list_id));
-    END IF;
     RETURN NULL;
 END $$;
 

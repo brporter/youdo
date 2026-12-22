@@ -1,9 +1,9 @@
 use crate::telemetry;
 mod access;
 mod activity;
+mod bulk;
 mod cleanup;
 mod commands;
-mod conversion;
 mod live;
 pub(crate) mod metrics;
 mod protocol;
@@ -32,21 +32,16 @@ use crate::{
 };
 use protocol::{ApiError, Kind, Result};
 
-pub(crate) use conversion::operate;
+pub(crate) use bulk::operate;
 
-pub(crate) async fn legacy_mode(
-    db: &mut PgConnection,
-    locking: bool,
-) -> std::result::Result<bool, StatusCode> {
-    match access::mode(db, locking)
+pub(crate) async fn ensure_writable(db: &mut PgConnection) -> std::result::Result<(), StatusCode> {
+    if access::maintenance(db, access::Intent::Write)
         .await
         .map_err(crate::unavailable)?
-        .as_str()
     {
-        "documents" => Ok(false),
-        "rows" => Ok(true),
-        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
+    Ok(())
 }
 
 pub(crate) async fn assemble(
@@ -65,10 +60,9 @@ pub(crate) async fn replace(
     db: &mut PgConnection,
     owner: i64,
     document: &Value,
-    collaborator: bool,
 ) -> std::result::Result<i64, StatusCode> {
     telemetry::internal("sync.replace", async {
-        conversion::replace(db, owner, document, collaborator)
+        bulk::replace(db, owner, document)
             .await
             .map_err(|error| error.status)
     })
@@ -77,7 +71,6 @@ pub(crate) async fn replace(
 
 pub(crate) fn routes(auth: Auth) -> Router {
     let mut routes = Router::new()
-        .route("/api/v2/capabilities", get(capabilities))
         .route("/api/v2/snapshot", get(snapshot))
         .route("/api/v2/changes", get(changes))
         .route("/api/v2/pages/{token}", get(page))
@@ -86,7 +79,6 @@ pub(crate) fn routes(auth: Auth) -> Router {
         .route("/api/v2/uploads", post(start_upload))
         .route("/api/v2/uploads/{upload}/parts/{index}", put(upload_part))
         .route("/api/v2/uploads/{upload}/commit", post(commit_upload))
-        .route("/api/v2/claim", post(claim).layer(Extension(auth.clone())))
         .route("/api/v2/shares/{share}/commands", post(command))
         .route("/api/v2/shares/{share}/snapshot", get(snapshot))
         .route("/api/v2/shares/{share}/changes", get(changes))
@@ -139,14 +131,6 @@ fn share(path: &[String]) -> Result<Option<i64>> {
                 .ok_or_else(ApiError::unavailable)
         })
         .transpose()
-}
-
-async fn capabilities(State(pool): State<PgPool>) -> Result<Json<Value>> {
-    let mut connection = telemetry::acquire(&pool).await?;
-    let mode = access::mode(&mut connection, false).await?;
-    Ok(Json(
-        json!({"itemSync":mode == "rows" && std::env::var("YOUDO_SYNC_V2_NATIVE").as_deref() == Ok("1")}),
-    ))
 }
 
 async fn snapshot(
@@ -390,78 +374,13 @@ async fn commit_upload(
     .await
 }
 
-async fn claim(
-    State(pool): State<PgPool>,
-    Extension(account): Extension<Account>,
-    Extension(auth): Extension<Auth>,
-    headers: HeaderMap,
-    body: RequestBody,
-) -> Result<Response> {
-    use subtle::ConstantTimeEq;
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Claim {
-        key: String,
-    }
-    let body = bounded_body(body)?;
-    let expected = auth.legacy_key.ok_or_else(ApiError::unavailable)?;
-    let claim: Claim =
-        serde_json::from_value(protocol::parse(&body)?).map_err(|_| ApiError::invalid())?;
-    if !bool::from(auth::digest(claim.key).ct_eq(&expected)) {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden"));
-    }
-    write::WriteRequest {
-        actor: account.id,
-        share: None,
-        method: Method::POST,
-        headers: &headers,
-        body: &[],
-    }
-    .run(&pool, "claim", move |db, access, mutation| {
-        Box::pin(async move {
-            if access.through != 0
-                || repository::assemble(db, access.owner).await?
-                    != json!({"groups":[],"lists":[],"tasks":[]})
-            {
-                return Err(ApiError::structural());
-            }
-            let source: Option<Value> = telemetry::client("db.claim.lock", sqlx::query_scalar(
-                "SELECT document FROM workspace WHERE singleton AND claimed_by IS NULL FOR UPDATE",
-            )
-            .fetch_optional(&mut *db))
-            .await?;
-            let source = source.ok_or_else(ApiError::structural)?;
-            let revision = telemetry::internal(
-                "sync.replace",
-                conversion::replace(db, access.owner, &source, false),
-            )
-            .await?;
-            telemetry::client(
-                "db.claim.assign",
-                sqlx::query("UPDATE workspace SET claimed_by=$1 WHERE singleton")
-                    .bind(access.owner)
-                    .execute(db),
-            )
-            .await?;
-            Ok(write::acknowledgment(
-                mutation,
-                revision,
-                Vec::new(),
-                None,
-                StatusCode::OK,
-            ))
-        })
-    })
-    .await
-}
-
 async fn catalog(
     State(pool): State<PgPool>,
     Extension(account): Extension<Account>,
     headers: HeaderMap,
 ) -> Result<Response> {
     telemetry::internal("share.catalog", async {
-        let mut tx = access::transaction(&pool, false).await?;
+        let mut tx = access::transaction(&pool, access::Intent::Read).await?;
         let rows = normalized_catalog(&mut tx, account.id).await?;
         telemetry::client("db.commit", tx.commit()).await?;
         let tag = telemetry::local("share.etag", || {

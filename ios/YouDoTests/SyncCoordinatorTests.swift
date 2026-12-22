@@ -110,7 +110,7 @@ final class SyncCoordinatorTests: XCTestCase {
         return local
     }
 
-    private func coordinator(_ mode: String, _ local: AccountSyncStore, legacy: AccountCache? = nil) -> SyncCoordinator {
+    private func coordinator(_ mode: String, _ local: AccountSyncStore) -> SyncCoordinator {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ReplicaProtocol.self]
         let session = URLSession(configuration: config)
@@ -118,7 +118,7 @@ final class SyncCoordinatorTests: XCTestCase {
         let origin = URL(string: "https://\(mode).invalid")!
         let token = NativeCredential(token: "test", account: .init(id: "10", provider: "fixture"))
         return SyncCoordinator(transport: SyncTransport(origin: origin, credential: token, injectedSession: session),
-                               store: local, legacy: legacy)
+                               store: local)
     }
 
     @discardableResult
@@ -143,13 +143,9 @@ final class SyncCoordinatorTests: XCTestCase {
         }
     }
 
-    func testLegacyMigrationSendsPendingActionAndRemovesAcknowledgedWork() async throws {
+    func testAcknowledgedPatch() async throws {
         let local = try store()
-        let base = Workspace(tasks: [TaskRecord(id: "task", title: "Coffee")])
-        let legacy = AccountCache(revision: 1, base: base, workspace: Workspace(tasks: [TaskRecord(id: "task", title: "Tea")]))
-        let current = try await coordinator("ok", local, legacy: legacy).sync()
-        XCTAssertTrue(current.actions.isEmpty)
-        XCTAssertEqual(current.baseline?.through, SyncVersion(2))
+        _ = try await coordinator("ok", local).sync()
         let next = try enqueuePatch(local)
         XCTAssertEqual(next.sequence, 1)
         let acknowledged = try await coordinator("ok", local).sync()

@@ -7,7 +7,7 @@ function useTestStorage(t) {
   const values = new Map();
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
-    value: { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) },
+    value: { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) },
   });
   t.onTestFinished(() => {
     if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
@@ -16,20 +16,17 @@ function useTestStorage(t) {
   return values;
 }
 
-test('guests and individual accounts read separate browser workspaces', (t) => {
-  useTestStorage(t);
-  const data = { ...emptyWorkspace(), tasks: [createTask({ id: 'private-task', title: 'Private' })] };
-  workspaceStorage('100').write(data);
-  assert.deepEqual(workspaceStorage('100').read().workspace, data);
-  assert.deepEqual(workspaceStorage('101').read().workspace, emptyWorkspace());
-  assert.deepEqual(workspaceStorage().read().workspace, emptyWorkspace());
-});
-
-test('guest migration carries over older local records and hides older synced records', (t) => {
+test('guest data and pending account transfers stay separate', t => {
   const storage = useTestStorage(t);
-  const data = { ...emptyWorkspace(), tasks: [createTask({ id: 'old-task', title: 'Old' })] };
+  const data = { ...emptyWorkspace(), tasks: [createTask({ id: 'private-task', title: 'Private' })] };
   storage.set('youdo.workspace.v1', JSON.stringify(data));
-  assert.deepEqual(workspaceStorage().read().workspace, data);
-  storage.set('youdo.workspace.v1', JSON.stringify({ ...data, sync: { revision: 1, base: data } }));
+  storage.set(workspaceStorage('100').key, JSON.stringify(data));
   assert.deepEqual(workspaceStorage().read().workspace, emptyWorkspace());
+  const account = workspaceStorage('100');
+  account.stageTransfer(data);
+  account.stageTransfer(emptyWorkspace());
+  assert.deepEqual(account.pendingTransfer().workspace, data);
+  assert.equal(workspaceStorage('101').pendingTransfer(), null);
+  account.forgetTransfer();
+  assert.equal(account.pendingTransfer(), null);
 });

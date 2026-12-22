@@ -18,7 +18,6 @@ async fn ownership_and_merge(pool: PgPool) {
         origin: "https://youdo.example".into(),
         base_path: String::new(),
         development_login: false,
-        legacy_key: None,
         providers: Arc::new(vec![
             Provider::test_provider("google"),
             Provider::test_provider("microsoft"),
@@ -62,11 +61,11 @@ async fn ownership_and_merge(pool: PgPool) {
     assert!(prepare("google").await.is_err());
     let document = json!({"groups":[{"id":"g","name":"Family"}],"lists":[{"id":"l","name":"Shop","groupId":"g","sort":"manual"}],
         "tasks":[{"id":"t","title":"Buy coffee","listId":"l","due":"","selectedDate":"","repeat":"","priority":false,"notes":"","steps":[],"reminderDelivered":false}]});
-    sqlx::query("UPDATE account_workspaces SET document=$1")
-        .bind(document)
-        .execute(&pool)
-        .await
-        .unwrap();
+    for id in [1, 2] {
+        let mut tx = pool.begin().await.unwrap();
+        crate::sync::replace(&mut tx, id, &document).await.unwrap();
+        tx.commit().await.unwrap();
+    }
     sqlx::query("INSERT INTO list_shares(owner_id,list_id,email,expires_at) VALUES(2,'l','guest@example.org',now()+interval '1 hour')").execute(&pool).await.unwrap();
     let review = async |id: &str, version: Option<String>| {
         review(
@@ -137,12 +136,13 @@ async fn ownership_and_merge(pool: PgPool) {
         .unwrap();
     assert_eq!(account.id, current.id);
     assert_eq!(account.provider, "microsoft");
-    let (workspace, list): (Value, String) = sqlx::query_as(
-        "SELECT document,list_id FROM account_workspaces JOIN list_shares ON owner_id=account_id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let workspace = crate::sync::assemble(&mut pool.acquire().await.unwrap(), current.id)
+        .await
+        .unwrap();
+    let list: String = sqlx::query_scalar("SELECT list_id FROM list_shares")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_ne!(list, "l");
     assert_eq!(workspace["tasks"][1]["listId"], list);
     assert_eq!(
@@ -154,10 +154,6 @@ async fn ownership_and_merge(pool: PgPool) {
 #[sqlx::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn row_merge(pool: PgPool) {
-    sqlx::query("UPDATE sync_deployment SET mode='rows'")
-        .execute(&pool)
-        .await
-        .unwrap();
     let mut tx = pool.begin().await.unwrap();
     let mut missing = identity("absent");
     missing.email = None;
@@ -169,9 +165,7 @@ async fn row_merge(pool: PgPool) {
         .await
         .unwrap();
     let doc = json!({"groups":[{"id":"g","name":"source"}],"lists":[],"tasks":[]});
-    crate::sync::replace(&mut tx, source, &doc, false)
-        .await
-        .unwrap();
+    crate::sync::replace(&mut tx, source, &doc).await.unwrap();
     sqlx::query("UPDATE sync_deployment SET account_merges=false")
         .execute(&mut *tx)
         .await

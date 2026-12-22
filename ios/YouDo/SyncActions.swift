@@ -110,27 +110,6 @@ enum SyncActions {
         }
     }
 
-    static func migrate(_ cache: AccountCache, replica: SyncReplica) throws -> [SyncAction] {
-        let remote = try replica.workspace()
-        let source = remote == cache.pendingWorkspace ? remote : cache.base
-        let local = cache.workspace
-        var actions = [SyncAction]()
-        for kind in SyncKind.allCases {
-            let ids = (source.syncIDs(kind) + local.syncIDs(kind)).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-            for id in ids {
-                let original = try source.syncRecord(kind, id: id)
-                let desired = try local.syncRecord(kind, id: id)
-                guard original != desired, try desired != remote.syncRecord(kind, id: id) else { continue }
-                let edit = SyncEdit(kind: kind, id: id, original: original, desired: desired)
-                let unusual = (kind != .task && desired == nil) || original?["successorId"].text != desired?["successorId"].text
-                actions.append(SyncAction(generation: replica.baseline?.generation,
-                    operation: original == nil ? "create" : desired == nil ? "delete" : "patch",
-                    changes: [edit], problem: unusual ? "migration_review" : nil))
-            }
-        }
-        return actions
-    }
-
     static func mergeSteps(_ original: SyncValue, _ desired: SyncValue, _ remote: SyncValue) throws -> SyncValue {
         func decode(_ value: SyncValue) throws -> [TaskStep] {
             try JSONDecoder().decode([TaskStep].self, from: JSONEncoder().encode(value))

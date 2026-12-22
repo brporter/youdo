@@ -2,11 +2,30 @@
 import './dialog-environment.js';
 import { afterEach, expect, test, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRunner } from '../src/sync/runner.js';
 import { Root } from '../src/main';
-import { createTask, emptyWorkspace, workspaceStorage } from '../src/tasks';
+import { createTask, emptyWorkspace } from '../src/tasks';
 import { InvitationDialog, pendingInvitation, SharedTasks, SharingDialog } from '../src/sharing';
 
+vi.mock('../src/sync/runner.js', () => ({ createRunner: vi.fn() }));
+
+function replica(data = emptyWorkspace()) {
+  const state = { data, ready: true, status: { kind: 'synced' } };
+  const enqueue = vi.fn();
+  createRunner.mockImplementation(async ({ onChange }) => {
+    const wake = () => onChange({ ...state });
+    enqueue.mockImplementation(async (_, before, after) => {
+      expect(before).toEqual(state.data);
+      state.data = after;
+      wake();
+    });
+    return { wake, enqueue };
+  });
+  return { state, enqueue };
+}
+
 afterEach(() => {
+  createRunner.mockReset();
   cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear(); history.replaceState(null, '', '/');
 });
 const click = (label, root = screen) => fireEvent.click(root.getByRole('button', { name: label, exact: true }));
@@ -18,11 +37,10 @@ const result = (status = 204) => new Response(null, { status });
 
 test('owners invite collaborators, see shared navigation, and confirm revocation', async () => {
   const workspace = { ...emptyWorkspace(), lists: [{ id: 'list1', name: 'Household', groupId: '', sort: 'manual' }] };
-  workspaceStorage('1').write(workspace);
+  replica(workspace);
   let grants = [];
   vi.stubGlobal('fetch', vi.fn(async (url, options) => {
     if (url === '/api/session') return Response.json({ sharing:true, account:{ id:'1' }, providers:[] });
-    if (url === '/api/workspace') return Response.json({ workspace, revision:1 });
     if (options.method === 'POST') {
       expect(JSON.parse(options.body)).toEqual({ listId:'list1', email:owned.email });
       grants = [owned]; return result(201);
@@ -47,14 +65,13 @@ test('owners invite collaborators, see shared navigation, and confirm revocation
 
 test('a personal link survives sign-in, accepts once, and opens the received list', async () => {
   history.replaceState(null,'','/#invite=' + token);
+  replica();
   let account = null, grants = [];
   vi.stubGlobal('fetch', vi.fn(async (url, options) => {
     if (url === '/api/session') return Response.json({ sharing:true, account, providers:['google'] });
-    if (url === '/api/workspace') return Response.json({ revision:0, workspace:emptyWorkspace() });
     if (url === '/api/shares/accept') {
       expect(JSON.parse(options.body)).toEqual({ token }); grants = [received]; return Response.json({ id:'2' });
     }
-    if (url === '/api/shares/2') return Response.json({ revision:0, tasks:[] });
     return Response.json(grants);
   }));
   render(<Root />);
@@ -92,21 +109,12 @@ test('unavailable email delivery leaves the address available for retry', async 
 });
 
 test('collaborators create, edit, prioritize, complete, reopen and delete shared tasks', async () => {
-  let snapshot={ revision:1, tasks:[] };
-  const writes = [];
-  vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
-    if (options.method === 'PUT') {
-      const {revision,tasks} = JSON.parse(options.body);
-      expect(revision).toBe(snapshot.revision); writes.push(tasks);
-      snapshot={ revision:revision+1, tasks };
-    }
-    return Response.json(snapshot);
-  }));
+  const { state, enqueue } = replica();
   render(<SharedTasks share={received} account="2" />);
   await screen.findByText('This list is empty.');
   field('Task title','Milk'); click('Add task');
   await screen.findByRole('button',{name:'Milk'});
-  click('Priority for Milk'); await waitFor(() => expect(snapshot.tasks[0].priority).toBe(true));
+  click('Priority for Milk'); await waitFor(() => expect(state.data.tasks[0].priority).toBe(true));
   click('Milk'); field('Task name','Oat milk'); field('Notes','Unsweetened'); click('Save changes');
   await screen.findByRole('button',{name:'Oat milk'});
   fireEvent.click(screen.getByRole('checkbox',{name:'Complete Oat milk'}));
@@ -115,39 +123,34 @@ test('collaborators create, edit, prioritize, complete, reopen and delete shared
   await screen.findByRole('checkbox',{name:'Complete Oat milk'});
   click('Oat milk'); click('Delete task'); click('Cancel'); click('Delete task'); click('Delete task');
   await screen.findByText('This list is empty.');
-  expect(writes).toHaveLength(6);
+  expect(enqueue).toHaveBeenCalledTimes(6);
 });
 
 test('recurring completions and conflicts retain the latest shared data', async () => {
   const old=createTask({id:'old',title:'Water',listId:'list1',completedAt:1,successorId:'next'});
   const next=createTask({id:'next',title:'Next',listId:'list1'});
-  let snapshot={revision:2,tasks:[old,next]}, status=200;
-  vi.stubGlobal('fetch',vi.fn(async (_url,options) => {
-    if(status !== 200) return result(status);
-    if(options.method==='PUT') snapshot={revision:3,tasks:JSON.parse(options.body).tasks};
-    return Response.json(snapshot);
-  }));
+  const { state, enqueue } = replica({ ...emptyWorkspace(), tasks:[old,next] });
   render(<SharedTasks share={received} account="2" />);
   const check=await screen.findByRole('checkbox',{name:'Reopen Water'});
   fireEvent.click(check); click('Cancel'); fireEvent.click(check); click('Reopen task');
   await screen.findByRole('checkbox',{name:'Complete Water'});
   click('Water'); field('Task name','Draft');
-  snapshot={revision:4,tasks:[{...old,title:'Changed elsewhere'}]};
+  state.data={...emptyWorkspace(),tasks:[{...old,title:'Changed elsewhere'}]};
   await act(async()=>fireEvent.focus(window));
   click('Save changes'); await screen.findByText(/This task changed/); click('Close dialog');
   fireEvent.click(screen.getByRole('checkbox',{name:'Reopen Changed elsewhere'}));
   await screen.findByText(/Only the latest/);
-  status=409; field('Task title','Retry'); click('Add task');
+  enqueue.mockRejectedValueOnce(new Error('Review the latest version')); field('Task title','Retry'); click('Add task');
   await screen.findByText(/Review the latest version/);
-  status=404; await act(async()=>fireEvent.focus(window));
+  state.ready=false; state.status={kind:'revoked'}; await act(async()=>fireEvent.focus(window));
   expect(screen.queryByRole('checkbox')).toBeNull();
 });
 
 test('a temporary catalog failure is shown and cleared on retry', async () => {
+  replica();
   let online=false;
   vi.stubGlobal('fetch',vi.fn(async url => {
     if (url === '/api/session') return Response.json({ sharing:true, account:{id:'2'}, providers:[] });
-    if (url === '/api/workspace') return Response.json({revision:1,workspace:emptyWorkspace()});
     return online ? Response.json([received]) : result(503);
   }));
   render(<Root />);

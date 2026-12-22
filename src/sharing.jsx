@@ -1,5 +1,5 @@
 import { watchAccount } from './sync/live.js';
-import { browserOp, legacyHint, serverError, siteFetch } from './telemetry.js';
+import { browserOp, serverError, siteFetch } from './telemetry.js';
 import { appStorageKey, appPath } from './app-path.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ConfirmDialog, Modal, RequestDetails } from './panels';
@@ -21,10 +21,10 @@ export function pendingInvitation() {
   } catch { return token; }
 }
 
-async function api(account, path, method = 'GET', body, hint) {
-  const response = await siteFetch(path ? browserOp.SHARES : method === 'GET' ? browserOp.SHARE_CATALOG : browserOp.SHARES, appPath('/api/shares' + path), {
+async function api(account, path, method, body) {
+  const response = await siteFetch(browserOp.SHARES, appPath('/api/shares' + path), {
     method, cache: 'no-store', signal: AbortSignal.timeout(15000),
-    headers: { 'X-YouDo-Account': account, 'Content-Type': 'application/json', ...hint }, body: JSON.stringify(body),
+    headers: { 'X-YouDo-Account': account, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   if (!response.ok) {
     const messages = {
@@ -43,7 +43,7 @@ async function api(account, path, method = 'GET', body, hint) {
 
 const NOT_MODIFIED = 304;
 
-export function useShares(account, itemSync) {
+export function useShares(account) {
   const [shares, setShares] = useState([]);
   const [error, setError] = useState('');
   const sequence = useRef(0);
@@ -51,35 +51,32 @@ export function useShares(account, itemSync) {
   const refresh = useCallback(async () => {
     const request = ++sequence.current;
     try {
-      let rows;
-      if (itemSync) {
-        const headers = { 'X-YouDo-Account': account };
-        if (catalog.current.etag) headers['If-None-Match'] = catalog.current.etag;
-        const response = await siteFetch(browserOp.SHARE_CATALOG, appPath('/api/v2/shares'), { headers, cache: 'no-store', redirect: 'error' });
-        if (response.status === NOT_MODIFIED) {
-          // A successful retry keeps the cached catalog.
-          if (request === sequence.current) {
-            setError('');
-          }
-          return;
+      const headers = { 'X-YouDo-Account': account };
+      if (catalog.current.etag) { headers['If-None-Match'] = catalog.current.etag; }
+      const response = await siteFetch(browserOp.SHARE_CATALOG, appPath('/api/v2/shares'), { headers, cache: 'no-store', redirect: 'error' });
+      if (response.status === NOT_MODIFIED) {
+        // A successful retry keeps the cached catalog.
+        if (request === sequence.current) {
+          setError('');
         }
-        if (!response.ok) throw serverError(response, 'Could not refresh sharing. Try again.');
-        rows = await response.json();
-        if (request !== sequence.current) return;
-        const available = new Set(rows.map(share => share.id));
-        const revoked = catalog.current.rows.filter(share => !share.owned && !available.has(share.id));
-        if (revoked.length) {
-          const db = await openStore();
-          try { await Promise.all(revoked.map(share => storeFor(db, account + '/share/' + share.id).purge())); }
-          finally { db.close(); }
-        }
-        catalog.current = { etag: response.headers.get('ETag'), rows };
-      } else rows = await api(account, '');
+        return;
+      }
+      if (!response.ok) throw serverError(response, 'Could not refresh sharing. Try again.');
+      const rows = await response.json();
+      if (request !== sequence.current) return;
+      const available = new Set(rows.map(share => share.id));
+      const revoked = catalog.current.rows.filter(share => !share.owned && !available.has(share.id));
+      if (revoked.length) {
+        const db = await openStore();
+        try { await Promise.all(revoked.map(share => storeFor(db, account + '/share/' + share.id).purge())); }
+        finally { db.close(); }
+      }
+      catalog.current = { etag: response.headers.get('ETag'), rows };
       if (request === sequence.current) { setShares(rows); setError(''); }
     } catch (cause) {
       if (request === sequence.current) setError(cause);
     }
-  }, [account, itemSync]);
+  }, [account]);
   useEffect(() => {
     if (!account) return;
     refresh();
@@ -144,33 +141,13 @@ export function InvitationDialog({ token, account, finish, signIn }) {
   </Modal>;
 }
 
-export function SharedTasks({ account, share, itemSync, onExpired }) {
-  const [legacySnapshot, setSnapshot] = useState(null);
-  const [item, runner] = useItemSync(itemSync && account, share.id, null, onExpired);
-  const snapshot = itemSync ? (item?.ready ? item.data : null) : legacySnapshot;
+export function SharedTasks({ account, share, onExpired }) {
+  const [item, runner] = useItemSync(account, share.id, null, onExpired);
+  const snapshot = item?.ready ? item.data : null;
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState('');
   const [dialog, setDialog] = useState(null);
   const [error, setError] = useState('');
-  const [readError, setReadError] = useState(null);
-  const path = '/' + share.id;
-  const refresh = useCallback(async () => {
-    try {
-      const next = await api(account, path);
-      setSnapshot(old => old && old.revision > next.revision ? old : next);
-      setReadError(null);
-    } catch (cause) {
-      if (cause.status === 404 || cause.status === 401) { setSnapshot(null); setDialog(null); }
-      setReadError(cause);
-    }
-  }, [account, path]);
-  useEffect(() => {
-    if (itemSync) return;
-    refresh();
-    const unwatch = watchAccount(account, refresh);
-    window.addEventListener('focus', refresh);
-    return () => { unwatch(); window.removeEventListener('focus', refresh); };
-  }, [account, refresh, itemSync]);
   const itemStatus = item?.status;
   useEffect(() => {
     if (itemStatus?.kind === 'revoked') { setDialog(null); setTitle(''); }
@@ -178,17 +155,11 @@ export function SharedTasks({ account, share, itemSync, onExpired }) {
   async function write(tasks, type, id) {
     setBusy(true); setError('');
     try {
-      if (itemSync) {
-        if (!runner.current) return false;
-        await runner.current.enqueue({ type, kind: 'task', id }, snapshot, { ...emptyWorkspace(), tasks });
-      } else {
-        const hint = legacyHint({ tasks: snapshot.tasks }, { tasks }, sameValue);
-        const next = await api(account, path, 'PUT', { revision: snapshot.revision, tasks }, hint);
-        setSnapshot(next);
-      }
+      if (!runner.current) { return false; }
+      await runner.current.enqueue({ type, kind: 'task', id }, snapshot, { ...emptyWorkspace(), tasks });
       setDialog(null);
       return true;
-    } catch (cause) { if (!itemSync) await refresh(); setError(cause); return false; }
+    } catch (cause) { setError(cause); return false; }
     finally { setBusy(false); }
   }
   function currentTask(original) {
@@ -205,9 +176,8 @@ export function SharedTasks({ account, share, itemSync, onExpired }) {
     }
     void write((task.completedAt == null ? completeTask(snapshot, task, Date.now()) : reopenTask(snapshot, task)).tasks, 'completion', task.id);
   }
-  const problem = error || readError;
-  const message = problem?.message || problem || itemStatus?.message;
-  const alert = message && <><p className="error banner" role="alert">{message}</p><RequestDetails id={problem ? problem.requestId : itemStatus?.requestId} /></>;
+  const message = error?.message || error || itemStatus?.message;
+  const alert = message && <><p className="error banner" role="alert">{message}</p><RequestDetails id={error ? error.requestId : itemStatus?.requestId} /></>;
   return <>
     {!dialog && alert}
     {item?.conflict && <div className="dialog-inline">

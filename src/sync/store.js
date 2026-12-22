@@ -114,7 +114,7 @@ export function storeFor(db, scope) {
     stage(page, fence) {
       return change(['staging'], fence, tables => { tables.staging.put(page, [scope, page.pageIndex]); });
     },
-    install(page, { migrate, fence, afterInstall, validate }) {
+    install(page, { fence, afterInstall, validate }) {
       return change(['staging', 'entities', 'metadata', 'actions'], fence, async (tables, baseline) => {
         const pages = await result(tables.staging.getAll(range(scope)));
         if (pages.length !== page.pageIndex + 1 || pages.at(-1)?.cursor !== page.cursor) throw new Error('Incomplete staged sync read');
@@ -152,22 +152,8 @@ export function storeFor(db, scope) {
             tables.actions.delete(keys[index]);
           }
         });
-        if (!baseline.cursor && migrate) {
-          for (const action of migrate) tables.actions.add({ ...action, scope, createdAt: 0 });
-        }
         Object.assign(baseline, { cursor: page.cursor, generation: page.generation, through: page.through });
         tables.staging.delete(range(scope));
-      });
-    },
-    claimId(proposed) {
-      return change([], null, (_, baseline) => {
-        baseline.claimId ??= proposed;
-        return baseline.claimId;
-      });
-    },
-    finishClaim(id) {
-      return change([], null, (_, baseline) => {
-        if (baseline.claimId === id) delete baseline.claimId;
       });
     },
     discardPending() {

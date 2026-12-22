@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixture from './fixtures/sync-v2/completion.json';
-import { buildAction, freezeAction, migrateLegacy } from '../src/sync/actions.js';
+import { buildAction, freezeAction } from '../src/sync/actions.js';
 import { counter, readPage, readReceipt, SyncError, transport } from '../src/sync/protocol.js';
 import { ordered, project } from '../src/sync/project.js';
 import { createRunner } from '../src/sync/runner.js';
@@ -118,14 +118,6 @@ describe('item intents and overlays', () => {
     expect(freezeAction(upload, replica).upload).toMatchObject({ operation: 'mergeBackup', parts: [expect.any(String)] });
   });
 
-  it('quarantines edits without an old baseline and legacy order changes', () => {
-    const moved = { ...base, tasks: [createTask({ id: 't8', title: 'Tea' }), task] };
-    const previous = { ...base, tasks: [...moved.tasks].reverse() };
-    const noBase = migrateLegacy({ workspace: moved }, { ...replica, entities: [] });
-    expect(noBase.map(action => action.problem)).toEqual(['migration_review', 'migration_review']);
-    const reordered = migrateLegacy({ workspace: moved, sync: { base: previous } }, replica);
-    expect(reordered[0].operation).toMatchObject({ type: 'legacyOrder', intended: ['t8', 't7'] });
-  });
 });
 
 describe('IndexedDB sync state', () => {
@@ -248,8 +240,6 @@ describe('structural actions and durable metadata', () => {
     const linked = { ...original.tasks[0], repeat: 'daily', due: '2030-01-01', successorId: 'next', completedAt: 1 };
     const reopen = buildAction({ ...intent, type: 'completion' }, { ...base, tasks: [linked] }, base, replica);
     expect(freezeAction(reopen, replica).problem).toBe('recurrence_conflict');
-    expect(migrateLegacy({ workspace: { ...base, tasks: [linked] }, sync: { base } }, replica)[0].problem)
-      .toBe('migration_review');
   });
 
   it('invalidates stale drafts, clears deleted collection metadata, and persists one reminder claim', async () => {
@@ -270,9 +260,8 @@ describe('structural actions and durable metadata', () => {
       ] });
       await expect(store.install(initial, {})).rejects.toThrow('Incomplete');
       await store.stage(initial);
-      await store.install(initial,{ migrate: [draft] });
-      const view = await store.load();
-      expect(view.actions[0].createdAt).toBe(0);
+      await store.install(initial, {});
+      await store.enqueue(draft);
       const changes = envelope([
         { kind:'group', id:'g1', version:'43', deleted:true },
         { kind:'list', id:'l1', version:'43', deleted:true },
@@ -285,10 +274,6 @@ describe('structural actions and durable metadata', () => {
       expect(updated.actions.map(item => item.problem)).toEqual(['generation_changed','generation_changed']);
       expect(updated.actions.find(item => item.sequence === sequence)).toBeDefined();
       expect(metadataKey(updated.metadata[0])).toEqual(['tombstone','group','g1']);
-      expect(await store.claimId('test-id')).toBe('test-id');
-      expect(await store.claimId('new-id')).toBe('test-id');
-      await store.finishClaim('test-id');
-      expect(await store.claimId('new-id')).toBe('new-id');
       await store.discardPending();
       expect((await store.load()).actions).toEqual([]);
       await expect(store.update({ ...draft, sequence })).rejects.toThrow('Pending edit changed');
@@ -356,7 +341,7 @@ async function runnerFixture(options = {}) {
   let runner;
   try {
     if (options.beforeOpen) await options.beforeOpen(store);
-    runner = await createRunner({ account, shareId: options.shareId, legacy: options.legacy, backoffHiddenReads: options.backoffHiddenReads,
+    runner = await createRunner({ account, shareId: options.shareId, transfers: options.transfers, backoffHiddenReads: options.backoffHiddenReads,
       signal: controller.signal, onChange: event => events.push(event), onExpired: options.onExpired, onRevoked:options.onRevoked });
   } catch (error) {
     controller.abort(); db.close(); fetch.mockRestore();
@@ -543,6 +528,13 @@ describe('durable item sync reactions', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('closes the runner when initial publication fails', async () => {
+    await expect(runnerFixture({
+      shareId: '31', beforeOpen: store => store.purge(),
+      onRevoked() { throw new Error('Failed to open share'); },
+    })).rejects.toThrow('Failed to open share');
+  });
+
   it('purges a revoked share, including one revoked before opening the runner', async () => {
     const onRevoked=vi.fn();
     await withRunner({ shareId:'31', onRevoked, fetch(path) {
@@ -561,35 +553,20 @@ describe('durable item sync reactions', () => {
       await runner.wake();
       expect(state.requests).toEqual([]);
     });
-    await expect(runnerFixture({ legacy:{ read(){throw Error('Storage failed');} } })).rejects.toThrow('Storage failed');
     const controller=new AbortController();
     controller.abort(new Error('Cancelled'));
     await expect(runnerFixture({controller})).rejects.toThrow('Cancelled');
   });
 
-  it('resumes an expired traversal and preserves the original claim key until the server acknowledges it', async () => {
+  it('resumes an expired traversal', async () => {
     let paged = false;
-    let claims = 0;
-    const keys=[];
-    const onExpired=vi.fn();
-    await withRunner({ onExpired, fetch(path, init, { answer, preparePage }) {
+    await withRunner({ fetch(path, init, { preparePage }) {
       if (path === '/snapshot' && !paged) { paged = true; return Response.json({ ...preparePage('snapshot',[]),cursor:null,nextPage:'old' }); }
       if (path === '/pages/old') return fail(410,'page_expired');
-      if (path === '/claim') {
-        keys.push(init.headers['Idempotency-Key']);
-        return [fail(403,'forbidden'),fail(409,'structural_conflict'),fail(401,'session_expired'),answer(init)][claims++];
-      }
     } }, async ({runner,events}) => {
-      await expect(runner.claim('key')).rejects.toThrow('Load your account');
       await runner.wake();
       expect(events.at(-1).status.kind).toBe('error');
       await runner.wake();
-      await expect(runner.claim('key')).rejects.toThrow('rejected');
-      await expect(runner.claim('key')).rejects.toThrow('already moved');
-      await expect(runner.claim('key')).rejects.toThrow('Try again');
-      expect(onExpired).toHaveBeenCalledOnce();
-      expect((await runner.claim('key')).committedThrough).toBe('42');
-      expect(new Set(keys).size).toBe(1);
     });
   });
 });
@@ -643,12 +620,12 @@ describe('bulk sync and undo', () => {
     });
   });
 
-  it('migrates local drafts, then clears the guest transfer only after applying the receipt', async () => {
+  it('clears the guest transfer only after applying the receipt', async () => {
     const guest=createTask({ id:'guest',title:'Guest task' });
-    const legacy={ read:() => ({ workspace:base,sync:{ base } }),
+    const transfers={
       pendingTransfer:vi.fn(() => ({id:'transfer',workspace:{ ...empty,tasks:[guest] }})) };
-    legacy.forgetTransfer=vi.fn(() => legacy.pendingTransfer.mockReturnValue(null));
-    await withRunner({ legacy, fetch(path,init,{answer,advance}) {
+    transfers.forgetTransfer=vi.fn(() => transfers.pendingTransfer.mockReturnValue(null));
+    await withRunner({ transfers, fetch(path,init,{answer,advance}) {
       if (path === '/uploads') {
         expect(JSON.parse(init.body).operation).toBe('mergeGuest');
         return Response.json({uploadId:generation});
@@ -659,14 +636,14 @@ describe('bulk sync and undo', () => {
       await runner.wake();
       expect(events.at(-1).pending).toBe(0);
       expect(events.at(-1).data.tasks).toContainEqual(guest);
-      expect(legacy.forgetTransfer).toHaveBeenCalledOnce();
+      expect(transfers.forgetTransfer).toHaveBeenCalledOnce();
     });
 
-    legacy.pendingTransfer.mockReturnValue({id:'already-present',workspace:base});
-    await withRunner({legacy},async({runner,state})=>{
+    transfers.pendingTransfer.mockReturnValue({id:'already-present',workspace:base});
+    await withRunner({transfers},async({runner,state})=>{
       await runner.wake();
       expect(state.requests.every(req=>!req.path.includes('uploads'))).toBe(true);
-      expect(legacy.forgetTransfer).toHaveBeenCalledTimes(2);
+      expect(transfers.forgetTransfer).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -842,15 +819,15 @@ describe('polling and projection edge cases',()=>{
 
   it('preserves a staged guest transfer while a rejected upload awaits review',async()=>{
     const guest=createTask({id:'guest',title:'Guest'});
-    const legacy={read:()=>({workspace:base,sync:{base}}),
+    const transfers={
       pendingTransfer:()=>({id:'pending',workspace:{...empty,tasks:[guest]}}),
       forgetTransfer:vi.fn()};
-    await withRunner({legacy,fetch(path){if(path==='/uploads')return fail(422,'invalid_record');}},async({runner,state,events})=>{
+    await withRunner({transfers,fetch(path){if(path==='/uploads')return fail(422,'invalid_record');}},async({runner,state,events})=>{
       await runner.wake();
       await runner.wake();
       expect(state.requests.filter(req=>req.path==='/uploads')).toHaveLength(1);
       expect(events.at(-1).pending).toBe(1);
-      expect(legacy.forgetTransfer).not.toHaveBeenCalled();
+      expect(transfers.forgetTransfer).not.toHaveBeenCalled();
     });
   });
 

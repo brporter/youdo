@@ -10,6 +10,7 @@ axum-extra = { version = "0.12", features = ["cookie"] }
 base64 = "0.22"
 openidconnect = { version = "4.1.0", default-features = false, features = ["reqwest", "rustls-tls", "accept-string-booleans"] }
 ring = "0.17"
+pem-rfc7468 = { version = "0.7", features = ["alloc"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 uuid = { version = "1", features = ["serde"] }
 getrandom = "0.4"
