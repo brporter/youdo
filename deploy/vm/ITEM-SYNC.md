@@ -41,3 +41,20 @@ node scripts/item-sync-benchmark.mjs 1 10000
 
 `YOUDO_SYNC_METRICS=1` emits request counts and duration buckets by route
 without record identifiers or request contents.
+
+## Live updates
+
+Migration 0011 enables Item Sync change signals. Each server
+uses one PostgreSQL connection for LISTEN after the first subscription. Keep
+that connection on the same database session. Transaction pooling breaks LISTEN.
+
+Forward WebSocket upgrades at `/api/v2/live`. Preserve Origin, cookies and
+Sec-WebSocket-Protocol for browsers and Authorization and X-YouDo-Account for
+native clients. Allow more than 25 seconds of idle time for the socket and
+`GET /api/v2/wait`. Both paths use the configured developer prefix.
+
+To check delivery, open one account in two separate browser profiles. Add a
+task in one profile. The other should receive `changed` and fetch the update.
+Block the socket and repeat. A pending wait should return 200 on change or
+204 after 25 idle seconds. The socket reconnects at least every five minutes
+to recheck sign-in. Clients also reconcile periodically to recover missed signals.

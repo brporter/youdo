@@ -1,3 +1,4 @@
+import { serveSnapshot } from './snapshot.js';
 import { expect, test } from '@playwright/test';
 import { makeWorkspace } from '../../scripts/item-sync-fixture.mjs';
 
@@ -69,4 +70,39 @@ test('ordinary completion replays the frozen request after a lost reply', async 
   await other.getByRole('button', { name: 'Completed 1' }).click();
   await expect(other.getByRole('checkbox', { name: 'Reopen Buy coffee' })).toBeVisible();
   expect(legacyRequests).toEqual([]);
+});
+
+test('an open list receives remote additions over socket and fallback', async ({ page }) => {
+  let socket;
+  let pending;
+  const workspace = makeWorkspace(1, 3);
+  let count = 1;
+  await page.routeWebSocket('**/api/v2/live', connection => { socket = connection; });
+  await page.route('**/api/v2/wait', route => { pending = route; });
+  await page.route('**/api/session', route => route.fulfill({ json: { account: { id: '7' }, providers: [] } }));
+  await serveSnapshot(page, { ...workspace, tasks: workspace.tasks.slice(0, count) });
+  await page.route('**/api/v2/changes?*', route => {
+    const since = Number(new URL(route.request().url()).searchParams.get('cursor').split('-')[1]);
+    const changes = workspace.tasks.slice(since, count).map((value, index) => ({
+      kind: 'task', id: value.id, version: String(since + index + 1),
+      position: String((since + index + 1) * 1024), deleted: false, value,
+    }));
+    return route.fulfill({ json: {
+      mode: 'changes', generation, scope: { type: 'personal' }, readId, pageIndex: 0,
+      through: String(count), changes, metadata: [], nextPage: null, cursor: 'cursor-' + count,
+    } });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'List 0', exact: true }).click();
+  await expect(page.locator('.task-row')).toHaveCount(1);
+  count++;
+  socket.send('changed');
+  await expect(page.locator('.task-row')).toHaveCount(2, { timeout: 3000 });
+  await socket.close();
+  await expect.poll(() => Boolean(pending)).toBe(true);
+  expect(pending.request().headers()['x-youdo-account']).toBe('7');
+  count++;
+  await pending.fulfill({ status: 200 });
+  await expect(page.locator('.task-row')).toHaveCount(3, { timeout: 3000 });
 });

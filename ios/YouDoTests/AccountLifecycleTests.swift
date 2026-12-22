@@ -45,6 +45,10 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
         }
 
         let workspace = try JSONDecoder().decode(Workspace.self, from: data)
+        return try rows(for: workspace)
+    }
+
+    private func rows(for workspace: Workspace) throws -> String {
         let rows = try SyncKind.allCases.flatMap { kind in
             try workspace.syncIDs(kind).enumerated().map { index, id in
                 try SyncRow(kind: kind, id: id, version: SyncVersion(2), deleted: false, position: String(index),
@@ -81,9 +85,22 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
         case "native-session":
             let id = mode == "invalid" ? "0" : "72"
             response = (201, #"{"token":"fixture","account":{"id":"\#(id)","provider":"test"}}"#)
+        case "wait" where mode == "live":
+            XCTAssertEqual(url.path, "/live/api/v2/wait")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-YouDo-Account"), "72")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+            let task = TaskRecord(title: "Added elsewhere")
+            let changes = try! rows(for: Workspace(tasks: [task]))
+            let first = Self.uploads.withLock { uploads in
+                guard uploads[url.host!] == nil else { return false }
+                uploads[url.host!] = Upload(staged: "[]", committed: changes)
+                return true
+            }
+            response = (first ? 200 : 503, "")
         case "snapshot", "changes":
             let changes = Self.uploads.withLock { $0[url.host!]?.committed } ?? "[]"
-            let page = #"{"mode":"\#(url.lastPathComponent)","scope":{"type":"personal"},"readId":"00000000-0000-0000-0000-000000000001","generation":"00000000-0000-0000-0000-000000000002","through":"2","cursor":"cursor","pageIndex":0,"nextPage":null,"changes":\#(changes),"metadata":[]}"#
+            let through = mode == "live" && changes == "[]" ? "1" : "2"
+            let page = #"{"mode":"\#(url.lastPathComponent)","scope":{"type":"personal"},"readId":"00000000-0000-0000-0000-000000000001","generation":"00000000-0000-0000-0000-000000000002","through":"\#(through)","cursor":"cursor","pageIndex":0,"nextPage":null,"changes":\#(changes),"metadata":[]}"#
             response = (mode == "locked" ? 401 : mode == "broken" ? 503 : 200, page)
         case "uploads" where mode == "head":
             response = (409, #"{"error":{"code":"structural_conflict"}}"#)
@@ -316,6 +333,19 @@ final class AccountLifecycleTests: XCTestCase {
                 XCTAssertTrue(model.accountIssue?.contains(message) == true)
                 XCTAssertEqual(model.signedIn, mode != "locked")
             }
+        }
+    }
+
+    func testLongPollRefresh() async throws {
+        try await fixture("live") { model, _ in
+            XCTAssertEqual(model.workspace, Workspace())
+            let observation = Task { await model.watchChanges() }
+            for _ in 0..<100 where model.workspace?.tasks.isEmpty == true {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            observation.cancel()
+            await observation.value
+            XCTAssertEqual(model.workspace?.tasks.first?.title, "Added elsewhere")
         }
     }
 

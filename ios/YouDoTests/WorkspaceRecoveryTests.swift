@@ -10,6 +10,12 @@ private final class RecoveryProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url, let client else { return }
+        // Exercise the foreground timer without live signals.
+        if url.lastPathComponent == "wait" {
+            client.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+
         let page = #"{"mode":"\#(url.lastPathComponent)","scope":{"type":"personal"},"readId":"\#(UUID())","generation":"00000000-0000-0000-0000-000000000002","through":"1","cursor":"cursor","pageIndex":0,"nextPage":null,"changes":[],"metadata":[]}"#
         let data = Data(page.utf8)
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
@@ -62,6 +68,27 @@ final class WorkspaceRecoveryTests: XCTestCase {
         XCTFail("Workspace sync timed out")
     }
 
+    func testForegroundPolling() async throws {
+        try await withAccount { model, _ in
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            let content = WorkspaceContent(model: model, notifications: ReminderDelegate(),
+                                           navigation: WorkspaceNavigation(selection: "today"), started: .constant(true))
+            let host = UIHostingController(rootView: content.environment(\.scenePhase, .inactive))
+            window.rootViewController = host
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await waitUntil { model.workspace != nil }
+
+            // Launch inactive, then leave the list open past the first refresh.
+            let launch = model.now
+            host.rootView = content.environment(\.scenePhase, .active)
+            try await waitUntil { model.now > launch }
+            let activation = model.now
+            try await Task.sleep(for: .seconds(17))
+            XCTAssertGreaterThan(model.now, activation)
+        }
+    }
 }
 
 extension WorkspaceRecoveryTests {

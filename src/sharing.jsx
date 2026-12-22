@@ -1,3 +1,4 @@
+import { watchAccount } from './sync/live.js';
 import { browserOp, serverError, siteFetch } from './telemetry.js';
 import { appStorageKey, appPath } from './app-path.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -79,9 +80,9 @@ export function useShares(account) {
   useEffect(() => {
     if (!account) return;
     refresh();
-    const timer = setInterval(refresh, 10000);
+    const unwatch = watchAccount(account, refresh);
     window.addEventListener('focus', refresh);
-    return () => { sequence.current++; clearInterval(timer); window.removeEventListener('focus', refresh); };
+    return () => { sequence.current++; unwatch(); window.removeEventListener('focus', refresh); };
   }, [account, refresh]);
   return { shares, refresh, error: error?.message, requestId: error?.requestId };
 }
