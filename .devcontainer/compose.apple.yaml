@@ -1,0 +1,9 @@
+services:
+  workspace:
+    environment:
+      YOUDO_APPLE_PRIVATE_KEY_PATH: /run/secrets/apple-signin.p8
+    secrets:
+      - apple-signin.p8
+secrets:
+  apple-signin.p8:
+    file: ${HOME}/.config/youdo-local/apple-signin.p8

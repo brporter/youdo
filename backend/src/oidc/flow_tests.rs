@@ -23,7 +23,10 @@ fn provider(name: &'static str, tenant: Option<&str>) -> OidcResult<Provider> {
         name,
         "https://youdo.example/brporter",
         Some("client".into()),
-        Some("secret".into()),
+        Some(Credentials::Static(
+            ClientSecret::new("secret".into()),
+            Some(ClientSecret::new("secret".into())),
+        )),
         tenant.map(str::to_owned),
     )
     .and_then(|p| p.ok_or("expected provider"))
@@ -36,7 +39,16 @@ fn config_requires_complete_credentials_and_limits_authorities() {
             .unwrap()
             .is_none()
     );
-    assert!(Provider::configured("google", "", None, Some("s".into()), None).is_err());
+    assert!(
+        Provider::configured(
+            "google",
+            "",
+            None,
+            Some(Credentials::Static(ClientSecret::new("s".into()), None)),
+            None
+        )
+        .is_err()
+    );
     assert!(provider("unknown", None).is_err());
     assert!(provider("microsoft", Some("bad")).is_err());
     for name in ["apple", "google", "microsoft"] {
@@ -51,6 +63,53 @@ fn config_requires_complete_credentials_and_limits_authorities() {
     for token in ["", "a.%.c", "a.e30.c"] {
         assert!(microsoft_issuer(token, "common").is_err());
     }
+}
+
+fn signed_apple() -> Provider {
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+
+    let key = EcdsaKeyPair::generate_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        &ring::rand::SystemRandom::new(),
+    )
+    .unwrap();
+    let path = std::env::temp_dir().join(format!("apple-flow-{}.p8", std::process::id()));
+    std::fs::File::create_new(&path).unwrap();
+    std::fs::write(
+        &path,
+        pem_rfc7468::encode_string("PRIVATE KEY", pem_rfc7468::LineEnding::LF, key.as_ref())
+            .unwrap(),
+    )
+    .unwrap();
+    let provider = Provider::from_settings("apple", "https://youdo.example", |name| {
+        Some(
+            match name {
+                "CLIENT_ID" => "web",
+                "IOS_CLIENT_ID" => "ios",
+                "TEAM_ID" => "TESTTEAM01",
+                "KEY_ID" => "TESTKEY001",
+                "PRIVATE_KEY_PATH" => path.to_str().unwrap(),
+                _ => "legacy",
+            }
+            .into(),
+        )
+    })
+    .unwrap()
+    .unwrap();
+    std::fs::remove_file(path).unwrap();
+    provider
+}
+
+fn check_credentials(fields: &HashMap<String, String>, id: &str) {
+    assert_eq!(fields["client_id"], id);
+    if id == "client" {
+        assert_eq!(fields["client_secret"], "secret");
+        return;
+    }
+
+    let claims = fields["client_secret"].split('.').nth(1).unwrap();
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap();
+    assert_eq!(claims["sub"], id);
 }
 
 #[sqlx::test]
@@ -84,8 +143,12 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
             } else {
                 "subject"
             };
-            assert_eq!(fields["client_id"], "client");
-            assert_eq!(fields["client_secret"], "secret");
+            let id = match fields["code"].as_str() {
+                "web" => "web",
+                "ios" => "ios",
+                _ => "client",
+            };
+            check_credentials(&fields, id);
             if !fields.contains_key("redirect_uri")
                 || fields["redirect_uri"].ends_with("/apple/callback")
             {
@@ -96,7 +159,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
             let now = chrono::DateTime::from(std::time::SystemTime::now());
             let claims = CoreIdTokenClaims::new(
                 IssuerUrl::new(token_issuer).unwrap(),
-                vec![Audience::new("client".into())],
+                vec![Audience::new(id.into())],
                 now + chrono::Duration::minutes(5),
                 now,
                 StandardClaims::new(SubjectIdentifier::new(subject.into()))
@@ -117,6 +180,9 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
             .unwrap();
             let mut response =
                 json!({"access_token":"test","token_type":"Bearer","id_token":token.to_string()});
+            if id != "client" {
+                response["refresh_token"] = json!(id);
+            }
             if fields["code"] == "with-refresh" {
                 response["refresh_token"] = json!("fresh");
             }
@@ -139,8 +205,11 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         .route(
             "/revoke",
             post(async |Form(fields): Form<HashMap<String, String>>| {
-                assert_eq!(fields["client_id"], "client");
-                assert_eq!(fields["client_secret"], "secret");
+                if matches!(fields["token"].as_str(), "ios" | "web") {
+                    check_credentials(&fields, &fields["token"]);
+                    return StatusCode::OK;
+                }
+                check_credentials(&fields, "client");
                 match fields["token_type_hint"].as_str() {
                     "refresh_token" => {
                         assert_eq!(fields["token"], "fresh");
@@ -155,6 +224,22 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
             }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let mut signed = signed_apple();
+    signed.issuer = issuer.clone();
+    signed.apple_revocation_url = format!("{issuer}/revoke");
+    let web = signed
+        .verify("web".into(), String::new(), None, true)
+        .await
+        .unwrap();
+    let app = signed
+        .verify_app("ios".into(), String::new())
+        .await
+        .unwrap();
+    for identity in [web, app] {
+        assert!(signed.revoke_apple_token(identity.revocation_token).await);
+    }
+    assert!(!signed.revoke_apple_token(None).await);
+
     let mut google = provider("google", None).unwrap();
     google.issuer = issuer.clone();
     let mut apple = provider("apple", None).unwrap();
@@ -205,7 +290,6 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         Some("ID token has an empty subject")
     );
     apple.ios_id = Some(ClientId::new("client".into()));
-    apple.ios_secret = Some(ClientSecret::new("secret".into()));
     google.ios_id = Some(ClientId::new("another".into()));
     for provider in [&google, &microsoft] {
         assert!(

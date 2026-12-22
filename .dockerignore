@@ -13,3 +13,4 @@
 !backend/migrations/**
 !backend/src/
 !backend/src/**
+**/*.p8

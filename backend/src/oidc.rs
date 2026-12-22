@@ -1,3 +1,4 @@
+mod apple;
 use crate::telemetry;
 use std::{
     env,
@@ -64,9 +65,34 @@ pub struct VerifiedIdentity {
     pub revocation_token: Option<AppleRevocationToken>,
 }
 
-pub enum AppleRevocationToken {
-    Access(String),
-    Refresh(String),
+pub struct AppleRevocationToken {
+    client: Registration,
+    kind: &'static str,
+    value: String,
+}
+
+impl AppleRevocationToken {
+    fn new(client: Registration, response: &openidconnect::core::CoreTokenResponse) -> Self {
+        let (kind, value) = match response.refresh_token() {
+            Some(token) => ("refresh_token", token.secret()),
+            None => ("access_token", response.access_token().secret()),
+        };
+        Self {
+            client,
+            kind,
+            value: value.clone(),
+        }
+    }
+}
+
+enum Registration {
+    Web,
+    Ios,
+}
+
+enum Credentials {
+    Static(ClientSecret, Option<ClientSecret>),
+    Signed(apple::Signer),
 }
 
 struct Metadata {
@@ -87,43 +113,66 @@ pub struct Provider {
     issuer: String,
     tenant_template: bool,
     id: ClientId,
-    secret: ClientSecret,
+    credentials: Credentials,
     redirect: RedirectUrl,
     http: reqwest::Client,
     metadata: Mutex<Option<Metadata>>,
     apple_revocation_url: String,
     ios_id: Option<ClientId>,
-    ios_secret: Option<ClientSecret>,
 }
 
 impl Provider {
     pub fn from_env(name: &'static str, origin: &str) -> OidcResult<Option<Self>> {
         let prefix = format!("YOUDO_{}", name.to_uppercase());
-        let id = env::var(format!("{prefix}_CLIENT_ID"))
-            .ok()
-            .filter(|s| !s.is_empty());
-        let secret = env::var(format!("{prefix}_CLIENT_SECRET"))
-            .ok()
-            .filter(|s| !s.is_empty());
+        Self::from_settings(name, origin, |suffix| {
+            env::var(format!("{prefix}_{suffix}"))
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+    }
+
+    fn from_settings(
+        name: &'static str,
+        origin: &str,
+        setting: impl Fn(&str) -> Option<String>,
+    ) -> OidcResult<Option<Self>> {
+        let id = setting("CLIENT_ID");
+        let ios_id = setting("IOS_CLIENT_ID");
+        let ios_secret = setting("IOS_CLIENT_SECRET").map(ClientSecret::new);
+        let signer = if name == "apple" {
+            apple::Signer::load(
+                setting("TEAM_ID"),
+                setting("KEY_ID"),
+                setting("PRIVATE_KEY_PATH"),
+                id.as_deref(),
+                ios_id.as_deref(),
+            )?
+        } else {
+            None
+        };
+
+        let credentials = if let Some(signer) = signer {
+            Some(Credentials::Signed(signer))
+        } else {
+            if name == "apple" && (ios_id.is_some() || ios_secret.is_some()) {
+                ios_id.as_ref().ok_or("missing YOUDO_APPLE_IOS_CLIENT_ID")?;
+                ios_secret
+                    .as_ref()
+                    .ok_or("Apple iOS requires YOUDO_APPLE_IOS_CLIENT_SECRET")?;
+                id.as_ref().ok_or("missing YOUDO_APPLE_CLIENT_ID")?;
+            }
+            setting("CLIENT_SECRET")
+                .map(|secret| Credentials::Static(ClientSecret::new(secret), ios_secret))
+        };
         let mut configured = Self::configured(
             name,
             origin,
             id,
-            secret,
+            credentials,
             env::var("YOUDO_MICROSOFT_TENANT").ok(),
         )?;
         if let Some(provider) = configured.as_mut() {
-            provider.ios_id = env::var(format!("{prefix}_IOS_CLIENT_ID"))
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(ClientId::new);
-            provider.ios_secret = env::var(format!("{prefix}_IOS_CLIENT_SECRET"))
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(ClientSecret::new);
-            if name == "apple" && provider.ios_id.is_some() != provider.ios_secret.is_some() {
-                return Err("Apple iOS requires both client ID and secret");
-            }
+            provider.ios_id = ios_id.map(ClientId::new);
             if name == "microsoft"
                 && provider
                     .ios_id
@@ -146,7 +195,10 @@ impl Provider {
             name,
             "https://youdo.test",
             Some("test-client".into()),
-            Some("test-secret".into()),
+            Some(Credentials::Static(
+                ClientSecret::new("test-secret".into()),
+                None,
+            )),
             None,
         )
         .unwrap()
@@ -157,10 +209,10 @@ impl Provider {
         name: &'static str,
         origin: &str,
         id: Option<String>,
-        secret: Option<String>,
+        credentials: Option<Credentials>,
         tenant: Option<String>,
     ) -> OidcResult<Option<Self>> {
-        let (id, secret) = match (id, secret) {
+        let (id, credentials) = match (id, credentials) {
             (None, None) => return Ok(None),
             (Some(id), Some(secret)) => (id, secret),
             _ => return Err("provider requires both a client ID and a client secret"),
@@ -177,7 +229,7 @@ impl Provider {
                 (format!("{MS_HOST}/{tenant}/v2.0"), flexible)
             }
             "google" => ("https://accounts.google.com".into(), false),
-            "apple" => ("https://appleid.apple.com".into(), false),
+            "apple" => (apple::ISSUER.into(), false),
             _ => return Err("unknown provider"),
         };
         let redirect = RedirectUrl::new(format!("{origin}/auth/{name}/callback"))
@@ -192,12 +244,11 @@ impl Provider {
             issuer,
             tenant_template,
             id: ClientId::new(id),
-            secret: ClientSecret::new(secret),
+            credentials,
             redirect,
             http,
             metadata: Mutex::new(None),
             ios_id: None,
-            ios_secret: None,
             apple_revocation_url: "https://appleid.apple.com/auth/revoke".into(),
         }))
     }
@@ -263,19 +314,33 @@ impl Provider {
         Ok((provider, microsoft_keys))
     }
 
-    fn client(&self, metadata: CoreProviderMetadata, exchange: bool) -> Client {
-        CoreClient::from_provider_metadata(
-            metadata,
-            self.id.clone(),
-            exchange.then(|| self.secret.clone()),
-        )
-        .set_auth_type(AuthType::RequestBody)
-        .set_redirect_uri(self.redirect.clone())
+    async fn credential(
+        &self,
+        registration: Registration,
+    ) -> OidcResult<(&ClientId, ClientSecret)> {
+        let id = match registration {
+            Registration::Web => &self.id,
+            Registration::Ios => self.ios_id.as_ref().ok_or("missing iOS client")?,
+        };
+        let secret = match &self.credentials {
+            Credentials::Signed(signer) => signer.secret(id).await?,
+            Credentials::Static(web, ios) => match registration {
+                Registration::Web => web.clone(),
+                Registration::Ios => ios.clone().ok_or("missing iOS secret")?,
+            },
+        };
+        Ok((id, secret))
+    }
+
+    fn client(&self, metadata: CoreProviderMetadata, secret: Option<ClientSecret>) -> Client {
+        CoreClient::from_provider_metadata(metadata, self.id.clone(), secret)
+            .set_auth_type(AuthType::RequestBody)
+            .set_redirect_uri(self.redirect.clone())
     }
 
     pub async fn authorize(&self, reauthenticate: bool) -> OidcResult<Authorization> {
         let (metadata, _) = self.metadata().await?;
-        let client = self.client(metadata, false);
+        let client = self.client(metadata, None);
         let mut request = client.authorize_url(
             CoreAuthenticationFlow::AuthorizationCode,
             CsrfToken::new_random,
@@ -317,7 +382,8 @@ impl Provider {
         deleting: bool,
     ) -> OidcResult<VerifiedIdentity> {
         let (metadata, keys) = self.metadata().await?;
-        let exchange_client = self.client(metadata.clone(), true);
+        let (_, secret) = self.credential(Registration::Web).await?;
+        let exchange_client = self.client(metadata.clone(), Some(secret));
         let mut request = exchange_client
             .exchange_code(AuthorizationCode::new(code))
             .map_err(|_| "provider lacks a token endpoint")?;
@@ -329,13 +395,8 @@ impl Provider {
             .map_err(|_| "code exchange failed")?;
         telemetry::local("oidc.verify", || {
             let token = response.id_token().ok_or("provider returned no ID token")?;
-            let revocation_token =
-                (deleting && self.name == "apple").then(|| match response.refresh_token() {
-                    Some(token) => AppleRevocationToken::Refresh(token.secret().to_owned()),
-                    None => {
-                        AppleRevocationToken::Access(response.access_token().secret().to_owned())
-                    }
-                });
+            let revocation_token = (deleting && self.name == "apple")
+                .then(|| AppleRevocationToken::new(Registration::Web, &response));
             self.validate_token(
                 token,
                 metadata,
@@ -353,15 +414,13 @@ impl Provider {
         nonce: String,
     ) -> OidcResult<VerifiedIdentity> {
         let (metadata, keys) = self.metadata().await?;
-        let (token, flow) = match self.name {
+        let (token, flow, revocation) = match self.name {
             "apple" => {
                 // Native codes use the bundle ID and have no redirect URI.
-                let client = CoreClient::from_provider_metadata(
-                    metadata.clone(),
-                    self.ios_id.clone().ok_or("missing iOS client")?,
-                    self.ios_secret.clone(),
-                )
-                .set_auth_type(AuthType::RequestBody);
+                let (id, secret) = self.credential(Registration::Ios).await?;
+                let client =
+                    CoreClient::from_provider_metadata(metadata.clone(), id.clone(), Some(secret))
+                        .set_auth_type(AuthType::RequestBody);
                 let response = client
                     .exchange_code(AuthorizationCode::new(proof))
                     .map_err(|_| "missing endpoint")?
@@ -371,18 +430,21 @@ impl Provider {
                 (
                     response.id_token().ok_or("missing Apple ID token")?.clone(),
                     LoginAudience::AppleApp,
+                    Some(AppleRevocationToken::new(Registration::Ios, &response)),
                 )
             }
             "google" => (
                 proof.parse().map_err(|_| "invalid Google token")?,
                 LoginAudience::GoogleApp,
+                None,
             ),
             _ => (
                 proof.parse().map_err(|_| "invalid Microsoft token")?,
                 LoginAudience::MicrosoftApp,
+                None,
             ),
         };
-        self.validate_token(&token, metadata, keys, nonce, flow, None)
+        self.validate_token(&token, metadata, keys, nonce, flow, revocation)
     }
 
     fn validate_token(
@@ -439,20 +501,19 @@ impl Provider {
     }
 
     pub async fn revoke_apple_token(&self, token: Option<AppleRevocationToken>) -> bool {
-        let (kind, value) = match token {
-            Some(AppleRevocationToken::Access(value)) => ("access_token", value),
-            Some(AppleRevocationToken::Refresh(value)) => ("refresh_token", value),
-            None => return false,
+        let Some(token) = token else {
+            return false;
         };
         telemetry::client("oidc.revoke", async {
+            let (id, secret) = self.credential(token.client).await.map_err(|_| ())?;
             self.http
                 .post(&self.apple_revocation_url)
                 .timeout(Duration::from_secs(5))
                 .form(&[
-                    ("client_id", self.id.as_str()),
-                    ("client_secret", self.secret.secret()),
-                    ("token", value.as_str()),
-                    ("token_type_hint", kind),
+                    ("client_id", id.as_str()),
+                    ("client_secret", secret.secret()),
+                    ("token", token.value.as_str()),
+                    ("token_type_hint", token.kind),
                 ])
                 .send()
                 .await

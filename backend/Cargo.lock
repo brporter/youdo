@@ -3495,6 +3495,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "pem-rfc7468 0.7.0",
  "reqwest 0.12.28",
  "ring",
  "rsa",
