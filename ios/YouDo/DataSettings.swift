@@ -139,7 +139,7 @@ struct DataSettingsForm: View {
             }
         }
         .confirmationDialog("Sign out?", isPresented: $state.showSignOut) {
-            signOutActions(pending: model.hasPendingEdits)
+            signOutActions(model.hasPendingEdits ? .pending : .synced)
         } message: {
             Text(model.hasPendingEdits
                  ? "Some edits are still waiting to sync. Edits the server already received may appear on other devices."
@@ -166,11 +166,13 @@ struct DataSettingsForm: View {
 
     func confirmSignOut() { state.showSignOut = true }
     func signOut() { Task { await model.signOut() } }
-    func discardAndSignOut() { Task { await model.signOut(discardPending: true) } }
+    func discardAndSignOut() { Task { await model.signOut(pendingEdits: .discard) } }
 
-    @ViewBuilder func signOutActions(pending: Bool) -> some View {
+    enum EditState { case pending, synced }
+
+    @ViewBuilder func signOutActions(_ edits: EditState) -> some View {
         Button("Sign out", action: signOut)
-        if pending {
+        if edits == .pending {
             Button("Stay signed in and sync", action: model.scheduleSync)
             Button("Discard local edits and sign out", role: .destructive, action: discardAndSignOut)
         }
@@ -179,7 +181,7 @@ struct DataSettingsForm: View {
     var loadDeviceTasks: @MainActor @Sendable () async -> Void {
         {
             guard model.signedIn else { return }
-            state.deviceCopy = try? GuestStore.open(account: deviceAccount).load()
+            state.deviceCopy = try? WorkspaceDatabase.open(account: deviceAccount).load()
         }
     }
 
@@ -209,6 +211,6 @@ struct DataSettingsForm: View {
 
     var requestDeletion: () -> Void { { state.confirmDeletion = true } }
     var checkStatus: () -> Void { { Task { await model.checkDeletion() } } }
-    var continueDeletion: () -> Void { { Task { await model.checkDeletion(reauthenticate: true) } } }
+    var continueDeletion: () -> Void { { Task { await model.checkDeletion(check: .verify) } } }
     var deleteAccount: () -> Void { { Task { await model.deleteAccount() } } }
 }

@@ -56,7 +56,7 @@ h1, h2 { margin: 0; }
 }
 .button.primary { color: white; background: var(--teal); }
 .button.primary:hover { background: #06483f; }
-.button.primary:disabled { color: #52646a; background: #e7eded; }
+.button.primary:disabled { color: var(--muted); background: #e7eded; }
 .button.secondary, .sort-field { border-color: var(--line); background: var(--surface); color: #2f454a; }
 .button.secondary:hover, .icon-button:hover, .icon-button[aria-expanded=true], .sort-field:hover {
   background: var(--tint); color: var(--teal);

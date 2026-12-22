@@ -9,15 +9,15 @@ export function isWorkspace(data) {
 function validRecords(items, validRecord) {
   const ids = new Set();
   return Array.isArray(items) && items.every(item => {
-    if (!item || typeof item.id !== 'string' || !idPattern.test(item.id) || ids.has(item.id) || !validRecord(item)) return false;
+    if (!item || typeof item.id !== 'string' || !idPattern.test(item.id) || ids.has(item.id) || !validRecord(item)) { return false; }
     ids.add(item.id);
     return true;
   });
 }
 
 function validDate(value) {
-  if (value === '') return true;
-  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  if (value === '') { return true; }
+  return typeof value === 'string' && !value.startsWith('0000-') && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
     !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().startsWith(value + 'T');
 }
 
@@ -31,16 +31,16 @@ export function parseWorkspaceBackup(raw) {
   return validateWorkspace(JSON.parse(raw));
 }
 
-export function validateWorkspace(value) {
-  if (!isWorkspace(value)) throw new Error('Choose a YouDo workspace backup.');
+export function validateWorkspace(value, shareId) {
+  if (!isWorkspace(value)) { throw new Error('Choose a YouDo workspace backup.'); }
   const { tasks, lists, groups } = value;
-  if (!validRecords(groups, group => textPresent(group.name))) throw new Error('The backup has invalid groups.');
+  if (!validRecords(groups, group => textPresent(group.name))) { throw new Error('The backup has invalid groups.'); }
   const groupIndex = new Set(groups.map(group => group.id));
   if (!validRecords(lists, list => textPresent(list.name) && !reserved.includes(list.id) &&
     (list.groupId === '' || groupIndex.has(list.groupId)) &&
-    ['manual', 'date', 'priority', 'title'].includes(list.sort))) throw new Error('The backup has invalid lists.');
+    ['manual', 'date', 'priority', 'title'].includes(list.sort))) { throw new Error('The backup has invalid lists.'); }
   const listIndex = new Set(lists.map(list => list.id));
-  if (!validRecords(tasks, task => textPresent(task.title) && (task.listId === INBOX || listIndex.has(task.listId)) &&
+  if (!validRecords(tasks, task => textPresent(task.title) && (shareId ? typeof task.listId === 'string' && idPattern.test(task.listId) : task.listId === INBOX || listIndex.has(task.listId)) &&
     validDate(task.due) && validDate(task.selectedDate) &&
     ['', 'daily', 'weekdays', 'weekly', 'monthly'].includes(task.repeat) && (!task.repeat || task.due) &&
     validTimestamp(task.reminder) && validTimestamp(task.completedAt) &&

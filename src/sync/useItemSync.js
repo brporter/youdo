@@ -8,7 +8,7 @@ export function useItemSync(account, shareId, transfers, onExpired, onRevoked) {
   const ref = useRef(null);
   const [state, setState] = useState(null);
   useEffect(() => {
-    if (!account) return;
+    if (!account) { return; }
     const controller = new AbortController();
     const wake = () => { void ref.current?.wake(); };
     createRunner({
@@ -20,16 +20,16 @@ export function useItemSync(account, shareId, transfers, onExpired, onRevoked) {
         wake();
       }
     }).catch(() => {
-      if (!controller.signal.aborted) setState({
+      if (!controller.signal.aborted) { setState({
         status: { kind: 'error', message: 'Couldn’t open your saved workspace. Export a copy before clearing browser data.' },
-      });
+      }); }
     });
     const unwatch = watchAccount(account, wake, () => {
       void ref.current?.wake(document.hidden ? 'hidden' : 'visible');
     });
     window.addEventListener('online', wake);
     window.addEventListener('focus', wake);
-    const visible = () => { if (!document.hidden) wake(); };
+    const visible = () => { if (!document.hidden) { wake(); } };
     document.addEventListener('visibilitychange', visible);
     return () => {
       unwatch();

@@ -3,7 +3,7 @@ use axum::Extension;
 
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn deletion_checks_reauthenticated_identity_and_leaves_a_receipt(pool: PgPool) {
+async fn deletion_identity_and_receipt(pool: PgPool) {
     sqlx::query("INSERT INTO accounts(provider,issuer,subject) VALUES ('microsoft','issuer','owner'),('apple','issuer','other')")
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO account_workspaces(account_id) VALUES (1),(2)")

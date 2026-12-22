@@ -1,3 +1,4 @@
+use super::protocol::Presence;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
@@ -128,11 +129,11 @@ async fn index_change(
     kind: Kind,
     id: &str,
     version: i64,
-    removed: bool,
+    presence: Presence,
 ) -> Result<()> {
     crate::telemetry::query("db.workspace.index_change", sqlx::query("INSERT INTO workspace_changes(owner_id,kind,id,revision,deleted) VALUES($1,$2,$3,$4,$5)
         ON CONFLICT(owner_id,kind,id) DO UPDATE SET revision=EXCLUDED.revision,deleted=EXCLUDED.deleted,changed_at=now()")
-        .bind(owner).bind(kind.name()).bind(id).bind(version).bind(removed).execute(db)).await?;
+        .bind(owner).bind(kind.name()).bind(id).bind(version).bind(presence == Presence::Deleted).execute(db)).await?;
     Ok(())
 }
 
@@ -142,7 +143,7 @@ async fn list_change(
     list: &str,
     id: &str,
     version: i64,
-    removed: bool,
+    presence: Presence,
 ) -> Result<()> {
     if list != "inbox" {
         crate::telemetry::query(
@@ -158,7 +159,7 @@ async fn list_change(
         .await?;
         crate::telemetry::query("db.list.index_change", sqlx::query("INSERT INTO list_changes(owner_id,list_id,task_id,revision,removed) VALUES($1,$2,$3,$4,$5)
             ON CONFLICT(owner_id,list_id,task_id) DO UPDATE SET revision=EXCLUDED.revision,removed=EXCLUDED.removed,changed_at=now()")
-            .bind(owner).bind(list).bind(id).bind(version).bind(removed).execute(db)).await?;
+            .bind(owner).bind(list).bind(id).bind(version).bind(presence == Presence::Deleted).execute(db)).await?;
     }
     Ok(())
 }
@@ -265,7 +266,15 @@ pub(super) async fn persist(
         )
         .await?;
     }
-    index_change(db, owner, kind, id, version, after.is_none()).await?;
+    index_change(
+        db,
+        owner,
+        kind,
+        id,
+        version,
+        Presence::from(after.is_none()),
+    )
+    .await?;
 
     if old_scope != new_scope
         || before
@@ -284,10 +293,10 @@ pub(super) async fn persist(
         let old_list = old_scope.map(|(id, _)| id);
         let new_list = new_scope.map(|(id, _)| id);
         if let Some(list) = old_list.filter(|list| Some(*list) != new_list) {
-            list_change(db, owner, list, id, version, true).await?;
+            list_change(db, owner, list, id, version, Presence::Deleted).await?;
         }
         if let Some(list) = new_list {
-            list_change(db, owner, list, id, version, false).await?;
+            list_change(db, owner, list, id, version, Presence::Present).await?;
         }
         if old_list != new_list {
             let predecessors: Vec<(String, String)> = crate::telemetry::query(
@@ -307,8 +316,8 @@ pub(super) async fn persist(
             .await?;
             crate::telemetry::bulk("sync.predecessors", predecessors.len(), async {
                 for (id, list) in predecessors {
-                    list_change(db, owner, &list, &id, version, false).await?;
-                    index_change(db, owner, Kind::Task, &id, version, false).await?;
+                    list_change(db, owner, &list, &id, version, Presence::Present).await?;
+                    index_change(db, owner, Kind::Task, &id, version, Presence::Present).await?;
                 }
                 Ok::<_, super::protocol::ApiError>(())
             })
@@ -335,4 +344,16 @@ pub(super) async fn retired(
         .fetch_optional(db),
     )
     .await?)
+}
+
+pub(crate) async fn normalized_catalog(
+    db: &mut PgConnection,
+    actor: i64,
+) -> std::result::Result<Vec<Value>, sqlx::Error> {
+    crate::telemetry::fetch("db.share.catalog", sqlx::query_scalar("SELECT jsonb_build_object('id',s.id::text,'listId',s.list_id,
+        'name',l.value->>'name','sort',l.value->>'sort','owned',s.owner_id=$1,
+        'email',CASE WHEN s.owner_id=$1 THEN s.email END,'pending',s.recipient_id IS NULL)
+        FROM list_shares s JOIN workspace_lists l ON (l.owner_id,l.id)=(s.owner_id,s.list_id)
+        WHERE (s.owner_id=$1 OR s.recipient_id=$1) AND (s.recipient_id IS NOT NULL OR s.expires_at>now())
+        ORDER BY s.id").bind(actor).fetch_all(db)).await
 }

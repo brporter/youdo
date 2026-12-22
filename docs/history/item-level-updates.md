@@ -1,6 +1,6 @@
 # Item-level updates and incremental sync for YouDo
 
-**Status** Proposed implementation plan for the Rust API, PostgreSQL, browser and native iOS clients. This document describes work to build. The current clients still sync whole workspaces.
+> Historical design. Both clients now use item sync. See [testing](../../TESTING.md) for current checks.
 
 ## 1. Outcome and scope
 
@@ -31,15 +31,15 @@ Start from the working tree containing the iOS app, native sessions, account del
 
 | Area | Starting points | Behavior to preserve or replace |
 | --- | --- | --- |
-| Rust server | [main.rs](../backend/src/main.rs), [workspace.rs](../backend/src/workspace.rs) | GET and PUT `/api/workspace`, global `baseRevision`, 1,500,000-byte request limit, legacy claim, validators, response headers, health and readiness |
-| Database | [0001](../backend/migrations/0001_workspace.sql), [0002](../backend/migrations/0002_accounts.sql), [0003](../backend/migrations/0003_list_shares.sql), [0004](../backend/migrations/0004_native_sessions.sql), [0005](../backend/migrations/0005_account_deletion.sql) | Singleton legacy document, account document, share cleanup trigger, browser and native credentials, deletion receipts |
-| Identity | [auth.rs](../backend/src/auth.rs), [native.rs](../backend/src/auth/native.rs), [deletion.rs](../backend/src/auth/deletion.rs) | Account creation initializes a workspace. Browser origin and account checks differ from native bearer authentication. Deletion also handles claimed legacy data. |
-| Sharing | [sharing.rs](../backend/src/sharing.rs), [sharing.jsx](../src/sharing.jsx) | Catalog, invitation, acceptance, revocation, projected task arrays, hidden recurrence links, owner and recipient permissions |
-| Browser persistence | [tasks.js](../src/tasks.js), [main.jsx](../src/main.jsx), [sync.js](../src/sync.js), [useSync.js](../src/useSync.js) | Synchronous localStorage document, baseline, guest transfer, undo, reconciliation, account switches, 450 ms debounce and 10 s polling |
-| Browser paths and editing | [app-path.js](../src/app-path.js), [panels.jsx](../src/panels.jsx), [validation.js](../src/validation.js) | Application path and storage namespace, step editing, import/export, legacy claim, validation |
-| iOS | [AccountService.swift](../ios/YouDo/AccountService.swift), [YouDoApp.swift](../ios/YouDo/YouDoApp.swift), [GuestStore.swift](../ios/YouDo/GuestStore.swift) | Full-snapshot read and save, protected SQLite blob, Keychain identity, pendingWorkspace, lifecycle, reminders and cancellation |
-| iOS model | [Workspace.swift](../ios/YouDo/Workspace.swift), [WorkspaceMerge.swift](../ios/YouDo/WorkspaceMerge.swift), [GuestTransfer.swift](../ios/YouDo/GuestTransfer.swift) | Calendar math, ordering, legacy three-way merge, deterministic guest copies |
-| Product and verification | [DESIGN.md](../DESIGN.md), [TESTING.md](../TESTING.md), [iOS plan](ios-app.md), [CI](../.github/workflows/deploy.yml) | Task behavior, UI language, accessibility, tests, release constraints |
+| Rust server | [main.rs](../../backend/src/main.rs), [workspace.rs](../../backend/src/workspace.rs) | GET and PUT `/api/workspace`, global `baseRevision`, 1,500,000-byte request limit, legacy claim, validators, response headers, health and readiness |
+| Database | [0001](../../backend/migrations/0001_workspace.sql), [0002](../../backend/migrations/0002_accounts.sql), [0003](../../backend/migrations/0003_list_shares.sql), [0004](../../backend/migrations/0004_native_sessions.sql), [0005](../../backend/migrations/0005_account_deletion.sql) | Singleton legacy document, account document, share cleanup trigger, browser and native credentials, deletion receipts |
+| Identity | [auth.rs](../../backend/src/auth.rs), [native.rs](../../backend/src/auth/native.rs), [deletion.rs](../../backend/src/auth/deletion.rs) | Account creation initializes a workspace. Browser origin and account checks differ from native bearer authentication. Deletion also handles claimed legacy data. |
+| Sharing | [sharing.rs](../../backend/src/sharing.rs), [sharing.jsx](../../src/sharing.jsx) | Catalog, invitation, acceptance, revocation, projected task arrays, hidden recurrence links, owner and recipient permissions |
+| Browser persistence | [tasks.js](../../src/tasks.js), [main.jsx](../../src/main.jsx), [sync.js](../../src/sync.js), [useSync.js](../../src/useSync.js) | Synchronous localStorage document, baseline, guest transfer, undo, reconciliation, account switches, 450 ms debounce and 10 s polling |
+| Browser paths and editing | [app-path.js](../../src/app-path.js), [panels.jsx](../../src/panels.jsx), [validation.js](../../src/validation.js) | Application path and storage namespace, step editing, import/export, legacy claim, validation |
+| iOS | [AccountService.swift](../../ios/YouDo/AccountService.swift), [YouDoApp.swift](../../ios/YouDo/YouDoApp.swift), [GuestStore.swift](../../ios/YouDo/GuestStore.swift) | Full-snapshot read and save, protected SQLite blob, Keychain identity, pendingWorkspace, lifecycle, reminders and cancellation |
+| iOS model | [Workspace.swift](../../ios/YouDo/Workspace.swift), [WorkspaceMerge.swift](../../ios/YouDo/WorkspaceMerge.swift), [GuestTransfer.swift](../../ios/YouDo/GuestTransfer.swift) | Calendar math, ordering, legacy three-way merge, deterministic guest copies |
+| Product and verification | [DESIGN.md](../../DESIGN.md), [TESTING.md](../../TESTING.md), [iOS plan](ios-app.md), [CI](../../.github/workflows/deploy.yml) | Task behavior, UI language, accessibility, tests, release constraints |
 
 Before coding, capture a baseline trace for initial load, idle poll, completion, reorder, recurrence and collaborator edit. Count encoded request and response bytes, database rows read and written, browser storage calls and SQLite bytes written. Use synthetic data. Record where a large save hits the old limit. The old flow reads the full document, writes the full document when changed, and returns it again on success. Optimizing only the upload leaves two large reads.
 
@@ -510,7 +510,7 @@ Example test sequence. Alice edits the title of t7 from “Coffee” to “Buy c
 - Use a short Web Lock per deployment/account/scope for runner ownership. Re-read durable actions after acquisition. Release in finally. In environments without Web Locks, claim a renewable lease in IndexedDB with a monotonically increasing fencing number. Check that number in every runner transaction. A late former writer cannot install a response. An overlapping retry carries the same frozen bytes. Use BroadcastChannel after commit to announce changed keys and commit number only. On missed numbers or wake reread durable state. A storage-event wake signal can substitute for the channel.
 - In `sharing.jsx` separate catalog refresh from the selected list's task pull. Stop full-array saves and refreshes. Use grant-scoped keys even when two owners chose the same task ID. Poll the catalog and active list, refresh others on selection. Close the editor and clear sensitive derived state on revocation. Keep owner edits on the personal stream. Update `panels.jsx` for transfer progress and claim outcomes.
 - Recompute affected reminders after hydration, commit, conflict resolution and deletion. Suppress duplicate delivery across tabs using a transactional claim keyed by account, scope, task and reminder instant. Acknowledge delivery only for that same reminder. Verify behavior if a second device reschedules it.
-- Follow [DESIGN.md](../DESIGN.md) and the project's UI instructions. Keep routine successful sync quiet. Place actionable messages near the affected task. Use plain text such as “You’re offline. Changes are saved on this device.” only after a durable write. On storage failure use “Couldn’t save this edit. Copy your changes before closing.” For conflicts show the relevant values with “Keep my edit” and “Use current version”. Preserve keyboard navigation, accessible names, focus return, reduced motion and narrow layouts. Avoid technical revision labels in the task list.
+- Follow [DESIGN.md](../../DESIGN.md) and the project's UI instructions. Keep routine successful sync quiet. Place actionable messages near the affected task. Use plain text such as “You’re offline. Changes are saved on this device.” only after a durable write. On storage failure use “Couldn’t save this edit. Copy your changes before closing.” For conflicts show the relevant values with “Keep my edit” and “Use current version”. Preserve keyboard navigation, accessible names, focus return, reduced motion and narrow layouts. Avoid technical revision labels in the task list.
 
 ## 11. Native iOS implementation
 
@@ -663,7 +663,7 @@ Generate fixtures outside production with fixed IDs, one group per ten lists and
 
 ### 14.4 Commands and evidence
 
-Use [TESTING.md](../TESTING.md) and CI as the source of truth if versions change. From the repository root use Node 26 and a disposable PostgreSQL 17 DATABASE_URL whose role can create test databases. Never point integration tests at live accounts. Install the pinned Rust coverage tool as documented. Select an available simulator UDID for each device class.
+Use [TESTING.md](../../TESTING.md) and CI as the source of truth if versions change. From the repository root use Node 26 and a disposable PostgreSQL 17 DATABASE_URL whose role can create test databases. Never point integration tests at live accounts. Install the pinned Rust coverage tool as documented. Select an available simulator UDID for each device class.
 
 ~~~sh
 npm ci
@@ -687,7 +687,7 @@ Run the new benchmark and migration rehearsal through documented scripts added b
 
 Add structured counts and latency histograms by route template, protocol version, operation, scope type and outcome. Count retries, duplicate receipts, version conflicts, rebase success, stale cursors, stage expiry, page restarts, queue age, unresolved conflicts, 413s, v1 traffic, database lock waits and cleanup failures. Limit dimensions to bounded categories. Keep account IDs, task IDs, list names, emails, request bodies, cursors, page tokens, invitation keys, credentials and notes out of telemetry. Review reverse-proxy access logs for token-bearing paths and queries as well as application logs.
 
-Review [the deployment workflow](../.github/workflows/deploy.yml) before merging. A production image publication must not trigger an unplanned schema cutover. Rehearse the bridge, maintenance response, conversion, rollback and release controls in isolation. Assign an operator and record how to pause new writes, resume a failed batch, inspect counts and switch back to the known-good bridge. Halt expansion on any unauthorized disclosure, missing acknowledged edit, migration mismatch, duplicate successor or unrecoverable queue. Pause rollout for repeated sync failures or performance regressions until diagnosed.
+Review [the deployment workflow](../../.github/workflows/deploy.yml) before merging. A production image publication must not trigger an unplanned schema cutover. Rehearse the bridge, maintenance response, conversion, rollback and release controls in isolation. Assign an operator and record how to pause new writes, resume a failed batch, inspect counts and switch back to the known-good bridge. Halt expansion on any unauthorized disclosure, missing acknowledged edit, migration mismatch, duplicate successor or unrecoverable queue. Pause rollout for repeated sync failures or performance regressions until diagnosed.
 
 - [ ] Every existing signed-in task, list, group, ordering, reminder and sharing edit has a documented item or compound action. Guest edits send no network writes.
 - [ ] The 100-list, 10,000-task trace proves bounded ordinary edit traffic and bounded persistence work on both platforms. Second-device reads include only affected items and metadata.

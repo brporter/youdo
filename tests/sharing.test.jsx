@@ -40,7 +40,7 @@ test('owners invite collaborators, see shared navigation, and confirm revocation
   replica(workspace);
   let grants = [];
   vi.stubGlobal('fetch', vi.fn(async (url, options) => {
-    if (url === '/api/session') return Response.json({ sharing:true, account:{ id:'1' }, providers:[] });
+    if (url === '/api/session') { return Response.json({ sharing:true, account:{ id:'1' }, providers:[] }); }
     if (options.method === 'POST') {
       expect(JSON.parse(options.body)).toEqual({ listId:'list1', email:owned.email });
       grants = [owned]; return result(201);
@@ -68,7 +68,7 @@ test('a personal link survives sign-in, accepts once, and opens the received lis
   replica();
   let account = null, grants = [];
   vi.stubGlobal('fetch', vi.fn(async (url, options) => {
-    if (url === '/api/session') return Response.json({ sharing:true, account, providers:['google'] });
+    if (url === '/api/session') { return Response.json({ sharing:true, account, providers:['google'] }); }
     if (url === '/api/shares/accept') {
       expect(JSON.parse(options.body)).toEqual({ token }); grants = [received]; return Response.json({ id:'2' });
     }
@@ -150,7 +150,7 @@ test('a temporary catalog failure is shown and cleared on retry', async () => {
   replica();
   let online=false;
   vi.stubGlobal('fetch',vi.fn(async url => {
-    if (url === '/api/session') return Response.json({ sharing:true, account:{id:'2'}, providers:[] });
+    if (url === '/api/session') { return Response.json({ sharing:true, account:{id:'2'}, providers:[] }); }
     return online ? Response.json([received]) : result(503);
   }));
   render(<Root />);

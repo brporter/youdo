@@ -30,7 +30,7 @@ final class ReminderResponseTests: XCTestCase {
         await delegate.userNotificationCenter(.current(), didReceive: response)
     }
 
-    func testResponseOpensPlannedTaskOnceInItsOriginalWorkspace() async throws {
+    func testReminderRoute() async throws {
         let task = TaskRecord(id: "task", title: "Call", reminder: 9_000)
         let workspace = Workspace(tasks: [task])
         let plan = ReminderPlan(workspace: workspace, scope: "guest", pending: [], now: Date(milliseconds: 1_000))
@@ -46,7 +46,7 @@ final class ReminderResponseTests: XCTestCase {
         XCTAssertNil(delegate.takeDestination(scope: "guest", workspace: workspace))
     }
 
-    func testUnscopedResponseCannotReuseThePreviousWorkspace() async throws {
+    func testUnscopedResponse() async throws {
         let delegate = ReminderDelegate()
         delegate.destinationScope = "guest"
         delegate.destination = "old"

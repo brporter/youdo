@@ -105,6 +105,18 @@ impl Auth {
             .ok_or(StatusCode::NOT_FOUND)
     }
 
+    async fn end_session(&self, token: &str) -> ResultStatus<()> {
+        telemetry::client(
+            "db.session.delete",
+            sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+                .bind(digest(token).as_slice())
+                .execute(&mut *telemetry::acquire(&self.pool).await.map_err(unavailable)?),
+        )
+        .await
+        .map_err(unavailable)?;
+        Ok(())
+    }
+
     async fn account(&self, jar: &CookieJar) -> ResultStatus<Option<Account>> {
         crate::telemetry::internal("auth.session", async {
             let Some(token) = jar.get(SESSION).map(Cookie::value).filter(|token| token.len() == 43) else {
@@ -274,14 +286,7 @@ async fn logout(
         check_account(&headers, &account)?;
     }
     if let Some(token) = jar.get(SESSION) {
-        telemetry::client(
-            "db.session.delete",
-            sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
-                .bind(digest(token.value()).as_slice())
-                .execute(&mut *telemetry::acquire(&auth.pool).await.map_err(unavailable)?),
-        )
-        .await
-        .map_err(unavailable)?;
+        auth.end_session(token.value()).await?;
     }
     Ok((jar.remove(remove(SESSION)), StatusCode::NO_CONTENT))
 }
@@ -323,7 +328,10 @@ async fn start_login(
     };
     let provider = auth.provider(&name)?;
     let attempt = provider
-        .authorize(deletion_id.is_some() || link_id.is_some())
+        .authorize(crate::oidc::Purpose::for_attempt(
+            deletion_id,
+            link_id.map(String::as_str),
+        ))
         .await
         .map_err(|error| {
             eprintln!("{} authorization unavailable: {error}", provider.name);
@@ -453,7 +461,10 @@ async fn callback(
                 code,
                 attempt.nonce,
                 attempt.verifier,
-                attempt.deletion_id.is_some(),
+                crate::oidc::Purpose::for_attempt(
+                    attempt.deletion_id.as_deref(),
+                    attempt.link_id.as_deref(),
+                ),
             )
             .await
             .map_err(|error| {

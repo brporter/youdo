@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { appPath } from './app-path.js';
-import { signIns } from './sign-ins.js';
+import { signIns, providerLabels as labels } from './sign-ins.js';
 
 export function SignInMethods({ session: { account, providers, suggestLink, signIns: initial }, synced, refresh }) {
   const [info, setInfo] = useState(suggestLink ? initial : null);
@@ -8,7 +8,6 @@ export function SignInMethods({ session: { account, providers, suggestLink, sign
   const [review, setReview] = useState();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const labels = { apple: 'Apple', microsoft: 'Microsoft', google: 'Google' };
   if (!labels[account?.provider]) { return null; }
 
   function cancel() {

@@ -37,7 +37,7 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
-    func testCaptureSurvivesRelaunchAndAppearsInInbox() {
+    func testInboxRelaunch() {
         let app = XCUIApplication()
         app.launchArguments = ["-YouDoUITestStore", UUID().uuidString]
         app.launch()

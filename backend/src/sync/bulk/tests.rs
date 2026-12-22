@@ -17,7 +17,7 @@ fn validate_import_limits() {
 
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn maintenance_rotates_generation(pool: PgPool) {
+async fn rotate_generation(pool: PgPool) {
     let actor: i64 = sqlx::query_scalar(
         "INSERT INTO accounts(provider,issuer,subject) VALUES('test','test','test') RETURNING id",
     )

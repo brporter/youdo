@@ -2,10 +2,10 @@ import CryptoKit
 import Foundation
 
 actor SyncCoordinator {
-    let transport: SyncTransport
-    let store: AccountSyncStore
+    private let transport: SyncTransport
+    private let store: AccountSyncStore
     private var running = false
-    private static let preconditionFailed = 412
+    private static let batchSize = 16
     private static let conflictLimit = 2
     private static let expirationLimit = 2
     private static let expirationDelay: TimeInterval = 60
@@ -26,7 +26,7 @@ actor SyncCoordinator {
         running = true
         defer { running = false }
         try await pull()
-        for _ in 0..<16 {
+        for _ in 0..<Self.batchSize {
             try Task.checkCancellation()
             let replica = try store.load()
             guard var action = replica.nextUpload else { return replica }
@@ -57,8 +57,8 @@ actor SyncCoordinator {
                 restart(&action, after: error, latest: latest)
                 try store.update(action)
             } catch let error as SyncHTTPError where error.code == "generation_changed" {
-                try await pull(snapshot: true)
-            } catch let error as SyncHTTPError where [400, 404, 409, 410, Self.preconditionFailed, 413, 422, 428].contains(error.status)
+                try await pull(.snapshot)
+            } catch let error as SyncHTTPError where HTTPStatus.requiringReview.contains(error.status)
                 && error.code != "page_expired" {
                 try await pull()
                 try Task.checkCancellation()
@@ -66,9 +66,10 @@ actor SyncCoordinator {
                 try store.update(action)
             } catch {
                 try Task.checkCancellation()
-                if (error as? SyncHTTPError)?.status == 401 { throw error }
-                action.retries += 1
-                let delay = min(60, pow(2, Double(min(action.retries - 1, 6)))) * Double.random(in: 0.8...1.2)
+                if (error as? SyncHTTPError)?.status == HTTPStatus.unauthorized { throw error }
+                let attempts = action.networkAttempts ?? 0
+                action.networkAttempts = attempts + 1
+                let delay = min(60, pow(2, Double(min(attempts, 6)))) * Double.random(in: 0.8...1.2)
                 action.retryDate = Date().addingTimeInterval(max(delay, (error as? SyncHTTPError)?.retryAfter ?? 0))
                 try store.update(action)
                 throw error
@@ -119,14 +120,16 @@ actor SyncCoordinator {
             return error.code == Self.headConflict
         }
 
-        return error.status == Self.preconditionFailed && action.retries < Self.conflictLimit
+        return error.status == HTTPStatus.preconditionFailed && action.retries < Self.conflictLimit
             && ["patch", "completeRecurring", "reopenRecurring"].contains(action.operation)
     }
 
-    private func pull(snapshot forced: Bool = false) async throws {
+    private enum ReadMode { case automatic, snapshot }
+
+    private func pull(_ mode: ReadMode = .automatic) async throws {
         let replica = try store.load()
         let baseline = replica.baseline
-        let snapshot = forced || baseline == nil
+        let snapshot = mode == .snapshot || baseline == nil
         var previous: SyncPage?
         do {
             while true {
@@ -137,9 +140,9 @@ actor SyncCoordinator {
                 } else { data = try await transport.request(["snapshot"]) }
                 try Task.checkCancellation()
                 let page = try JSONDecoder().decode(SyncPage.self, from: data)
-                try page.checked(after: previous, share: transport.share, snapshot: snapshot)
+                try page.checked(after: previous, share: transport.share, expected: snapshot ? .snapshot : .changes)
                 if !snapshot && page.generation != baseline?.generation {
-                    try await pull(snapshot: true)
+                    try await pull(.snapshot)
                     return
                 }
                 if previous == nil {
@@ -155,7 +158,7 @@ actor SyncCoordinator {
                 }
             }
         } catch let error as SyncHTTPError where !snapshot && ["cursor_expired", "generation_changed"].contains(error.code) {
-            try await pull(snapshot: true)
+            try await pull(.snapshot)
         }
     }
 
@@ -180,7 +183,7 @@ actor SyncCoordinator {
                     method: "POST", body: Data("{}".utf8), key: action.id, generation: generation)
                 return try JSONDecoder().decode(SyncReceipt.self, from: response)
             }
-            let partSize = 1_048_576
+            let partSize = SyncUpload.partSize
             let chunks = upload.parts.indices.map { index in
                 source.subdata(in: index * partSize..<min((index + 1) * partSize, source.count))
             }
@@ -210,7 +213,7 @@ actor SyncCoordinator {
                                                key: action.id, generation: generation)
         } else {
             data = try await transport.request(request.segments, method: request.method, body: request.body,
-                                               key: action.id, generation: generation, version: request.version, create: request.create)
+                                               key: action.id, generation: generation, version: request.version, condition: request.create ? .create : .standard)
         }
         return try JSONDecoder().decode(SyncReceipt.self, from: data)
     }

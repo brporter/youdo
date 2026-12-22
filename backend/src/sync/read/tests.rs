@@ -12,7 +12,7 @@ fn access() -> Access {
 }
 
 #[test]
-fn cursor_rejects_wrong_actor_scope_generation_and_size() {
+fn cursor_scope_and_size() {
     let context = access();
     let cursor = Cursor::encode(1, None, &context);
     assert_eq!(Cursor::decode(&cursor, 1, None, &context).unwrap(), 5);
@@ -49,7 +49,7 @@ fn cursor_rejects_wrong_actor_scope_generation_and_size() {
         "generation_changed"
     );
     assert_eq!(
-        delta_value(Kind::Task, "missing", 5, false, None, None)
+        delta_value(Kind::Task, "missing", 5, Presence::Present, None, None)
             .unwrap_err()
             .status,
         StatusCode::SERVICE_UNAVAILABLE
@@ -58,10 +58,10 @@ fn cursor_rejects_wrong_actor_scope_generation_and_size() {
 
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn page_serialization_respects_both_byte_budgets(pool: PgPool) {
+async fn page_byte_budgets(pool: PgPool) {
     let context = access();
     let mut db = pool.acquire().await.unwrap();
-    let mut page = Traversal::new(&context, None, true).unwrap();
+    let mut page = Traversal::new(&context, None, None).unwrap();
     page.page.changes.push(json!("a".repeat(PAGE_LIMIT)));
     assert_eq!(
         page.seal(&mut db).await.unwrap_err().status,
@@ -76,7 +76,7 @@ async fn page_serialization_respects_both_byte_budgets(pool: PgPool) {
 }
 
 #[test]
-fn rejects_bad_encodings_and_handles_unavailable_entropy() {
+fn encoding_and_entropy_errors() {
     let context = access();
     for invalid in ["not?base64".to_owned(), URL_SAFE_NO_PAD.encode("not JSON")] {
         assert_eq!(

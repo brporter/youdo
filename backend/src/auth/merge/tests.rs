@@ -20,7 +20,7 @@ fn reject_unsafe_merge() {
 }
 
 #[test]
-fn preserve_recurrence_and_copies() {
+fn preserve_chains_and_copies() {
     let task = json!({"id":"one","title":"call","listId":"inbox","selectedDate":"","due":"","priority":false,"notes":"","repeat":"","steps":[],"reminderDelivered":false});
     let mut left = json!({"tasks":[task],"groups":[],"lists":[]});
     let mut right = left.clone();

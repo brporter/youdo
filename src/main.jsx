@@ -1,17 +1,20 @@
+import { guestStorage } from './workspaceStorage.js';
 import { pendingDeletion } from './deletion';
 import { useReminders } from './useReminders';
-import { interaction, browserOp, siteFetch, startBrowserReports } from './telemetry.js';
+import { interaction } from './telemetry.js';
 import { afterEdit } from './edit-result.js';
-import { appStorageKey, appPath } from './app-path.js';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useSession } from './useSession.js';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { InvitationDialog, pendingInvitation, SharedTasks, SharingDialog, useShares } from './sharing';
 import { TaskRows } from './taskRows';
 import { Icon } from './icons';
-import { ConfirmDialog, IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, DataDialog, RequestDetails, SignInDialog } from './panels';
+import { ConfirmDialog, IconButton, ListDialog, Modal, Sidebar, SuggestionPanel, TaskEditor, RequestDetails } from './panels';
+import { SignInDialog } from './SignInDialog.jsx';
+import { DataDialog } from './DataDialog.jsx';
 import {
-  completeTask, createTask, dateKey, emptyWorkspace, INBOX, listName, matchingTasks, moveItem, plusDays,
+  openSuccessor, toggleTask, createTask, dateKey, emptyWorkspace, INBOX, listName, matchingTasks, moveItem, plusDays,
   prettyDate, reopenTask, reorderListTask, scheduledDate, sortTasks,
-  suggestions, updateTask, views, visibleTasks, workspaceStorage,
+  suggestions, updateTask, views, visibleTasks,
 } from './tasks';
 import { mergeSteps, StepConflict, mergeBackup, sameValue } from './sync';
 import { useItemSync } from './sync/useItemSync.js';
@@ -34,7 +37,7 @@ function Composer({ view, today, tasks, taskSource, edit, reopen, remove, add, e
   const matches = matchingTasks(tasks, title);
   return <form className="composer" onSubmit={event => {
     event.preventDefault();
-    if (!title.trim() || (view === 'upcoming' && !due)) return;
+    if (!title.trim() || (view === 'upcoming' && !due)) { return; }
     afterEdit(add({ title: title.trim(), due, priority }), saved => {
       if (saved) {
         setTitle('');
@@ -86,14 +89,14 @@ function Composer({ view, today, tasks, taskSource, edit, reopen, remove, add, e
 
 function useWorkspace(storage) {
   const [state, setState] = useState(() => {
-    if (!storage.read) { return { data: emptyWorkspace() }; }
+    if (!storage) { return { data: emptyWorkspace() }; }
     try { return { data: storage.read().workspace, loadError: '' }; }
     catch { return { data: emptyWorkspace(), loadError: 'Your saved tasks could not be loaded. Reload to try again.' }; }
   });
   useEffect(() => {
-    if (!storage.read) { return; }
+    if (!storage) { return; }
     function refresh(event) {
-      if (event.type === 'storage' && event.key !== storage.key && event.key !== null) return;
+      if (event.type === 'storage' && event.key !== storage.key && event.key !== null) { return; }
       try { setState({ data: storage.read().workspace, loadError: '' }); }
       catch { setState(previous => ({ ...previous, loadError: 'Your saved tasks could not be loaded. Reload to try again.' })); }
     }
@@ -108,7 +111,7 @@ function useWorkspace(storage) {
 function deviceWorkspace(storage) {
   try {
     if (storage.pendingTransfer()) { return null; }
-    const source = workspaceStorage().read().workspace;
+    const source = guestStorage().read().workspace;
     return Object.values(source).some(items => items.length) ? source : null;
   } catch {
     return null;
@@ -116,12 +119,12 @@ function deviceWorkspace(storage) {
 }
 
 function App({ storage, session }) {
-  const [{ data: guestData, loadError }, setWorkspace] = useWorkspace(storage);
+  const [{ data: guestData, loadError }, setWorkspace] = useWorkspace(session.account ? null : storage);
   const [itemState, itemRunner] = useItemSync(session.account?.id, null, storage, session.onExpired);
   const data = itemState?.data ?? guestData;
   const sync = session.account ? {
     status: itemState?.status ?? { kind: 'checking' }, conflict: itemState?.conflict,
-    retry: () => itemRunner.current?.wake(), resolve: choice => itemRunner.current?.resolve(choice === 'device'),
+    retry: () => itemRunner.current?.wake(), resolve: choice => itemRunner.current?.resolve(choice, itemState.conflict),
   } : { status: { kind: 'local' } };
   const [view, setView] = useState('today');
   const [invitation, setInvitation] = useState(pendingInvitation);
@@ -132,11 +135,11 @@ function App({ storage, session }) {
   const [query, setQuery] = useState('');
   const [drafts, setDrafts] = useState(() => new Map());
   function updateDraft(id, draft) {
-    if (!draft) setFailure(null);
+    if (!draft) { setFailure(null); }
     setDrafts(current => {
       const next = new Map(current);
-      if (draft) next.set(id, draft);
-      else next.delete(id);
+      if (draft) { next.set(id, draft); }
+      else { next.delete(id); }
       return next;
     });
   }
@@ -158,16 +161,19 @@ function App({ storage, session }) {
   const signOutError = 'Could not sign out. Try again.';
   const [confirmSignOut, setConfirmSignOut] = useState(null);
   async function requestSignOut(location, decision) {
-    if (itemState?.pending && !decision) { setConfirmSignOut(location); return; }
-    setConfirmSignOut(null);
     setSigningOut(true);
     setSignOutFailure(null);
     try {
-      if (decision === 'discard') await itemRunner.current?.discardPending();
-      await session.signOut();
+      const runner = itemRunner.current;
+      if (!decision && (itemState?.pending || (runner?.hasPending && await runner.hasPending()))) {
+        setConfirmSignOut(location);
+        return;
+      }
+      setConfirmSignOut(null);
+      await session.signOut(decision === 'discard' ? runner : null);
     }
     catch {
-      if (decision === 'discard') void itemRunner.current?.resume();
+      if (decision === 'discard') { void itemRunner.current?.resume(); }
       setSignOutFailure(location);
     }
     finally { setSigningOut(false); }
@@ -197,7 +203,7 @@ function App({ storage, session }) {
     try {
       const before = session.account ? data : storage.read().workspace;
       const after = transform(before);
-      if (after === before) return false;
+      if (after === before) { return false; }
       function finish(action) {
         interaction(intent?.type ?? 'edit');
         requestAnimationFrame(() => interaction('render', performance.now() - started));
@@ -207,7 +213,7 @@ function App({ storage, session }) {
         return true;
       }
       if (session.account) {
-        if (!itemRunner.current || !intent) throw new Error('Could not open the edit queue');
+        if (!itemRunner.current || !intent) { throw new Error('Could not open the edit queue'); }
         return itemRunner.current.enqueue(intent, before, after).then(action => action ? finish(action) : false).catch(fail);
       }
       storage.write(after);
@@ -217,17 +223,17 @@ function App({ storage, session }) {
   }
 
   useEffect(() => {
-    if (!feedback || undoEntry) return;
+    if (!feedback || undoEntry) { return; }
     const timer = window.setTimeout(() => setFeedback(null), 4500);
     return () => window.clearTimeout(timer);
   }, [feedback, undoEntry]);
 
   async function undo() {
-    if (!undoEntry) return;
+    if (!undoEntry) { return; }
     interaction('undo');
     try {
       if (session.account) {
-        if (!itemRunner.current) return;
+        if (!itemRunner.current) { return; }
         await itemRunner.current.undo(undoEntry.action);
       } else {
       if (!sameValue(storage.read().workspace, undoEntry.after)) {
@@ -263,11 +269,12 @@ function App({ storage, session }) {
 
   // A reminder stays visible until dismissed, including after a reload.
   useEffect(() => {
-    if (!data.tasks.some(task => task.completedAt == null && !task.reminderDelivered && task.reminder !== null && task.reminder <= clock)) return;
+    const due = task => task.completedAt == null && !task.reminderDelivered
+      && task.reminder !== null && task.reminder <= clock;
+    if (!data.tasks.some(due)) { return; }
     if (session.account) {
-      if (!itemRunner.current) return;
-      for (const task of data.tasks.filter(task => task.completedAt == null && !task.reminderDelivered
-        && task.reminder !== null && task.reminder <= clock)) {
+      if (!itemRunner.current) { return; }
+      for (const task of data.tasks.filter(due)) {
         const after = updateTask(data, task.id, { reminderDelivered: true });
         void itemRunner.current.enqueue({ type: 'edit', kind: 'task', id: task.id, reminderClaim: task.reminder }, data, after).catch(() => {
           setFailure({ location: 'reminder', message: 'Reminder status could not be saved. YouDo will retry.' });
@@ -278,10 +285,9 @@ function App({ storage, session }) {
     try {
       const current = storage.read().workspace;
       const updated = {
-        ...current, tasks: current.tasks.map(task => task.completedAt == null && !task.reminderDelivered &&
-          task.reminder !== null && task.reminder <= clock ? { ...task, reminderDelivered: true } : task),
+        ...current, tasks: current.tasks.map(task => due(task) ? { ...task, reminderDelivered: true } : task),
       };
-      if (sameValue(current, updated)) return;
+      if (sameValue(current, updated)) { return; }
       storage.write(updated);
       setWorkspace({ data: updated, loadError: '' });
       // Keep an existing undo available when only delivery flags changed.
@@ -297,7 +303,7 @@ function App({ storage, session }) {
   }, [clock, data, session.account]);
 
   useEffect(() => {
-    if (activeList || activeView || view === 'search' || sharedView) return;
+    if (activeList || activeView || view === 'search' || sharedView) { return; }
     setView(INBOX);
   }, [activeList, activeView, view, sharedView]);
 
@@ -307,19 +313,19 @@ function App({ storage, session }) {
     action?.();
   });
 
-  function navigate(id, closeDrawer = true) {
+  function navigate(id, drawerAction = 'close') {
     if (id !== view) { interaction(views.some(item => item.id === id) ? 'filter' : 'navigate'); }
     setView(id);
     setPane(null);
     setFailure(null);
     setCompletedOpen(false);
     setMenuOpen(false);
-    if (closeDrawer) {
+    if (drawerAction === 'close') {
       setDrawer(false);
-      if (id === view && !showPane && !drawer) viewHeading.current?.focus();
-      else afterRender.current = () => viewHeading.current?.focus();
+      if (id === view && !showPane && !drawer) { viewHeading.current?.focus(); }
+      else { afterRender.current = () => viewHeading.current?.focus(); }
     }
-    if (main.current) main.current.scrollTop = 0;
+    if (main.current) { main.current.scrollTop = 0; }
   }
 
   function openPane(next, opener) {
@@ -334,7 +340,7 @@ function App({ storage, session }) {
     setPane(null);
     setFailure(null);
     afterRender.current = () => {
-      if (main.current) main.current.scrollTop = scrollPosition.current;
+      if (main.current) { main.current.scrollTop = scrollPosition.current; }
       const target = focusReturn.current?.isConnected ? focusReturn.current : viewHeading.current;
       target?.focus({ preventScroll: true });
     };
@@ -367,7 +373,7 @@ function App({ storage, session }) {
     const source = document.activeElement;
     afterEdit(changeTask(id, { selectedDate: selected ? '' : dateKey() },
       selected ? 'Removed from Today' : 'Added to Today', 'pane'), saved => {
-      if (!saved || pane?.kind !== 'suggestions') return;
+      if (!saved || pane?.kind !== 'suggestions') { return; }
       requestAnimationFrame(() => {
         if (!source?.isConnected) {
           (document.querySelector('.suggestions button') ?? suggestionEmpty.current ?? paneBack.current)?.focus();
@@ -378,10 +384,10 @@ function App({ storage, session }) {
 
   async function toggleCompletion(id) {
     const task = data.tasks.find(item => item.id === id);
-    if (!task) return;
+    if (!task) { return; }
     if (task.completedAt != null && task.successorId) {
-      const successor = data.tasks.find(item => item.id === task.successorId);
-      if (!successor || successor.completedAt != null) {
+      const successor = openSuccessor(data, task);
+      if (!successor) {
         setFeedback({ message: 'Only the latest occurrence with an open successor can be reopened.' });
         return;
       }
@@ -392,12 +398,12 @@ function App({ storage, session }) {
     const source = document.activeElement;
     const saved = await commit(current => {
       const latest = current.tasks.find(item => item.id === id);
-      if (!latest || latest.completedAt !== task.completedAt) return current;
-      return latest.completedAt != null ? reopenTask(current, latest) : completeTask(current, latest, now);
+      if (!latest || latest.completedAt !== task.completedAt) { return current; }
+      return toggleTask(current, latest, now);
     }, task.completedAt != null ? 'Task reopened' : 'Task completed', { undoable: true, intent: { type: 'completion', kind: 'task', id } });
-    if (saved) requestAnimationFrame(() => {
-      if (!source?.isConnected) undoButton.current?.focus();
-    });
+    if (saved) { requestAnimationFrame(() => {
+      if (!source?.isConnected) { undoButton.current?.focus(); }
+    }); }
   }
 
   function requestTaskDeletion(task) {
@@ -410,11 +416,11 @@ function App({ storage, session }) {
       return tasks.length === current.tasks.length ? current : { ...current, tasks };
     }, 'Task deleted', { undoable: true, location: 'dialog', intent: { type: 'edit', kind: 'task', id: dialog.id } });
     afterEdit(saved, success => {
-      if (!success) return;
+      if (!success) { return; }
       updateDraft(dialog.id, null);
       closeDialog();
-      if (activeTask?.id === dialog.id) closePane();
-      else afterRender.current = () => composerInput.current?.focus();
+      if (activeTask?.id === dialog.id) { closePane(); }
+      else { afterRender.current = () => composerInput.current?.focus(); }
     });
   }
 
@@ -444,8 +450,8 @@ function App({ storage, session }) {
   }
 
   const sidebarProps = { data, canShare: session.sharing && session.account, shares: sharing.shares, view, navigate, openDialog, query, setQuery: search, openSearch: () => {
-    navigate('search', drawer);
-    if (drawer) afterRender.current = () => searchInput.current?.focus();
+    navigate('search', drawer ? 'close' : 'keep');
+    if (drawer) { afterRender.current = () => searchInput.current?.focus(); }
   }, syncStatus: sync.status.kind };
   const canSignIn = !session.account;
   const developmentLogin = import.meta.env.DEV && session.developmentLogin === true;
@@ -455,7 +461,7 @@ function App({ storage, session }) {
   function continueAsGuest() {
     session.continueAsGuest();
     closeDialog();
-    if (welcome) requestAnimationFrame(() => composerInput.current?.focus());
+    if (welcome) { requestAnimationFrame(() => composerInput.current?.focus()); }
   }
   const siblingLists = activeList ? data.lists.filter(list => list.groupId === activeList.groupId) : [];
   const listIndex = siblingLists.findIndex(list => list.id === view);
@@ -593,7 +599,7 @@ function App({ storage, session }) {
       {activeTask ? <TaskEditor key={activeTask.id} task={activeTask} data={data} today={today}
         save={(id, changes, baseSteps, original) => commit(current => {
           const task = current.tasks.find(item => item.id === id);
-          if (!task) return current;
+          if (!task) { return current; }
           const patch = changes.steps ? { ...changes, steps: mergeSteps(baseSteps, changes.steps, task.steps) } : changes;
           return updateTask(current, id, patch);
         }, 'Task saved', { location: 'pane', intent: { type: 'edit', kind: 'task', id,
@@ -627,11 +633,11 @@ function App({ storage, session }) {
           afterEdit(commit(current => {
             const task = current.tasks.find(item => item.id === dialog.id);
             const successor = current.tasks.find(item => item.id === dialog.successorId);
-            if (task?.completedAt == null || !successor || task.successorId !== successor.id || successor.completedAt != null) return current;
+            if (task?.completedAt == null || !successor || task.successorId !== successor.id || successor.completedAt != null) { return current; }
             return reopenTask(current, task);
           }, 'Task reopened', { undoable: true, location: 'dialog', intent: { type: 'completion', kind: 'task', id: dialog.id } }), success => {
-            if (success) closeDialog();
-            else setFeedback({ message: 'The occurrence may have changed. Refresh the task and try again.' });
+            if (success) { closeDialog(); }
+            else { setFeedback({ message: 'The occurrence may have changed. Refresh the task and try again.' }); }
           });
         }}>Reopen task</button>
       </div>
@@ -666,13 +672,13 @@ function App({ storage, session }) {
       importWorkspace={async backup => {
         const current = session.account ? data : storage.read().workspace;
         const merged = mergeBackup(current, backup);
-        if (!merged) throw new Error('Some imported records differ from records already in this workspace.');
-        if (sameValue(current, merged)) return 'This backup is already in your workspace.';
+        if (!merged) { throw new Error('Some imported records differ from records already in this workspace.'); }
+        if (sameValue(current, merged)) { return 'This backup is already in your workspace.'; }
         if (await commit(latest => {
           const next = mergeBackup(latest, backup);
-          if (!next) throw new Error('Workspace changed during import');
+          if (!next) { throw new Error('Workspace changed during import'); }
           return next;
-        }, 'Workspace imported', { location: 'dialog', undoable: !session.account, intent: { type: 'transfer' } })) return 'Workspace imported.';
+        }, 'Workspace imported', { location: 'dialog', undoable: !session.account, intent: { type: 'transfer' } })) { return 'Workspace imported.'; }
         return '';
       }} />}
     {dialog && !['deleteTask', 'reopen', 'data', 'signin', 'share'].includes(dialog.kind) && <ListDialog key={dialog.kind + (dialog.id ?? '')}
@@ -688,121 +694,12 @@ function App({ storage, session }) {
   </div>;
 }
 
-const guestChoiceKey = appStorageKey('youdo.continue-as-guest');
-const offlineAccountKey = appStorageKey('youdo.offline-account');
-function checkedOfflineAccount() {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(offlineAccountKey));
-    if (/^[1-9]\d*$/.test(saved?.account?.id)) {
-      const { account, providers, sharing, developmentLogin } = saved;
-      return { account, providers, sharing, developmentLogin };
-    }
-  } catch { /* The signed-in cache is optional. */ }
-  return null;
-}
-function rememberOfflineAccount(result) {
-  try {
-    if (result?.account) {
-      const { account, providers, sharing, developmentLogin } = result;
-      sessionStorage.setItem(offlineAccountKey, JSON.stringify({ account, providers, sharing, developmentLogin }));
-    }
-    else sessionStorage.removeItem(offlineAccountKey);
-  } catch { /* The signed-in cache is optional. */ }
-}
-const pendingSignInKey = appStorageKey('youdo.pending-sign-in');
-
 export function Root() {
-  const [guestChoice, setGuestChoice] = useState(() => {
-    try { return localStorage.getItem(guestChoiceKey) === 'yes'; } catch { return false; }
-  });
-  const [sessionAttempt, setSessionAttempt] = useState(0);
-  const [identity, setIdentity] = useState({ account: null, providers: [], loading: true });
-  const [deletionNotice, setDeletionNotice] = useState('');
-  const [authError, setAuthError] = useState(() => new URLSearchParams(window.location.search).get('auth') === 'failed'
-    ? 'Sign-in failed. Try again.' : '');
-  const storage = useMemo(() => workspaceStorage(identity.account?.id), [identity.account?.id]);
-  const onExpired = useCallback(() => {
-    rememberOfflineAccount(null);
-    setIdentity(current => ({ ...current, account: null }));
-    setAuthError('Your session ended. Sign in again to access your account.');
-  }, []);
+  const { identity, storage, guestChoice, continueAsGuest, startSignIn, authError,
+    deletionNotice, signOut, onExpired, onDeleted, setIdentity, setSessionAttempt } = useSession();
 
-  function continueAsGuest() {
-    setGuestChoice(true);
-    try { localStorage.setItem(guestChoiceKey, 'yes'); } catch { /* Keep the choice for this page. */ }
-  }
-
-  function startSignIn() {
-    try { sessionStorage.setItem(pendingSignInKey, 'yes'); } catch { /* The provider can still sign in. */ }
-  }
-
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    const outcome = url.searchParams.get('auth');
-    if (outcome === 'failed') {
-      try { sessionStorage.removeItem(pendingSignInKey); } catch { /* Storage may be blocked. */ }
-      url.searchParams.delete('auth');
-      window.history.replaceState(null, '', url);
-    }
-    const controller = new AbortController();
-    const reports = startBrowserReports();
-    siteFetch(browserOp.SESSION, appPath('/api/session'), { cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) }).then(response => {
-      if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
-      return response.json();
-    }).then(result => {
-      if (Array.isArray(result?.providers) && (result.account === null ||
-        (typeof result.account?.id === 'string' && /^[1-9]\d*$/.test(result.account.id)))) {
-        if (outcome === 'complete' && result.account) {
-          result.suggestLink = result.signIns?.suggested;
-          try {
-            if (sessionStorage.getItem(pendingSignInKey) === 'yes') {
-              workspaceStorage(result.account.id).stageTransfer(workspaceStorage().read().workspace);
-              sessionStorage.removeItem(pendingSignInKey);
-            }
-            url.searchParams.delete('auth');
-            window.history.replaceState(null, '', url);
-          } catch {
-            setAuthError('Your lists could not be added to your account. They are still stored in this browser.');
-          }
-        }
-        reports.decide(result.browserTelemetry);
-        rememberOfflineAccount(result);
-        setIdentity({ ...result, loading: false });
-      } else {
-        reports.decide(false);
-        setIdentity(current => ({ ...current, loading: false, unavailable: true }));
-      }
-    }).catch(() => {
-      reports.decide(false);
-      if (!controller.signal.aborted) {
-        const stored = outcome ? null : checkedOfflineAccount();
-        setIdentity(current => stored ? { ...stored, loading: false } : { ...current, loading: false, unavailable: true });
-      }
-    });
-    return () => { reports.stop(); controller.abort(); };
-  }, [sessionAttempt]);
-
-  function onDeleted({ account, message }) {
-    if (identity.account?.id === account) {
-      rememberOfflineAccount(null);
-      continueAsGuest();
-      setIdentity(current => ({ ...current, account: null }));
-    }
-    setAuthError('');
-    setDeletionNotice(message);
-  }
-
-  async function signOut() {
-    const response = await siteFetch(browserOp.LOGOUT, appPath('/auth/logout'), { method: 'POST', headers: { 'X-YouDo-Account': identity.account.id } });
-    if (!response.ok) throw new Error('Could not sign out. Try again.');
-    rememberOfflineAccount(null);
-    setAuthError('');
-    continueAsGuest();
-    setIdentity(current => ({ ...current, account: null }));
-  }
-
-  if (identity.loading) return <p role="status">Loading workspace…</p>;
-  if (identity.unavailable) return <main className="session-recovery">
+  if (identity.loading) { return <p role="status">Loading workspace…</p>; }
+  if (identity.unavailable) { return <main className="session-recovery">
     <h1>Couldn’t check your sign-in</h1>
     <p role="alert">{authError || 'Try again to open your account, or continue with tasks stored in this browser.'}</p>
     <div className="dialog-actions">
@@ -815,6 +712,6 @@ export function Root() {
         setSessionAttempt(current => current + 1);
       }}>Try again</button>
     </div>
-  </main>;
+  </main>; }
   return <App key={storage.key} storage={storage} session={{ ...identity, guestChoice, continueAsGuest, startSignIn, authError, deletionNotice, signOut, onExpired, onDeleted }} />;
 }

@@ -10,6 +10,22 @@ use serde::{
 use serde_json::{Map, Value, json};
 use std::fmt;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Presence {
+    Present,
+    Deleted,
+}
+
+impl From<bool> for Presence {
+    fn from(deleted: bool) -> Self {
+        if deleted {
+            Self::Deleted
+        } else {
+            Self::Present
+        }
+    }
+}
+
 pub(super) const GENERATION: &str = "x-youdo-generation";
 pub(super) const MUTATION: &str = "idempotency-key";
 pub(super) const RECORD_LIMIT: usize = 1_500_000;
@@ -78,10 +94,10 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, "structural_conflict")
     }
 
-    pub(super) fn version(kind: Kind, id: &str, version: i64, deleted: bool) -> Self {
+    pub(super) fn version(kind: Kind, id: &str, version: i64, presence: Presence) -> Self {
         Self {
             status: StatusCode::PRECONDITION_FAILED,
-            body: json!({"error":{"code":if deleted {"deleted"} else {"version_conflict"},
+            body: json!({"error":{"code":if presence == Presence::Deleted {"deleted"} else {"version_conflict"},
                 "kind":kind, "id":id, "currentVersion":version.to_string()}}),
         }
     }

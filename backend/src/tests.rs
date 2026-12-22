@@ -3,7 +3,7 @@ use axum::{body::Body, http::Method};
 use tower::ServiceExt;
 
 #[tokio::test]
-async fn public_site_and_private_api_have_separate_access_controls() {
+async fn separate_site_and_api_access() {
     let pool = PgPoolOptions::new()
         .connect_lazy("postgres://unused:unused@127.0.0.1/unused")
         .unwrap();
@@ -70,7 +70,7 @@ async fn public_site_and_private_api_have_separate_access_controls() {
 }
 
 #[tokio::test]
-async fn unavailable_database_fails_closed() {
+async fn closed_on_database_failure() {
     let pool = PgPoolOptions::new()
         .connect_lazy("postgres://unused@localhost/unused")
         .unwrap();
@@ -140,7 +140,7 @@ async fn response_request_ids() {
 }
 
 #[tokio::test]
-async fn listener_stops_after_shutdown_signal() {
+async fn listener_shutdown() {
     let app = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let server = tokio::spawn(serve_listener(app, Router::new(), stopped));

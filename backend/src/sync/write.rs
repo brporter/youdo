@@ -1,3 +1,4 @@
+use super::protocol::Presence;
 use crate::telemetry;
 use axum::{
     http::{HeaderMap, HeaderName, Method, StatusCode, header},
@@ -17,8 +18,9 @@ use super::{
 };
 use crate::workspace;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) enum Anchor {
+    #[default]
     End,
     Beginning,
     After(String),
@@ -32,12 +34,6 @@ impl<'de> Deserialize<'de> for Anchor {
             Some(id) => Self::After(id),
             None => Self::Beginning,
         })
-    }
-}
-
-impl Default for Anchor {
-    fn default() -> Self {
-        Self::End
     }
 }
 
@@ -310,13 +306,18 @@ pub(super) async fn checked_record(
         if access.list_id.is_none()
             && let Some(version) = repository::retired(db, access.owner, kind, id).await?
         {
-            return Err(ApiError::version(kind, id, version, true));
+            return Err(ApiError::version(kind, id, version, Presence::Deleted));
         }
         return Err(ApiError::unavailable());
     };
     visible(access, kind, &record)?;
     if expected != record.version {
-        return Err(ApiError::version(kind, id, record.version, false));
+        return Err(ApiError::version(
+            kind,
+            id,
+            record.version,
+            Presence::Present,
+        ));
     }
     Ok(record)
 }
@@ -676,8 +677,8 @@ async fn reserve(
     }
 }
 
-pub(super) fn affected(kind: Kind, id: &str, version: i64, deleted: bool) -> Value {
-    json!({"kind":kind,"id":id,"version":version.to_string(),"deleted":deleted})
+pub(super) fn affected(kind: Kind, id: &str, version: i64, presence: Presence) -> Value {
+    json!({"kind":kind,"id":id,"version":version.to_string(),"deleted":presence == Presence::Deleted})
 }
 
 pub(super) fn acknowledgment(
@@ -750,7 +751,7 @@ async fn apply_item(
                 let mut unchanged = acknowledgment(
                     mutation,
                     access.through,
-                    vec![affected(kind, id, before.version, false)],
+                    vec![affected(kind, id, before.version, Presence::Present)],
                     Some(before.version),
                     status,
                 );
@@ -788,7 +789,7 @@ async fn apply_item(
     Ok(acknowledgment(
         mutation,
         version,
-        vec![affected(kind, id, version, after.is_none())],
+        vec![affected(kind, id, version, Presence::from(after.is_none()))],
         Some(version),
         status,
     ))

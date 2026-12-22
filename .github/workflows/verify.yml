@@ -44,7 +44,7 @@ jobs:
             const commits = await github.paginate(github.rest.pulls.listCommits, {
               ...context.repo, pull_number: pr.number, per_page: 100
             })
-            if (commits.length !== pr.commits) throw Error('Cannot verify every commit. Split this PR.')
+            if (commits.length !== pr.commits) { throw Error('Cannot verify every commit. Split this PR.') }
             const disallowed = /codex|claude|copilot|co-authored-by:.*\[bot\]|generated (with|by).*\bai\b/i
             const text = [pr.title, pr.user.login, ...commits.flatMap(c =>
               [c.commit.message, c.author?.login, c.commit.author?.name, c.commit.author?.email])]
@@ -81,8 +81,9 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:test-only@localhost:${{ job.services.postgres.ports['5432'] }}/postgres
         run: |
-          rustup toolchain install 1.99.1 --profile minimal --component llvm-tools-preview,rustfmt
+          rustup toolchain install 1.99.1 --profile minimal --component llvm-tools-preview,rustfmt,clippy
           cargo +1.99.1 fmt --manifest-path backend/Cargo.toml --check
+          cargo +1.99.1 clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings
           cargo +1.99.1 install cargo-llvm-cov --version 0.9.1 --locked
           cargo +1.99.1 llvm-cov --locked --manifest-path backend/Cargo.toml --summary-only \
             --ignore-filename-regex '/(tests/|tests\.rs$|flow_tests\.rs$)' --fail-under-lines 100 -- --include-ignored

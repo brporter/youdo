@@ -171,20 +171,18 @@ final class AccountService: NSObject, ASWebAuthenticationPresentationContextProv
 
     private func request(_ path: String, method: String = "GET", credential: NativeCredential? = nil,
                          body: Data? = nil, deletionClaim: String? = nil) async throws -> Data {
-        let session = injectedSession ?? SyncTransport.session()
-        defer { if injectedSession == nil { session.finishTasksAndInvalidate() } }
+        let session = injectedSession ?? AccountHTTP.shared
         var request = URLRequest(url: origin.appending(path: path), timeoutInterval: 15)
         request.httpMethod = method
         request.httpBody = body
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         if let deletionClaim { request.setValue(deletionClaim, forHTTPHeaderField: "X-YouDo-Deletion-Claim") }
         if let credential {
-            request.setValue("Bearer " + credential.token, forHTTPHeaderField: "Authorization")
-            request.setValue(credential.account.id, forHTTPHeaderField: "X-YouDo-Account")
+            AccountHTTP.authorize(&request, with: credential)
         }
         let (data, response) = try await session.data(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw AccountError.invalidResponse }
-        guard (200...299).contains(status) else { throw AccountError.status(status) }
+        guard HTTPStatus.success.contains(status) else { throw AccountError.status(status) }
         return data
     }
 }

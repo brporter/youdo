@@ -27,7 +27,7 @@ private final class RecoveryProtocol: URLProtocol, @unchecked Sendable {
 
 @MainActor
 final class WorkspaceRecoveryTests: XCTestCase {
-    private func withAccount(model: WorkspaceModel = WorkspaceModel(), _ test: (WorkspaceModel, GuestStore) async throws -> Void) async throws {
+    private func withAccount(model: WorkspaceModel = WorkspaceModel(), _ test: (WorkspaceModel, WorkspaceDatabase) async throws -> Void) async throws {
         let origin = try XCTUnwrap(URL(string: "https://\(UUID().uuidString).invalid"))
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RecoveryProtocol.self]
@@ -47,8 +47,8 @@ final class WorkspaceRecoveryTests: XCTestCase {
         model.configureAccount { AccountService(origin: $0, session: session) }
         let scope = model.reminderScope
         guard scope != "guest" else { return XCTFail("Expected isolated account storage") }
-        defer { try? GuestStore.deleteAccount(scope) }
-        try await test(model, GuestStore.open(account: scope))
+        defer { try? WorkspaceDatabase.deleteAccount(scope) }
+        try await test(model, WorkspaceDatabase.open(account: scope))
     }
 
     func testUnreadableStore() async throws {
@@ -95,8 +95,8 @@ extension WorkspaceRecoveryTests {
     private func renderAccount(_ model: WorkspaceModel, started: Bool) {
         let view = WorkspaceContent(model: model, notifications: ReminderDelegate(),
                                     navigation: WorkspaceNavigation(selection: "today"), started: .constant(started))
-        _ = view.settings().body.signOutActions(pending: true)
-        _ = view.settings().body.signOutActions(pending: false)
+        _ = view.settings().body.signOutActions(.pending)
+        _ = view.settings().body.signOutActions(.synced)
         let host = UIHostingController(rootView: view)
         let size = CGSize(width: 390, height: 844)
         host.view.frame = CGRect(origin: .zero, size: size)

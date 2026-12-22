@@ -1,3 +1,4 @@
+import { httpStatus } from './http.js';
 import { appPath } from './app-path.js';
 
 export const browserOp = Object.freeze({
@@ -27,10 +28,10 @@ function inScope(input) {
 }
 
 function responseOutcome(status) {
-  if (status >= 200 && status < 300) { return 'ok'; }
-  if (status >= 300 && status < 400) { return 'redirect'; }
-  if (status >= 400 && status < 500) { return 'client_error'; }
-  if (status >= 500 && status < 600) { return 'server_error'; }
+  if (status >= httpStatus.ok && status < httpStatus.multipleChoices) { return 'ok'; }
+  if (status >= httpStatus.multipleChoices && status < httpStatus.badRequest) { return 'redirect'; }
+  if (status >= httpStatus.badRequest && status < httpStatus.internalServerError) { return 'client_error'; }
+  if (status >= httpStatus.internalServerError && status < httpStatus.endExclusive) { return 'server_error'; }
   return 'other';
 }
 
@@ -93,7 +94,8 @@ function holdOffline(reporter) {
   }
 }
 
-function flush(reporter, keepalive = false) {
+function flush(reporter, mode = 'normal') {
+  const keepalive = mode === 'final';
   if (!reporter.enabled || !reporter.total || reporter.inFlight || (keepalive && reporter.finalSent)) { return; }
   if (navigator.onLine === false) { holdOffline(reporter); return; }
   if (keepalive) { reporter.finalSent = true; }
@@ -107,7 +109,7 @@ function flush(reporter, keepalive = false) {
       headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(4000),
     }).catch(() => {}).finally(() => {
       reporter.inFlight = false;
-      if (active === reporter && reporter.hidden) { flush(reporter, true); }
+      if (active === reporter && reporter.hidden) { flush(reporter, 'final'); }
     });
   } catch {
     reporter.inFlight = false;
@@ -117,7 +119,7 @@ function flush(reporter, keepalive = false) {
 export function startBrowserReports() {
   const reporter = { samples: [], rows: new Map(), total: 0, enabled: false, inFlight: false };
   active = reporter;
-  const hide = () => { reporter.hidden = true; flush(reporter, true); };
+  const hide = () => { reporter.hidden = true; flush(reporter, 'final'); };
   const visibility = () => {
     if (document.visibilityState === 'hidden') { hide(); }
     else { reporter.hidden = false; reporter.finalSent = false; }

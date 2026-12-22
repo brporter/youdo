@@ -105,7 +105,7 @@ final class SyncCoordinatorTests: XCTestCase {
     private func store() throws -> AccountSyncStore {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite")
         addTeardownBlock { try FileManager.default.removeItem(at: url) }
-        let local = AccountSyncStore(backing: GuestStore(file: url, key: SymmetricKey(size: .bits256)))
+        let local = AccountSyncStore(backing: WorkspaceDatabase(file: url, key: SymmetricKey(size: .bits256)))
         try local.initialize()
         return local
     }
@@ -131,7 +131,7 @@ final class SyncCoordinatorTests: XCTestCase {
         return try local.enqueue(patch)
     }
 
-    func testPageTraversalThenRefreshesExpiredOrChangedGeneration() async throws {
+    func testPageRecovery() async throws {
         for recovery in ["expired", "new"] {
             let local = try store()
             let (initial, workspace) = try await coordinator("paged", local).syncProjection()
@@ -152,7 +152,7 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertTrue(acknowledged.actions.isEmpty)
     }
 
-    func testSyncBatchStopsAfterSixteenIdempotentCreatesAndKeepsConflictForReview() async throws {
+    func testBatchLimitAndConflict() async throws {
         let local = try store()
         let client = coordinator("ok", local)
         let replica = try await client.sync()
@@ -174,7 +174,19 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertNil(second.actions.first?.frozen)
     }
 
-    func testPreconditionRetryBoundAndBlockedEdits() async throws {
+    func testSeparateRetryBudgets() async throws {
+        let local = try store()
+        _ = try await coordinator("ok", local).sync()
+        _ = try enqueuePatch(local)
+        do {
+            _ = try await coordinator("rate", local).sync()
+            XCTFail("Expected throttling")
+        } catch is SyncHTTPError {}
+        let saved = try XCTUnwrap(local.load().actions.first)
+        XCTAssertEqual(saved.retries, 0)
+    }
+
+    func testRetryLimit() async throws {
         let local = try store()
         _ = try await coordinator("ok", local).sync()
         let draft = try enqueuePatch(local)
@@ -187,7 +199,7 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertNil(result.actions[1].frozen)
     }
 
-    func testGenerationRejectionRetainsActionForReview() async throws {
+    func testGenerationReview() async throws {
         let local = try store()
         _ = try await coordinator("ok", local).sync()
         _ = try enqueuePatch(local)
@@ -196,7 +208,7 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(result.baseline?.generation, ReplicaProtocol.replacement)
     }
 
-    func testThrottledWritesRespectRetryAfterAndUnauthorizedDoesNotRetry() async throws {
+    func testRateLimitAndLogin() async throws {
         for mode in ["rate", "login"] {
             let local = try store()
             _ = try await coordinator("ok", local).sync()
@@ -222,7 +234,7 @@ final class SyncCoordinatorTests: XCTestCase {
         }
     }
 
-    func testUploadsAndResumesCommitFromPersistedId() async throws {
+    func testResumeCommit() async throws {
         let local = try store()
         let client = coordinator("ok", local)
         let base = try await client.sync()

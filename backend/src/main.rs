@@ -201,6 +201,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .max_connections(5)
         .connect(&env::var("DATABASE_URL")?)
         .await?;
+    sqlx::query(include_str!("preflight.sql"))
+        .execute(&pool)
+        .await?;
     sqlx::migrate!().run(&pool).await?;
     let mut args = env::args().skip(1);
     if let Some(group) = args.next() {

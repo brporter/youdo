@@ -102,8 +102,10 @@ struct SyncPage: Decodable, Sendable {
     let cursor: String?
     let nextPage: String?
 
-    func checked(after previous: Self?, share: String?, snapshot: Bool) throws {
-        guard mode == (snapshot ? "snapshot" : "changes"),
+    enum Mode: String { case snapshot, changes }
+
+    func checked(after previous: Self?, share: String?, expected: Mode) throws {
+        guard mode == expected.rawValue,
               scope.type == (share == nil ? "personal" : "share"), scope.shareId == share,
               pageIndex == (previous.map { $0.pageIndex + 1 } ?? 0),
               previous.map({ $0.generation == generation && $0.through == through && $0.readId == readId }) ?? true,
@@ -112,7 +114,7 @@ struct SyncPage: Decodable, Sendable {
         else { throw AccountError.invalidResponse }
         for row in changes {
             try row.checked()
-            guard row.version <= through, !snapshot || !row.deleted else { throw AccountError.invalidResponse }
+            guard row.version <= through, expected == .changes || !row.deleted else { throw AccountError.invalidResponse }
         }
     }
 }
@@ -150,6 +152,7 @@ struct FrozenSyncRequest: Codable, Sendable {
 }
 
 struct SyncUpload: Codable, Sendable {
+    static let partSize = 1_048_576
     let operation: String
     let expectedHead: SyncVersion
     let start: UUID
@@ -158,6 +161,8 @@ struct SyncUpload: Codable, Sendable {
 }
 
 struct SyncTransport: Sendable {
+    enum WriteCondition { case standard, create }
+
     let origin: URL
     let credential: NativeCredential
     var share: String? = nil
@@ -165,7 +170,7 @@ struct SyncTransport: Sendable {
 
     func request(_ path: [String], method: String = "GET", query: [URLQueryItem] = [],
                  body: Data? = nil, type: String = "application/json", key: UUID? = nil, generation: UUID? = nil,
-                 version: SyncVersion? = nil, create: Bool = false) async throws -> Data {
+                 version: SyncVersion? = nil, condition: WriteCondition = .standard) async throws -> Data {
         let scope = share.map { ["shares", $0] } ?? []
         let segments = ["api", "v2"] + scope + path
         guard segments.allSatisfy({ $0.range(of: #"\A[A-Za-z0-9_-]{1,512}\z"#, options: .regularExpression) != nil }),
@@ -176,30 +181,20 @@ struct SyncTransport: Sendable {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.httpMethod = method
         request.httpBody = body
-        request.setValue("Bearer " + credential.token, forHTTPHeaderField: "Authorization")
-        request.setValue(credential.account.id, forHTTPHeaderField: "X-YouDo-Account")
+        AccountHTTP.authorize(&request, with: credential)
         if body != nil { request.setValue(type, forHTTPHeaderField: "Content-Type") }
         if let key { request.setValue(key.uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key") }
         if let generation { request.setValue(generation.uuidString.lowercased(), forHTTPHeaderField: "X-YouDo-Generation") }
         if let version { request.setValue("\"\(version.value)\"", forHTTPHeaderField: "If-Match") }
-        if create { request.setValue("*", forHTTPHeaderField: "If-None-Match") }
-        let session = injectedSession ?? Self.session()
-        defer { if injectedSession == nil { session.finishTasksAndInvalidate() } }
+        if condition == .create { request.setValue("*", forHTTPHeaderField: "If-None-Match") }
+        let session = injectedSession ?? AccountHTTP.shared
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AccountError.invalidResponse }
-        guard (200...299).contains(http.statusCode) else {
+        guard HTTPStatus.success.contains(http.statusCode) else {
             let error = try? JSONDecoder().decode(SyncHTTPError.Payload.self, from: data)
             throw SyncHTTPError(status: http.statusCode, code: error?.error.code,
                                 retryAfter: http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init))
         }
         return data
-    }
-
-    static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        return URLSession(configuration: configuration, delegate: RejectRedirect(), delegateQueue: nil)
     }
 }

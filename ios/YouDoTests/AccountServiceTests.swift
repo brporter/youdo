@@ -73,7 +73,7 @@ final class AccountServiceTests: XCTestCase {
         } catch AccountError.status(403) {}
     }
 
-    func testDeletionStatusUsesClaimWithoutCredential() async throws {
+    func testDeletionClaim() async throws {
         let id = Data(repeating: 23, count: 32).base64URL
         let claim = Data(repeating: 255, count: 32).base64URL
         let server = try await service { request in
@@ -110,7 +110,7 @@ final class AccountServiceTests: XCTestCase {
     }
 
     #if os(iOS)
-    func testBrowserAuthenticationRequiresSecureOrigin() async throws {
+    func testSecureBrowserOrigin() async throws {
         let server = AccountService(origin: URL(string: "http://example.invalid")!)
         do {
             _ = try await server.signIn(provider: "example")
@@ -123,7 +123,7 @@ final class AccountServiceTests: XCTestCase {
         } catch AccountError.invalidResponse {}
     }
 
-    func testKeychainCredentialReplacementAndIdempotentClear() throws {
+    func testCredentialReplacement() throws {
         let origin = URL(string: "https://\(UUID().uuidString).invalid")!
         defer { try? CredentialStore.clear(origin: origin) }
         XCTAssertNil(try CredentialStore.load(origin: origin))

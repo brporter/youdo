@@ -1,3 +1,4 @@
+use super::protocol::Presence;
 use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -318,7 +319,7 @@ pub(super) async fn commit(
             };
             let changes = inserted
                 .iter()
-                .map(|(kind, id)| write::affected(*kind, id, rev, false))
+                .map(|(kind, id)| write::affected(*kind, id, rev, Presence::Present))
                 .collect();
             write::acknowledgment(mutation, rev, changes, None, StatusCode::OK)
         }
@@ -470,7 +471,7 @@ async fn restore_selection(
         version,
         affected
             .iter()
-            .map(|(kind, id)| write::affected(*kind, id, version, false))
+            .map(|(kind, id)| write::affected(*kind, id, version, Presence::Present))
             .collect(),
         None,
         StatusCode::OK,

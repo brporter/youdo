@@ -35,7 +35,7 @@ final class SyncActionTests: XCTestCase {
         XCTAssertEqual(pending.problem, problem, file: file, line: line)
     }
 
-    func testCreateAndDeleteAreIdempotent() throws {
+    func testIdempotentEdits() throws {
         let empty = Workspace()
         let populated = Workspace(tasks: [task])
         let changed = Workspace(tasks: [TaskRecord(id: "a", title: "Walk")])
@@ -63,7 +63,7 @@ final class SyncActionTests: XCTestCase {
         XCTAssertThrowsError(try SyncActions.freeze(&remove, replica: current))
     }
 
-    func testPatchPreservesRemoteFieldsAndRejectsCollisions() throws {
+    func testPatchCollisions() throws {
         var old = task
         old.reminderDismissed = true
         old.reminder = 100
@@ -92,7 +92,7 @@ final class SyncActionTests: XCTestCase {
         XCTAssertThrowsError(try SyncActions.mergeDraft(old, desired: desired, remote: remote))
     }
 
-    func testStepEditsMergeIndependently() throws {
+    func testIndependentStepEdits() throws {
         var original = task
         original.steps = [TaskStep(id: "a", title: "First"), TaskStep(id: "b", title: "Second")]
         var local = original
@@ -112,7 +112,7 @@ final class SyncActionTests: XCTestCase {
         try expectProblem("field_conflict", patch, Workspace(tasks: [remote]))
     }
 
-    func testRecurrenceRequiresOriginalScheduleAndUnmodifiedSuccessor() throws {
+    func testRecurrenceGuards() throws {
         var recurring = task
         recurring.recurrence = .daily
         recurring.due = "2026-12-15"
@@ -143,7 +143,7 @@ final class SyncActionTests: XCTestCase {
         try expectProblem("recurrence_conflict", reopen, changed)
     }
 
-    func testReorderRespectsListAndCompletionSection() throws {
+    func testReorderScope() throws {
         let completed = TaskRecord(id: "b", title: "Done", completedAt: 12)
         let last = TaskRecord(id: "c", title: "Plan")
         let before = Workspace(tasks: [task, completed, last])
@@ -161,7 +161,7 @@ final class SyncActionTests: XCTestCase {
         try expectProblem("deleted", order, Workspace())
     }
 
-    func testGroupAndListCommandsPreserveVersions() throws {
+    func testCommandVersions() throws {
         let before = Workspace(tasks: [TaskRecord(id: "a", title: "Read", listId: "l")],
                                lists: [TaskList(id: "l", name: "Work", groupId: "g"),
                                        TaskList(id: "z", name: "Home", groupId: "g")],
@@ -199,7 +199,7 @@ final class SyncActionTests: XCTestCase {
         try expectProblem("field_conflict", list, conflicting)
     }
 
-    func testTransfersUploadOnlyMissingRecordsAndSplitLargePayloads() throws {
+    func testSplitMissingRecords() throws {
         let before = Workspace(tasks: [task])
         var after = before
         after.tasks[0].title = "Edited"

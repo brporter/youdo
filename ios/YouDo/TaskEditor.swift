@@ -49,7 +49,7 @@ struct TaskEditorForm: View {
     let lists: [TaskList]
     let today: String
     let model: WorkspaceModel
-    let refresh: (Bool) -> Void
+    let refresh: (WorkspaceModel.Permission) -> Void
     let close: () -> Void
 
     var selectedToday: Binding<Bool> {
@@ -145,7 +145,7 @@ struct TaskEditorForm: View {
     var remove: () -> Void {
         {
             let id = draft.baseline.id
-            if model.change(intent: .edit(.task, id), undoable: true, { $0.tasks.removeAll { $0.id == id } }) { close() }
+            if model.change(intent: .edit(.task, id), history: .record, { $0.tasks.removeAll { $0.id == id } }) { close() }
         }
     }
 
@@ -157,7 +157,7 @@ struct TaskEditorForm: View {
                 try workspace.saveDraft(draft.task, baseline: baseline)
             }) else { return }
 
-            if updatedReminder && draft.task.reminder != nil { refresh(true) }
+            if updatedReminder && draft.task.reminder != nil { refresh(.request) }
             close()
         }
     }

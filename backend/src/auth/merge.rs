@@ -92,6 +92,7 @@ pub(super) async fn review(
         .ok_or(StatusCode::CONFLICT)?;
     let hash = URL_SAFE_NO_PAD.encode(digest(snapshot.to_string()));
     let mut workspaces = Vec::new();
+    let mut documents = Vec::new();
     for id in ids {
         let doc = crate::sync::assemble(db, id).await?;
         let count = |key: &str| doc[key].as_array().map_or(0, Vec::len);
@@ -102,6 +103,7 @@ pub(super) async fn review(
             .filter(|s| s["owner_id"] == id || s["recipient_id"] == id)
             .count();
         workspaces.push(json!({"lists":count("lists"),"tasks":count("tasks"),"shares":shares}));
+        documents.push(doc);
     }
     let methods: Vec<_> = snapshot["methods"]
         .as_array()
@@ -119,14 +121,16 @@ pub(super) async fn review(
     let Some(source) = source else {
         return Ok(preview);
     };
-    let mut left = crate::sync::assemble(db, keep).await?;
+    // The preview already read both trees under the merge locks.
+    let right = documents.pop().expect("source workspace");
+    let mut left = documents.pop().expect("destination workspace");
     let shared = snapshot["shares"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|s| s["list_id"].as_str())
         .collect();
-    let lists = combine(&mut left, crate::sync::assemble(db, source).await?, &shared)?;
+    let lists = combine(&mut left, right, &shared)?;
     crate::sync::replace(db, keep, &left).await?;
     sqlx::query("SELECT finish_account_merge($1,$2,$3)")
         .bind(keep)

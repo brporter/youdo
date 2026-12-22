@@ -3,8 +3,7 @@ import Foundation
 extension SyncTransport {
     // A signal asks the existing sync coordinator to reconcile from its saved cursor.
     func observeChanges(_ wake: @MainActor @Sendable () -> Void) async {
-        let session = injectedSession ?? Self.session()
-        defer { if injectedSession == nil { session.invalidateAndCancel() } }
+        let session = injectedSession ?? AccountHTTP.shared
 
         var delay: TimeInterval = 1
         let maximumDelay: TimeInterval = 60
@@ -37,8 +36,7 @@ extension SyncTransport {
         guard let endpoint = url?.url else { throw AccountError.invalidResponse }
 
         var request = URLRequest(url: endpoint, timeoutInterval: 10)
-        request.setValue("Bearer " + credential.token, forHTTPHeaderField: "Authorization")
-        request.setValue(credential.account.id, forHTTPHeaderField: "X-YouDo-Account")
+        AccountHTTP.authorize(&request, with: credential)
         let socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 128
         socket.resume()

@@ -23,6 +23,6 @@ fn outcomes() {
 }
 
 #[test]
-fn browser_session_redirect_is_success() {
+fn redirect_is_success() {
     assert_eq!(result(StatusCode::SEE_OTHER), "success");
 }

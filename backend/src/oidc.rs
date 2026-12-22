@@ -50,6 +50,23 @@ type OidcResult<T> = Result<T, &'static str>;
 const MS_HOST: &str = "https://login.microsoftonline.com";
 const MS_TEMPLATE: &str = "https://login.microsoftonline.com/{tenantid}/v2.0";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    SignIn,
+    Link,
+    Delete,
+}
+
+impl Purpose {
+    pub(crate) fn for_attempt(deletion: Option<&str>, link: Option<&str>) -> Self {
+        match (deletion, link) {
+            (Some(_), _) => Self::Delete,
+            (_, Some(_)) => Self::Link,
+            _ => Self::SignIn,
+        }
+    }
+}
+
 pub struct Authorization {
     pub url: String,
     pub state: String,
@@ -92,7 +109,7 @@ enum Registration {
 
 enum Credentials {
     Static(ClientSecret, Option<ClientSecret>),
-    Signed(apple::Signer),
+    Signed(Box<apple::Signer>),
 }
 
 struct Metadata {
@@ -152,7 +169,7 @@ impl Provider {
         };
 
         let credentials = if let Some(signer) = signer {
-            Some(Credentials::Signed(signer))
+            Some(Credentials::Signed(Box::new(signer)))
         } else {
             if name == "apple" && (ios_id.is_some() || ios_secret.is_some()) {
                 ios_id.as_ref().ok_or("missing YOUDO_APPLE_IOS_CLIENT_ID")?;
@@ -338,7 +355,7 @@ impl Provider {
             .set_redirect_uri(self.redirect.clone())
     }
 
-    pub async fn authorize(&self, reauthenticate: bool) -> OidcResult<Authorization> {
+    pub async fn authorize(&self, purpose: Purpose) -> OidcResult<Authorization> {
         let (metadata, _) = self.metadata().await?;
         let client = self.client(metadata, None);
         let mut request = client.authorize_url(
@@ -347,7 +364,7 @@ impl Provider {
             Nonce::new_random,
         );
         request = request.add_scope(openidconnect::Scope::new("email".into()));
-        if reauthenticate && self.name == "google" {
+        if purpose != Purpose::SignIn && self.name == "google" {
             request = request
                 .add_extra_param("prompt", "select_account")
                 .add_extra_param("max_age", "0");
@@ -362,7 +379,7 @@ impl Provider {
             request = request.set_pkce_challenge(challenge);
             Some(verifier.secret().to_owned())
         };
-        if reauthenticate && self.name == "microsoft" {
+        if purpose != Purpose::SignIn && self.name == "microsoft" {
             request = request.add_extra_param("prompt", "login");
         }
         let (url, state, nonce) = request.url();
@@ -379,7 +396,7 @@ impl Provider {
         code: String,
         nonce: String,
         verifier: Option<String>,
-        deleting: bool,
+        purpose: Purpose,
     ) -> OidcResult<VerifiedIdentity> {
         let (metadata, keys) = self.metadata().await?;
         let (_, secret) = self.credential(Registration::Web).await?;
@@ -395,7 +412,7 @@ impl Provider {
             .map_err(|_| "code exchange failed")?;
         telemetry::local("oidc.verify", || {
             let token = response.id_token().ok_or("provider returned no ID token")?;
-            let revocation_token = (deleting && self.name == "apple")
+            let revocation_token = (purpose == Purpose::Delete && self.name == "apple")
                 .then(|| AppleRevocationToken::new(Registration::Web, &response));
             self.validate_token(
                 token,

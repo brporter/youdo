@@ -1,3 +1,4 @@
+use super::protocol::Presence;
 use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -66,39 +67,25 @@ pub(super) enum Command {
 
 impl Command {
     pub(super) fn observe(&self) {
-        crate::telemetry::refine_command(self.operation());
-        crate::telemetry::action(match self {
-            Self::CompleteRecurring { .. } => "task_complete_recurring",
-            Self::ReopenRecurring { .. } => "task_reopen_recurring",
-            Self::RestoreTask { .. } => "task_restore",
+        use crate::telemetry::Operation::*;
+        let (operation, action) = match self {
+            Self::CompleteRecurring { .. } => (TaskCompleteRecurring, "task_complete_recurring"),
+            Self::ReopenRecurring { .. } => (TaskReopenRecurring, "task_reopen_recurring"),
+            Self::RestoreTask { .. } => (TaskRestore, "task_restore"),
             Self::RemoveList {
                 disposition: Disposition::Move,
                 ..
-            } => "list_remove_move",
-            Self::RemoveList { .. } => "list_remove_delete",
-            Self::RemoveGroup { .. } => "group_remove",
+            } => (ListRemove, "list_remove_move"),
+            Self::RemoveList { .. } => (ListRemove, "list_remove_delete"),
+            Self::RemoveGroup { .. } => (GroupRemove, "group_remove"),
             Self::MoveBefore { kind, .. } => match kind {
-                Kind::Task => "task_reorder",
-                Kind::List => "list_reorder",
-                Kind::Group => "group_reorder",
+                Kind::Task => (TaskMove, "task_reorder"),
+                Kind::List => (ListMove, "list_reorder"),
+                Kind::Group => (GroupMove, "group_reorder"),
             },
-        });
-    }
-
-    pub(super) fn operation(&self) -> crate::telemetry::Operation {
-        use crate::telemetry::Operation::*;
-        match self {
-            Self::CompleteRecurring { .. } => TaskCompleteRecurring,
-            Self::ReopenRecurring { .. } => TaskReopenRecurring,
-            Self::RestoreTask { .. } => TaskRestore,
-            Self::RemoveList { .. } => ListRemove,
-            Self::RemoveGroup { .. } => GroupRemove,
-            Self::MoveBefore { kind, .. } => match kind {
-                Kind::Task => TaskMove,
-                Kind::List => ListMove,
-                Kind::Group => GroupMove,
-            },
-        }
+        };
+        crate::telemetry::refine_command(operation);
+        crate::telemetry::action(action);
     }
 }
 
@@ -149,11 +136,13 @@ async fn order_version(
     Ok(())
 }
 
+type RecordChange = (Kind, Option<Record>, Option<(Value, i64)>);
+
 async fn apply_records(
     db: &mut PgConnection,
     access: &Access,
     mutation: Uuid,
-    changes: Vec<(Kind, Option<Record>, Option<(Value, i64)>)>,
+    changes: Vec<RecordChange>,
 ) -> Result<Effect> {
     if changes.is_empty() {
         return Ok(write::acknowledgment(
@@ -182,7 +171,12 @@ async fn apply_records(
             after.as_ref().map(|(value, pos)| (value, *pos)),
         )
         .await?;
-        affected.push(write::affected(kind, id, rev, after.is_none()));
+        affected.push(write::affected(
+            kind,
+            id,
+            rev,
+            Presence::from(after.is_none()),
+        ));
     }
     Ok(write::acknowledgment(
         mutation,

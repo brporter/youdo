@@ -11,7 +11,7 @@ func withEditorStore(_ test: (WorkspaceModel) throws -> Void) rethrows {
     defaults.set(id, forKey: key)
     defer {
         defaults.set(old, forKey: key)
-        try? GuestStore.deleteAccount("ui-test-" + id)
+        try? WorkspaceDatabase.deleteAccount("ui-test-" + id)
     }
     let model = WorkspaceModel()
     model.open()
@@ -61,7 +61,7 @@ final class TaskEditorTests: XCTestCase {
         model.error = "Save failed"
         let editor = TaskEditor(task: draft.task, lists: [list], today: today, model: model)
         let installed = editor.body
-        installed.refresh(false)
+        installed.refresh(.check)
         installed.close()
         _ = form.body
         _ = form.listOptions.content(list)
@@ -82,7 +82,7 @@ final class TaskEditorTests: XCTestCase {
             let task = TaskRecord(title: "Original", reminderDelivered: true)
             XCTAssertTrue(model.importWorkspace(Workspace(tasks: [task])))
             let draft = TaskDraft(task)
-            var refreshes = [Bool]()
+            var refreshes = [WorkspaceModel.Permission]()
             var closed = 0
             let form = TaskEditorForm(draft: draft, lists: [], today: today, model: model,
                                       refresh: { refreshes.append($0) }, close: { closed += 1 })
@@ -91,7 +91,7 @@ final class TaskEditorTests: XCTestCase {
             form.save()
             XCTAssertEqual(model.workspace?.tasks.first?.title, "Updated")
             XCTAssertEqual(model.workspace?.tasks.first?.reminderDelivered, false)
-            XCTAssertEqual(refreshes, [true])
+            XCTAssertEqual(refreshes, [.request])
             XCTAssertEqual(closed, 1)
 
             form.requestRemoval()
@@ -103,7 +103,7 @@ final class TaskEditorTests: XCTestCase {
 
             form.save()
             XCTAssertNotNil(model.error)
-            XCTAssertEqual(refreshes, [true])
+            XCTAssertEqual(refreshes, [.request])
             XCTAssertEqual(closed, 2)
         }
     }

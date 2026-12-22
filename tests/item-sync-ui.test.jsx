@@ -58,9 +58,9 @@ function harness(initial = {}) {
 
 function sessionFetch(overrides = {}) {
   const calls = vi.fn(async url=>{
-    if(url==='/api/session') return Response.json({account,providers:[],...overrides.session});
-    if(url==='/auth/logout') return new Response(null,{status:overrides.logout ?? 204});
-    if(url==='/api/v2/shares') return Response.json(overrides.shares ?? []);
+    if(url==='/api/session') { return Response.json({account,providers:[],...overrides.session}); }
+    if(url==='/auth/logout') { return new Response(null,{status:overrides.logout ?? 204}); }
+    if(url==='/api/v2/shares') { return Response.json(overrides.shares ?? []); }
     throw Error('Unexpected request '+url);
   });
   vi.stubGlobal('fetch',calls);
@@ -90,10 +90,10 @@ test('account settings offer both conflict outcomes',async()=>{
   const dialog=within(await screen.findByRole('dialog',{name:'Data settings'}));
   await dialog.findByText('Your edit · Local');
   click('Use current version',dialog);
-  expect(runner.resolve).toHaveBeenCalledWith(false);
+  expect(runner.resolve).toHaveBeenCalledWith('server', conflict);
   act(()=>update({conflict,status:{kind:'conflict'}}));
   click('Keep my edit',dialog);
-  expect(runner.resolve).toHaveBeenCalledWith(true);
+  expect(runner.resolve).toHaveBeenCalledWith('device', conflict);
 });
 
 test('sign-out decisions protect queued edits and resume the runner if logout fails',async()=>{
@@ -115,8 +115,11 @@ test('sign-out decisions protect queued edits and resume the runner if logout fa
   act(()=>update({pending:1}));
   click('Discard local edits and sign out',await signOut());
   await waitFor(()=>expect(runner.resume).toHaveBeenCalledOnce());
-  expect(runner.discardPending).toHaveBeenCalledOnce();
-  expect(calls.mock.calls.filter(([url])=>url==='/auth/logout')).toHaveLength(2);
+  expect(runner.discardPending).not.toHaveBeenCalled();
+  calls.mockResolvedValueOnce(new Response(null, { status: constants.HTTP_STATUS_NO_CONTENT }));
+  click('Discard local edits and sign out', await signOut());
+  await waitFor(() => expect(runner.discardPending).toHaveBeenCalledOnce());
+  expect(calls.mock.calls.filter(([url])=>url==='/auth/logout')).toHaveLength(3);
 });
 
 test('overdue reminders wait for the runner and show retryable storage errors',async()=>{
@@ -139,7 +142,7 @@ test('a scoped collaborator uses item edits, resolves a conflict, and closes pri
   click('Keep my edit');
   act(()=>update({conflict:change}));
   click('Use current version');
-  expect(runner.resolve.mock.calls).toEqual([[true],[false]]);
+  expect(runner.resolve.mock.calls).toEqual([['device', change], ['server', change]]);
   click('Priority for Coffee');
   await waitFor(()=>expect(runner.enqueue).toHaveBeenCalledWith(expect.objectContaining({id:'t7'}),expect.anything(),expect.anything()));
   click('Coffee');
@@ -234,4 +237,15 @@ test('scheduled item sync reports document visibility on each tick',async()=>{
     timer.mockRestore();
     hide.mockRestore();
   }
+});
+
+test('cold catalog removes a revoked share even without an earlier refresh', async () => {
+  const db = await openStore();
+  const store = storeFor(db, account.id + '/share/987');
+  try {
+    await store.enqueue({ operation: {} });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json([])));
+    renderHook(() => useShares(account.id));
+    await waitFor(async () => expect((await store.load()).baseline.revoked).toBe(true));
+  } finally { db.close(); }
 });

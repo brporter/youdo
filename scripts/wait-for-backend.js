@@ -9,7 +9,7 @@ while (true) {
     signal: AbortSignal.timeout(1500),
     redirect: 'manual',
   }).catch(() => null);
-  if (response?.status === 200) break;
+  if (response?.status === 200) { break; }
   if (Date.now() >= deadline) {
     throw new Error('Backend unavailable after five minutes. Check the YouDo backend console.');
   }

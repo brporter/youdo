@@ -30,7 +30,7 @@ fn stream(frames: Vec<Result<Frame<Bytes>, io::Error>>, end: bool) -> Body {
 }
 
 #[tokio::test]
-async fn monitor_preserves_data_trailers_and_errors() {
+async fn preserve_body_frames() {
     for end in [false, true] {
         let frames = stream(
             vec![

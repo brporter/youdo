@@ -35,7 +35,7 @@ final class AccountFallbackTests: XCTestCase {
         for status in [400, 503] {
             let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: file) }
-            let store = AccountSyncStore(backing: GuestStore(file: file, key: SymmetricKey(size: .bits256)))
+            let store = AccountSyncStore(backing: WorkspaceDatabase(file: file, key: SymmetricKey(size: .bits256)))
             try store.initialize()
             let origin = try XCTUnwrap(URL(string: "https://\(status).invalid"))
             let transport = SyncTransport(origin: origin, credential: credential, injectedSession: session)
@@ -61,7 +61,8 @@ final class AccountFallbackTests: XCTestCase {
                 XCTAssertNil(action.retryDate)
             } else {
                 XCTAssertNil(action.problem)
-                XCTAssertEqual(action.retries, 1)
+                XCTAssertEqual(action.networkAttempts, 1)
+                XCTAssertEqual(action.retries, 0)
                 XCTAssertGreaterThan(try XCTUnwrap(action.retryDate), start)
             }
         }

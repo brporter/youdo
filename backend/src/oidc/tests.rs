@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn common_authority_uses_guid_and_restricts_key_issuers() {
+fn restrict_common_issuers() {
     let tenant = "9188040d-6c67-4c5b-b112-36a304b66dad";
     let token = format!(
         "header.{}.signature",
