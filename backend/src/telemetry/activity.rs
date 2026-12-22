@@ -67,7 +67,6 @@ impl Activity {
         metrics: &Metrics,
         context: &Context,
         route: &str,
-        protocol: &'static str,
         status: StatusCode,
         seconds: f64,
     ) {
@@ -79,11 +78,7 @@ impl Activity {
         };
         let outcome = self.outcome.unwrap_or_else(|| result(status));
         let operation = KeyValue::new("operation", name);
-        let labels = [
-            operation.clone(),
-            KeyValue::new("scope", scope),
-            KeyValue::new("protocol", protocol),
-        ];
+        let labels = [operation.clone(), KeyValue::new("scope", scope)];
         context
             .span()
             .set_attribute(KeyValue::new("youdo.action", name));
@@ -92,7 +87,6 @@ impl Activity {
             &[
                 labels[0].clone(),
                 labels[1].clone(),
-                labels[2].clone(),
                 KeyValue::new("outcome", outcome),
             ],
         );

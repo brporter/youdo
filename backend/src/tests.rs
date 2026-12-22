@@ -155,11 +155,11 @@ async fn listener_stops_after_shutdown_signal() {
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
 async fn only_item_sync(pool: PgPool) {
-    let mode: String = sqlx::query_scalar("SELECT mode FROM sync_deployment")
+    let maintenance: bool = sqlx::query_scalar("SELECT maintenance FROM sync_deployment")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(mode, "rows");
+    assert!(!maintenance);
     let app = app_router(
         auth::Auth {
             pool,
@@ -196,7 +196,7 @@ async fn only_item_sync(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 #[ignore = "requires disposable PostgreSQL"]
 async fn upgrade_preserves_items(pool: PgPool) {
-    // Exercise the upgrade from the previous schema, including failed attempts.
+    // Exercise the upgrade from the previous schema.
     let migrations = sqlx::migrate!();
     for migration in migrations.iter().take_while(|m| m.version < 10) {
         sqlx::raw_sql(migration.sql.clone())
@@ -204,30 +204,28 @@ async fn upgrade_preserves_items(pool: PgPool) {
             .await
             .unwrap();
     }
-    let upgrade = async || {
-        let mut tx = pool.begin().await?;
-        sqlx::raw_sql(include_str!("../migrations/0010_item_sync_only.sql"))
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await
-    };
-    sqlx::query(r#"UPDATE workspace SET document='{"groups":[{"id":"g","name":"Home"}],"lists":[],"tasks":[]}'"#)
-        .execute(&pool).await.unwrap();
-    assert!(upgrade().await.unwrap_err().to_string().contains("Claim"));
-    sqlx::raw_sql("INSERT INTO accounts(provider,issuer,subject) VALUES ('google','test','owner');
-        INSERT INTO account_workspaces(account_id,revision,document) SELECT 1,1,document FROM workspace;
-        UPDATE workspace SET claimed_by=1").execute(&pool).await.unwrap();
-    assert!(upgrade().await.unwrap_err().to_string().contains("Convert"));
+
     sqlx::raw_sql(
-        "INSERT INTO workspace_groups(owner_id,id,version,position,value)
-        SELECT 1,'g',1,1024,document->'groups'->0 FROM account_workspaces;
-        UPDATE account_workspaces SET storage_version=2;
-        UPDATE sync_deployment SET mode='rows'",
+        r#"INSERT INTO accounts(provider,issuer,subject) VALUES ('google','test','owner');
+        INSERT INTO account_workspaces(account_id,revision,storage_version) VALUES (1,1,2);
+        INSERT INTO workspace_groups(owner_id,id,version,position,value)
+        VALUES (1,'g',1,1024,'{"id":"g","name":"Home"}');
+        UPDATE sync_deployment SET mode='maintenance'"#,
     )
     .execute(&pool)
     .await
     .unwrap();
-    upgrade().await.unwrap();
+
+    sqlx::raw_sql(include_str!("../migrations/0010_item_sync_only.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let maintenance: bool = sqlx::query_scalar("SELECT maintenance FROM sync_deployment")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(maintenance);
     let data = sync::assemble(&mut pool.acquire().await.unwrap(), 1)
         .await
         .unwrap();

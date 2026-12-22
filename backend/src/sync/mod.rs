@@ -1,9 +1,9 @@
 use crate::telemetry;
 mod access;
 mod activity;
+mod bulk;
 mod cleanup;
 mod commands;
-mod conversion;
 pub(crate) mod metrics;
 mod protocol;
 mod read;
@@ -31,10 +31,13 @@ use crate::{
 };
 use protocol::{ApiError, Kind, Result};
 
-pub(crate) use conversion::operate;
+pub(crate) use bulk::operate;
 
 pub(crate) async fn ensure_writable(db: &mut PgConnection) -> std::result::Result<(), StatusCode> {
-    if access::mode(db, true).await.map_err(crate::unavailable)? != "rows" {
+    if access::maintenance(db, access::Intent::Write)
+        .await
+        .map_err(crate::unavailable)?
+    {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     Ok(())
@@ -58,7 +61,7 @@ pub(crate) async fn replace(
     document: &Value,
 ) -> std::result::Result<i64, StatusCode> {
     telemetry::internal("sync.replace", async {
-        conversion::replace(db, owner, document)
+        bulk::replace(db, owner, document)
             .await
             .map_err(|error| error.status)
     })
@@ -375,7 +378,7 @@ async fn catalog(
     headers: HeaderMap,
 ) -> Result<Response> {
     telemetry::internal("share.catalog", async {
-        let mut tx = access::transaction(&pool, false).await?;
+        let mut tx = access::transaction(&pool, access::Intent::Read).await?;
         let rows = normalized_catalog(&mut tx, account.id).await?;
         telemetry::client("db.commit", tx.commit()).await?;
         let tag = telemetry::local("share.etag", || {

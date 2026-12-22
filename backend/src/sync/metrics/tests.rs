@@ -6,26 +6,19 @@ use super::*;
 fn buckets_use_route_and_verb() {
     let counts = Counts::default();
     let status = StatusCode::OK.as_u16();
-    for (route, verb, protocol, scope, method) in [
-        (
-            "/api/v2/shares/{share}/snapshot",
-            "HEAD",
-            "v2",
-            "share",
-            "HEAD",
-        ),
-        ("/api/v2/tasks/{id}", "PUT", "v2", "personal", "PUT"),
-        ("/api/v2/tasks/{id}", "OPTIONS", "v2", "personal", "other"),
+    for (route, verb, scope, method) in [
+        ("/api/v2/shares/{share}/snapshot", "HEAD", "share", "HEAD"),
+        ("/api/v2/tasks/{id}", "PUT", "personal", "PUT"),
+        ("/api/v2/tasks/{id}", "OPTIONS", "personal", "other"),
         (
             "/api/v2/shares/{share}/tasks/{id}",
             "DELETE",
-            "v2",
             "share",
             "DELETE",
         ),
     ] {
         record(&counts, route, verb, status, Duration::ZERO);
-        let key = (route.to_owned(), protocol, scope, method.to_owned(), status);
+        let key = (route.to_owned(), scope, method.to_owned(), status);
         assert_eq!(counts.lock().unwrap()[&key].count, 1);
     }
     record(&counts, "/health", "GET", status, Duration::ZERO);
@@ -52,7 +45,6 @@ fn buckets_aggregate_and_reset() {
         let all = counts.lock().unwrap();
         let key = (
             route.to_owned(),
-            "v2",
             "share",
             "GET".to_owned(),
             StatusCode::OK.as_u16(),

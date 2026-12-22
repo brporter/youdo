@@ -21,7 +21,7 @@ at the repository root. Publication does not update a running installation.
 ## Runtime requirements
 
 Provide a Compose project with an app service and a db service using PostgreSQL 17.
-Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials. Read the [Item Sync upgrade steps](ITEM-SYNC.md#upgrade) before updating an existing installation.
+Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials. Read the [Item Sync notes](ITEM-SYNC.md) before updating an existing installation.
 
 - `POSTGRES_PASSWORD` is used by the database and the app.
 

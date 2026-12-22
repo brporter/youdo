@@ -1362,7 +1362,7 @@ async fn catalog_and_maintenance(pool: PgPool) {
         client.get("/api/v2/snapshot", 503).await["error"]["code"],
         "temporarily_unavailable"
     );
-    operate(&pool, "rows").await.unwrap();
+    operate(&pool, "resume").await.unwrap();
     let rec = Client {
         app: router,
         actor: owner,

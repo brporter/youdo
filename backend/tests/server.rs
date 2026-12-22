@@ -154,6 +154,7 @@ async fn service_migrates_serves_and_shuts_down(pool: sqlx::PgPool) {
         if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
             assert_eq!(event["event"], "sync_requests");
             assert_eq!(event["count"], 1);
+            assert!(event.get("protocol").is_none());
             routes.push(event["route"].as_str().unwrap().to_owned());
         }
     }
@@ -454,11 +455,11 @@ async fn sync_cli_accepts_a_single_operation(pool: sqlx::PgPool) {
         "{}",
         String::from_utf8_lossy(&good.stderr)
     );
-    let mode: String = sqlx::query_scalar("SELECT mode FROM sync_deployment")
+    let maintenance: bool = sqlx::query_scalar("SELECT maintenance FROM sync_deployment")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(mode, "maintenance");
+    assert!(maintenance);
 }
 
 #[cfg(unix)]

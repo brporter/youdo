@@ -135,17 +135,23 @@ pub(crate) async fn operate(
     command: &str,
 ) -> std::result::Result<(), Box<dyn Error>> {
     let mut tx = pool.begin().await?;
-    let mode: String =
-        sqlx::query_scalar("SELECT mode FROM sync_deployment WHERE singleton FOR UPDATE")
-            .fetch_one(&mut *tx)
-            .await?;
     match command {
-        "maintenance" => {
-            sqlx::query("UPDATE sync_deployment SET mode='maintenance'")
+        "maintenance" | "resume" => {
+            sqlx::query("UPDATE sync_deployment SET maintenance=$1 WHERE singleton")
+                .bind(command == "maintenance")
                 .execute(&mut *tx)
                 .await?;
         }
-        "reset-generations" if mode == "maintenance" => {
+        "reset-generations" => {
+            let maintenance: bool = sqlx::query_scalar(
+                "SELECT maintenance FROM sync_deployment WHERE singleton FOR UPDATE",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            if !maintenance {
+                return Err("run sync maintenance first".into());
+            }
+
             sqlx::query("UPDATE account_workspaces SET generation=gen_random_uuid()")
                 .execute(&mut *tx)
                 .await?;
@@ -156,13 +162,8 @@ pub(crate) async fn operate(
                 .execute(&mut *tx)
                 .await?;
         }
-        "rows" if mode == "maintenance" => {
-            sqlx::query("UPDATE sync_deployment SET mode='rows'")
-                .execute(&mut *tx)
-                .await?;
-        }
         _ => {
-            return Err("expected sync maintenance, rows or reset-generations".into());
+            return Err("expected sync maintenance, resume or reset-generations".into());
         }
     }
     tx.commit().await?;

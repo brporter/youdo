@@ -1,21 +1,3 @@
--- A populated document must be converted and verified by the previous release.
--- Never start with an empty replica in its place.
-LOCK TABLE sync_deployment, workspace, account_workspaces IN ACCESS EXCLUSIVE MODE;
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM workspace WHERE claimed_by IS NULL
-               AND document <> '{"groups":[],"lists":[],"tasks":[]}'::jsonb) THEN
-        RAISE EXCEPTION 'Claim the pre-account workspace with the previous release before upgrading';
-    END IF;
-
-    IF EXISTS (SELECT 1 FROM account_workspaces
-               WHERE storage_version = 1 AND document <> '{"groups":[],"lists":[],"tasks":[]}'::jsonb)
-       OR EXISTS (SELECT 1 FROM accounts a LEFT JOIN account_workspaces w ON w.account_id = a.id
-                  WHERE w.account_id IS NULL) THEN
-        RAISE EXCEPTION 'Convert and verify workspaces with the previous release before upgrading';
-    END IF;
-END $$;
-
 DROP TRIGGER protect_retired_workspace_document ON account_workspaces;
 DROP FUNCTION protect_retired_workspace_document();
 DROP TRIGGER forget_deleted_list_shares ON account_workspaces;
@@ -24,9 +6,9 @@ ALTER TABLE list_shares DROP CONSTRAINT IF EXISTS list_shares_workspace_list;
 ALTER TABLE list_shares ADD CONSTRAINT list_shares_workspace_list
     FOREIGN KEY (owner_id, list_id) REFERENCES workspace_lists(owner_id, id) ON DELETE CASCADE;
 
-UPDATE sync_deployment SET mode = 'rows' WHERE mode = 'documents';
-ALTER TABLE sync_deployment DROP CONSTRAINT sync_deployment_mode_check,
-    ADD CHECK (mode IN ('maintenance', 'rows'));
+ALTER TABLE sync_deployment ADD COLUMN maintenance boolean NOT NULL DEFAULT false;
+UPDATE sync_deployment SET maintenance = true WHERE mode = 'maintenance';
+ALTER TABLE sync_deployment DROP COLUMN mode;
 DROP TABLE sync_conversion;
 ALTER TABLE account_workspaces DROP COLUMN storage_version, DROP COLUMN document;
 

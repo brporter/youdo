@@ -14,7 +14,7 @@ struct Bucket {
     duration: [u64; 10],
 }
 
-type Key = (String, &'static str, &'static str, String, u16);
+type Key = (String, &'static str, String, u16);
 type Counts = Mutex<BTreeMap<Key, Bucket>>;
 static COUNTS: OnceLock<Counts> = OnceLock::new();
 
@@ -43,7 +43,7 @@ fn record(counts: &Counts, template: &str, method: &str, status: u16, elapsed: D
         "GET" | "HEAD" | "PATCH" | "PUT" | "POST" | "DELETE" => method,
         _ => "other",
     };
-    let key = (template.to_owned(), "v2", scope, method.to_owned(), status);
+    let key = (template.to_owned(), scope, method.to_owned(), status);
     let millis = elapsed.as_millis();
     let Ok(mut counts) = counts.lock() else {
         return;
@@ -72,10 +72,10 @@ fn flush_counts(counts: &OnceLock<Counts>) {
     let Some(metrics) = counts.get() else {
         return;
     };
-    for ((route, protocol, scope, method, status), bucket) in drain(metrics) {
+    for ((route, scope, method, status), bucket) in drain(metrics) {
         eprintln!(
             "{}",
-            json!({"event":"sync_requests","route":route,"protocol":protocol,
+            json!({"event":"sync_requests","route":route,
             "scope":scope,"method":method,"status":status,"count":bucket.count,
             "durationBoundsMs":LIMITS_MS,"durationCounts":bucket.duration})
         );

@@ -63,20 +63,27 @@ final class SyncStorageTests: XCTestCase {
         let account = UUID().uuidString
         defer { try? GuestStore.deleteAccount(account) }
         let store = try GuestStore.open(account: account)
-        try store.saveValue("private")
+        let items = AccountSyncStore(backing: store)
+        try items.initialize()
+        let pending = try items.enqueue(SyncAction(operation: "create", changes: []))
+
         let entry = KeychainEntry(service: "com.getyoudo.workspace", account: "device-key-" + account)
         try entry.clear()
         XCTAssertThrowsError(try GuestStore.open(account: account))
         XCTAssertNil(try entry.read())
-        XCTAssertEqual(try store.loadValue(String.self), "private")
+        XCTAssertEqual(try items.load().actions.first?.id, pending.id)
     }
 
     func testAccountKeyReopensAndDeletionRemovesSidecars() throws {
         let account = UUID().uuidString
         defer { try? GuestStore.deleteAccount(account) }
         let backing = try GuestStore.open(account: account)
-        try backing.saveValue("private")
-        XCTAssertEqual(try GuestStore.open(account: account).loadValue(String.self), "private")
+        let items = AccountSyncStore(backing: backing)
+        try items.initialize()
+        let pending = try items.enqueue(SyncAction(operation: "create", changes: []))
+
+        let reopened = AccountSyncStore(backing: try GuestStore.open(account: account))
+        XCTAssertEqual(try reopened.load().actions.first?.id, pending.id)
         let sidecars = ["-wal", "-shm", "-journal"].map { URL(fileURLWithPath: backing.file.path + $0) }
         for sidecar in sidecars { try Data().write(to: sidecar) }
         try GuestStore.deleteAccount(account)

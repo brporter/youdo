@@ -246,8 +246,8 @@ pub(super) async fn pull(
     cursor: Option<&str>,
 ) -> Result<Response> {
     telemetry::internal("sync.pull", async {
-        let mut tx = access::transaction(pool, false).await?;
-        let access = access::resolve(&mut tx, actor, share, false).await?;
+        let mut tx = access::transaction(pool, access::Intent::Read).await?;
+        let access = access::resolve(&mut tx, actor, share, access::Intent::Read).await?;
         let after = cursor
             .map(|cursor| Cursor::decode(cursor, actor, share, &access))
             .transpose()?;
@@ -549,8 +549,8 @@ pub(super) async fn page(
     if token.len() != 43 {
         return Err(expired());
     }
-    let mut tx = access::transaction(pool, false).await?;
-    let access = access::resolve(&mut tx, actor, share, false).await?;
+    let mut tx = access::transaction(pool, access::Intent::Read).await?;
+    let access = access::resolve(&mut tx, actor, share, access::Intent::Read).await?;
     let stored: Option<(Uuid, i64, Vec<u8>)> = telemetry::client("db.sync.page", sqlx::query_as("SELECT r.generation,r.boundary,p.payload FROM sync_pages p
         JOIN sync_reads r ON r.id=p.read_id
         WHERE p.token_hash=$1 AND r.actor_id=$2 AND r.owner_id=$3 AND r.share_id IS NOT DISTINCT FROM $4 AND r.expires_at>now()")

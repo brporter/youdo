@@ -594,7 +594,7 @@ async fn catalog_spans(pool: sqlx::PgPool) {
             "db.transaction.isolation",
             "db.transaction.statement_timeout",
             "db.transaction.lock_timeout",
-            "db.sync.mode",
+            "db.sync.maintenance",
             "db.share.catalog",
             "db.commit",
             "share.etag",

@@ -4,53 +4,32 @@ use super::*;
 fn templates_keep_labels_finite() {
     use Operation::*;
     let routes = [
-        ("/api/v2/tasks/{id}", "PUT", TaskCreate, "v2"),
-        (
-            "/api/v2/shares/{share}/tasks/{id}",
-            "PATCH",
-            TaskUpdate,
-            "v2",
-        ),
-        ("/api/v2/tasks/{id}", "HEAD", TaskRead, "v2"),
-        ("/api/v2/tasks/{id}", "DELETE", TaskDelete, "v2"),
-        ("/api/v2/lists/{id}", "PUT", ListCreate, "v2"),
-        ("/api/v2/lists/{id}", "PATCH", ListUpdate, "v2"),
-        ("/api/v2/lists/{id}", "GET", ListRead, "v2"),
-        ("/api/v2/groups/{id}", "PUT", GroupCreate, "v2"),
-        ("/api/v2/groups/{id}", "PATCH", GroupUpdate, "v2"),
-        ("/api/v2/groups/{id}", "GET", GroupRead, "v2"),
-        ("/api/shares", "POST", ListShare, "common"),
-        ("/api/shares/accept", "POST", ShareAccept, "common"),
-        ("/api/shares/{id}", "DELETE", ShareRevoke, "common"),
-        (
-            "/api/v2/shares/{share}/commands",
-            "POST",
-            CommandUnknown,
-            "v2",
-        ),
-        ("/api/v2/shares/{share}/snapshot", "GET", SnapshotRead, "v2"),
-        ("/api/v2/changes", "GET", ChangesRead, "v2"),
-        ("/api/v2/pages/{token}", "GET", PageRead, "v2"),
-        ("/api/v2/uploads", "POST", UploadStart, "v2"),
-        (
-            "/api/v2/uploads/{upload}/parts/{index}",
-            "PUT",
-            UploadPart,
-            "v2",
-        ),
-        (
-            "/api/v2/uploads/{upload}/commit",
-            "POST",
-            UploadCommit,
-            "v2",
-        ),
-        ("/api/session", "GET", SessionRead, "common"),
-        ("/auth/logout", "POST", AuthOther, "common"),
-        ("unmatched_api", "TRACE", ApiOther, "common"),
+        ("/api/v2/tasks/{id}", "PUT", TaskCreate),
+        ("/api/v2/shares/{share}/tasks/{id}", "PATCH", TaskUpdate),
+        ("/api/v2/tasks/{id}", "HEAD", TaskRead),
+        ("/api/v2/tasks/{id}", "DELETE", TaskDelete),
+        ("/api/v2/lists/{id}", "PUT", ListCreate),
+        ("/api/v2/lists/{id}", "PATCH", ListUpdate),
+        ("/api/v2/lists/{id}", "GET", ListRead),
+        ("/api/v2/groups/{id}", "PUT", GroupCreate),
+        ("/api/v2/groups/{id}", "PATCH", GroupUpdate),
+        ("/api/v2/groups/{id}", "GET", GroupRead),
+        ("/api/shares", "POST", ListShare),
+        ("/api/shares/accept", "POST", ShareAccept),
+        ("/api/shares/{id}", "DELETE", ShareRevoke),
+        ("/api/v2/shares/{share}/commands", "POST", CommandUnknown),
+        ("/api/v2/shares/{share}/snapshot", "GET", SnapshotRead),
+        ("/api/v2/changes", "GET", ChangesRead),
+        ("/api/v2/pages/{token}", "GET", PageRead),
+        ("/api/v2/uploads", "POST", UploadStart),
+        ("/api/v2/uploads/{upload}/parts/{index}", "PUT", UploadPart),
+        ("/api/v2/uploads/{upload}/commit", "POST", UploadCommit),
+        ("/api/session", "GET", SessionRead),
+        ("/auth/logout", "POST", AuthOther),
+        ("unmatched_api", "TRACE", ApiOther),
     ];
-    for (template, method, expected, protocol) in routes {
-        let (op, p) = operation(template, method);
-        assert_eq!((op.label(), p), (expected.label(), protocol));
+    for (template, method, expected) in routes {
+        assert_eq!(operation(template, method).label(), expected.label());
     }
     for verb in [
         "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",

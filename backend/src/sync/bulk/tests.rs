@@ -47,7 +47,10 @@ async fn maintenance_rotates_generation(pool: PgPool) {
     );
     operate(&pool, "reset-generations").await.unwrap();
     assert_ne!(before, generation().await);
-    operate(&pool, "rows").await.unwrap();
+    operate(&pool, "resume").await.unwrap();
+    super::super::ensure_writable(&mut pool.acquire().await.unwrap())
+        .await
+        .unwrap();
 }
 
 #[sqlx::test]

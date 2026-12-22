@@ -71,7 +71,7 @@ for (const part of parts) {
 }
 assert.equal((await call(path + '/commit', { method: 'POST', body: '{}', key: randomUUID() })).status, 200);
 const boot = await read('/v2/snapshot');
-console.log(JSON.stringify({ protocol: 'v2', action: 'bootstrap', pages: boot.count, responseBytes: boot.bytes, lists, perList }));
+console.log(JSON.stringify({ action: 'bootstrap', pages: boot.count, responseBytes: boot.bytes, lists, perList }));
 let cursor = boot.page.cursor;
 const point = await call('/v2/tasks/t7');
 assert.equal(point.status, 200);
@@ -89,17 +89,17 @@ for (let i = 0; i < 120; i++) {
   assert.equal(delta.changes[0].id, 't7');
   cursor = delta.cursor;
   if (i === 20) {
-    console.log(JSON.stringify({ protocol: 'v2', action: 'trace-sample', write, pull }));
+    console.log(JSON.stringify({ action: 'trace-sample', write, pull }));
   }
   if (i >= 20) totals.push({ write, pull });
 }
 const { data: idle, ...sample } = await call('/v2/changes?cursor=' + encodeURIComponent(cursor));
 assert.equal(idle.changes.length, 0);
 assert(sample.responseBytes < 1024);
-console.log(JSON.stringify({ protocol: 'v2', action: 'idle', ...sample }));
+console.log(JSON.stringify({ action: 'idle', ...sample }));
 const percentile = (key, field, p) => totals.map(row => row[key][field]).sort((a, b) => a - b)[Math.ceil(totals.length * p) - 1];
 for (const kind of ['write', 'pull']) {
-  console.log(JSON.stringify({ protocol: 'v2', action: kind, rounds: totals.length, p50Ms: percentile(kind, 'elapsedMs', 0.5),
+  console.log(JSON.stringify({ action: kind, rounds: totals.length, p50Ms: percentile(kind, 'elapsedMs', 0.5),
     p95Ms: percentile(kind, 'elapsedMs', 0.95), maxRequestBytes: percentile(kind, 'requestBytes', 1),
     maxResponseBytes: percentile(kind, 'responseBytes', 1) }));
 }
