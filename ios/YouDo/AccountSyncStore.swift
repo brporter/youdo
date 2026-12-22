@@ -109,6 +109,17 @@ struct SyncReplica: Sendable {
         var records = Dictionary(grouping: sorted, by: { $0.kind.collection }).mapValues { $0.compactMap(\.value) }
         func items(for kind: SyncKind) -> [SyncValue] { records[kind.collection] ?? [] }
         for action in actions {
+            // Append imports in one pass while keeping confirmed rows on replay.
+            if action.changes.allSatisfy({ $0.original == nil && $0.desired != nil && $0.afterId == nil }) {
+                for (kind, edits) in Dictionary(grouping: action.changes, by: { $0.kind }) {
+                    var known = Set(items(for: kind).compactMap { $0["id"].text })
+                    for edit in edits where known.insert(edit.id).inserted {
+                        if let value = edit.desired { records[kind.collection, default: []].append(value) }
+                    }
+                }
+                continue
+            }
+
             for edit in action.changes {
                 var items = items(for: edit.kind)
                 let index = items.firstIndex { $0["id"].text == edit.id }
@@ -128,7 +139,8 @@ struct SyncReplica: Sendable {
             if action.operation == "moveBefore", let edit = action.changes.first {
                 let ids = action.fields["order"]?.items.compactMap(\.text) ?? []
                 var items = items(for: edit.kind)
-                let slots = items.indices.filter { index in items[index]["id"].text.map(ids.contains) == true }
+                let selected = Set(ids)
+                let slots = items.indices.filter { index in items[index]["id"].text.map(selected.contains) == true }
                 let recordsByID = Dictionary(uniqueKeysWithValues: slots.compactMap { index in
                     items[index]["id"].text.map { ($0, items[index]) }
                 })

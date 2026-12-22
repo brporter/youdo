@@ -108,6 +108,18 @@ final class SyncStorageTests: XCTestCase {
         return (try JSONDecoder().decode(SyncPage.self, from: raw), raw)
     }
 
+    func testReplayAndMissingAnchor() {
+        let task = SyncValue.object(["id": .string("a")])
+        let next = SyncValue.object(["id": .string("b")])
+        let insert = SyncEdit(kind: .task, id: "a", original: nil, desired: task)
+        let anchored = SyncEdit(kind: .task, id: "b", original: nil, desired: next, afterId: "missing")
+        let batch = SyncAction(operation: "mergeGuest", changes: [insert])
+        let restore = SyncAction(operation: "restoreTask", changes: [anchored])
+
+        let replica = SyncReplica(baseline: nil, nodes: [], metadata: [], actions: [batch, batch, restore])
+        XCTAssertEqual(replica.document()["tasks"], [task, next])
+    }
+
     func testMissingFirstPage() throws {
         let store = AccountSyncStore(backing: try backing())
         try store.initialize()

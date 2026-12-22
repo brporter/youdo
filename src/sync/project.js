@@ -17,6 +17,15 @@ export function project(confirmed, actions) {
     const collections = Object.groupBy(action.changes, change => change.kind + 's');
     result = { ...result };
     for (const [collection, changes] of Object.entries(collections)) {
+      // Imports can contain thousands of additions. Preserve existing positions
+      // when an acknowledged import is still visible in the local queue.
+      if (action.operation?.type === 'transfer') {
+        const items = new Map(result[collection].map(item => [item.id, item]));
+        for (const change of changes) { items.set(change.id, change.desired); }
+        result[collection] = [...items.values()];
+        continue;
+      }
+
       const next = [...result[collection]];
       for (const change of changes) {
         const index = next.findIndex(item => item.id === change.id);

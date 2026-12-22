@@ -123,9 +123,14 @@ describe('IndexedDB sync state', () => {
       await expect(store.install(last, { fence: 'first', validate() { throw new Error('failed'); } })).rejects.toThrow('failed');
       expect((await store.load()).entities).toHaveLength(0);
       await store.install(last, { fence: 'first', validate: rows => expect(rows).toHaveLength(1) });
-      expect((await store.load()).baseline.cursor).toBe('cursor-42');
+      const installed = await store.load();
+      expect(installed.baseline.cursor).toBe('cursor-42');
       const draft = edit(edited(fixture.patch));
       const sequence = await store.enqueue(draft);
+      const queued = await store.load(installed);
+      expect(queued.entities).toBe(installed.entities);
+      expect(queued.actions).toHaveLength(1);
+
       const pending = { ...draft, sequence, frozen: freezeAction(draft, replica) };
       await store.update(pending, 'first');
       await expect(store.cancelUnsent(sequence)).rejects.toThrow();

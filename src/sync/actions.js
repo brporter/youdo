@@ -67,9 +67,11 @@ export function buildAction(hint, before, after, view) {
   let reorder;
   let { original: _original, ...operation } = hint;
   if (hint.type === 'removeList' || hint.type === 'removeGroup') {
+    const childKind = hint.type === 'removeList' ? 'task' : 'list';
+    const children = before[childKind + 's'];
+    const anchors = new Map(children.map((child, index) => [child.id, children[index - 1]?.id ?? null]));
     changes = [change(kind, id, item, null, previousId(before, kind, id)),
-      ...changesBetween(before, after, hint.type === 'removeList' ? 'task' : 'list').map(child =>
-        ({ ...child, afterId: previousId(before, child.kind, child.id) }))];
+      ...changesBetween(before, after, childKind).map(child => ({ ...child, afterId: anchors.get(child.id) ?? null }))];
   } else if (hint.type === 'reorder') {
     const [scopeId, sectionName] = section(kind, item);
     const ordered = after[kind + 's'].filter(record => section(kind, record).join('/') === scopeId + '/' + sectionName);

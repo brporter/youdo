@@ -60,7 +60,7 @@ struct SessionResponse {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SiteFlags {
-    pub(crate) browser: bool,
+    pub(crate) browser: crate::telemetry::browser::Reporting,
 }
 
 type ResultStatus<T> = Result<T, StatusCode>;
@@ -261,7 +261,7 @@ async fn session_info(
         sign_ins,
         sharing: true,
         account,
-        browser_telemetry: flags.browser,
+        browser_telemetry: flags.browser == crate::telemetry::browser::Reporting::Enabled,
         development_login: cfg!(debug_assertions) && auth.development_login,
         ios: auth
             .providers

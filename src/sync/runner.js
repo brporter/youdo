@@ -30,6 +30,7 @@ export async function createRunner({ account, shareId, transfers, signal, onChan
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(storeName + '/' + scope) : null;
   let view = emptyView;
   let lastPublished;
+  let confirmed;
   let lastData;
   let running = false;
   let rerun = false;
@@ -42,7 +43,9 @@ export async function createRunner({ account, shareId, transfers, signal, onChan
   const publish = () => {
     if (signal.aborted) { return; }
     if (lastPublished !== view) {
-      const confirmed = view.baseline?.cursor ? ordered(view.entities) : emptyWorkspace();
+      if (lastPublished?.entities !== view.entities) {
+        confirmed = view.baseline?.cursor ? ordered(view.entities) : emptyWorkspace();
+      }
       lastData = project(confirmed, view.actions);
       lastPublished = view;
     }
@@ -59,7 +62,7 @@ export async function createRunner({ account, shareId, transfers, signal, onChan
     });
   };
   const reload = async () => {
-    const changed = await store.load(view.baseline?.commit);
+    const changed = await store.load(view);
     if (changed) { view = changed; publish(); }
   };
   const changed = async () => {

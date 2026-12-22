@@ -116,16 +116,21 @@ export function storeFor(db, scope) {
   }
 
   return {
-    async load(since) {
+    async load(previous) {
       return transact(db, ['scopes', 'entities', 'metadata', 'actions'], 'readonly', async tables => {
         const baseline = await result(tables.scopes.get(scope));
-        if (since !== undefined && baseline?.commit === since) { return null; }
+        const prior = previous?.scope === scope ? previous.baseline : null;
+        if (prior && baseline?.commit === prior.commit) { return null; }
+
+        // Local writes change the queue without changing the installed rows.
+        const reuse = prior?.cursor && baseline?.cursor === prior.cursor &&
+          baseline.generation === prior.generation && baseline.through === prior.through;
         const [entities, metadata, actions, sequence] = await Promise.all([
-          result(tables.entities.getAll(range(scope))),
+          reuse ? previous.entities : result(tables.entities.getAll(range(scope))),
           result(tables.metadata.getAll(range(scope))), result(tables.actions.index('scope').getAll(scope)),
           result(tables.actions.index('scope').getAllKeys(scope)),
         ]);
-        return { baseline, entities, metadata: metadata.filter(item => item.kind !== 'reminderClaim'), actions: actions.map((action, index) => ({ ...action, sequence: sequence[index] }))
+        return { scope, baseline, entities, metadata: metadata.filter(item => item.kind !== 'reminderClaim'), actions: actions.map((action, index) => ({ ...action, sequence: sequence[index] }))
           .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.sequence - b.sequence) };
       });
     },

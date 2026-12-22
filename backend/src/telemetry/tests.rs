@@ -206,11 +206,19 @@ async fn cancellation_has_no_status() {
 async fn browser_limits_before_counts() {
     let (telemetry, _provider, exporter, _, _) = signals();
     let router = crate::wrap(
-        browser::routes(telemetry.clone(), "https://example.test".into(), true),
+        browser::routes(
+            telemetry.clone(),
+            "https://example.test".into(),
+            browser::Reporting::Enabled,
+        ),
         telemetry.clone(),
     );
     let disabled = crate::wrap(
-        browser::routes(telemetry.clone(), "https://example.test".into(), false),
+        browser::routes(
+            telemetry.clone(),
+            "https://example.test".into(),
+            browser::Reporting::Disabled,
+        ),
         telemetry,
     );
     let valid = r#"{"version":1,"rows":[{"operation":"session","outcome":"started","count":1},{"operation":"sync_write","outcome":"ok","count":2}]}"#;

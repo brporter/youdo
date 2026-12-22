@@ -229,8 +229,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &web,
         SiteOptions {
             flags: auth::SiteFlags {
-                browser: telemetry.enabled()
-                    && env::var("YOUDO_BROWSER_TELEMETRY").as_deref() == Ok("1"),
+                browser: if telemetry.enabled()
+                    && env::var("YOUDO_BROWSER_TELEMETRY").as_deref() == Ok("1")
+                {
+                    telemetry::browser::Reporting::Enabled
+                } else {
+                    telemetry::browser::Reporting::Disabled
+                },
             },
             apple_app: env::var("YOUDO_IOS_APP_ID")
                 .ok()
