@@ -57,7 +57,6 @@ final class WorkspaceModel {
     private var itemStore: AccountSyncStore?
     private var itemCoordinator: SyncCoordinator?
     private var replica: SyncReplica?
-    private var checkedItemSync = false
     private var rerunSync = false
     private enum SyncSource { case foreground, background, connectivity }
     private var foregroundSync = false
@@ -65,29 +64,16 @@ final class WorkspaceModel {
     private var monitor: NWPathMonitor?
     var itemConflict: SyncAction? { replica?.actions.first { $0.problem != nil } }
     var canRetryBundle: Bool { itemConflict.map(SyncCoordinator.canRetryBundle) == true }
-    private var pendingMigration: Bool {
-        guard replica?.baseline == nil, let cache = accountCache else { return false }
-
-        // A reversed edit may still have reached the server.
-        return cache.workspace != cache.base || cache.pendingWorkspace != nil
-    }
-    var hasPendingEdits: Bool { replica?.actions.isEmpty == false || (usesItemSync && pendingMigration) }
-    var usesItemSync: Bool { itemStore != nil }
+    var hasPendingEdits: Bool { replica?.actions.isEmpty == false }
     var canUndo: Bool { undo != nil || syncUndo != nil }
     var now = Date()
     private var store: GuestStore?
     private(set) var accountService: AccountService?
     private(set) var credential: NativeCredential?
-    private var accountCache: AccountCache?
     private let uploadLease = UploadLease()
     private var syncTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     var accountIssue: String?
-    var conflict: AccountCache? {
-        didSet {
-            if conflict != nil { BackgroundUpload.cancel() }
-        }
-    }
     var accountBusy = false
     var hasDeletionRequest = false
     var deletionMessage: String?
@@ -155,7 +141,6 @@ final class WorkspaceModel {
             workspace = nil
             store = nil
             undo = nil
-            conflict = nil
             open()
             refreshReminders()
         } catch {
@@ -195,7 +180,7 @@ final class WorkspaceModel {
         defer { accountBusy = false }
         methodMessage = nil
         do {
-            if needsUpload || conflict != nil || hasPendingEdits {
+            if hasPendingEdits {
                 methodMessage = "Sync your edits before changing sign-ins."
                 return
             }
@@ -299,12 +284,6 @@ final class WorkspaceModel {
                 syncTask = nil
                 uploadLease.end()
 
-                // Clear both migration sources in case the sign-out request fails.
-                if pendingMigration, let cache = accountCache {
-                    try saveAccount(AccountCache(revision: cache.revision, base: cache.base, workspace: cache.base))
-                    itemCoordinator = SyncCoordinator(transport: accountService.transport(for: credential),
-                                                      store: itemStore, legacy: nil)
-                }
 
                 try itemStore.discardPending()
                 let current = try itemStore.load()
@@ -341,21 +320,18 @@ final class WorkspaceModel {
         itemCoordinator = nil
         replica = nil
         syncUndo = nil
-        checkedItemSync = false
         rerunSync = false
         monitor?.cancel()
         monitor = nil
         credential = nil
         accountIssue = nil
-        conflict = nil
-        accountCache = nil
         workspace = nil
         store = nil
         undo = nil
     }
 
     private var needsUpload: Bool {
-        pendingMigration || replica?.needsUpload == true
+        replica?.needsUpload == true
     }
 
     enum UploadAccess { case locked, available }
@@ -366,12 +342,6 @@ final class WorkspaceModel {
 
     // Schedule recovery before opening protected data or attempting the network.
     func startUpload(_ window: any UploadWindow, access: UploadAccess) {
-        // A queued launch can arrive after a conflict paused uploads.
-        guard conflict == nil else {
-            window.setTaskCompleted(success: true)
-            return
-        }
-
         BackgroundUpload.request()
         guard access == .available else {
             window.setTaskCompleted(success: false)
@@ -414,7 +384,7 @@ final class WorkspaceModel {
     func scheduleSync() { scheduleSync(.foreground) }
 
     private func scheduleSync(_ source: SyncSource) {
-        guard signedIn, store != nil, conflict == nil else { return }
+        guard signedIn, let itemCoordinator else { return }
         if needsUpload {
             BackgroundUpload.request()
             uploadLease.begin()
@@ -429,8 +399,8 @@ final class WorkspaceModel {
         syncTask = Task {
             repeat {
                 rerunSync = false
-                await syncAccount()
-            } while rerunSync && conflict == nil && !Task.isCancelled
+                await syncItems(itemCoordinator)
+            } while rerunSync && !Task.isCancelled
 
             if Task.isCancelled { return }
             syncTask = nil
@@ -444,19 +414,8 @@ final class WorkspaceModel {
         let current = try local.load()
         itemStore = local
         replica = current
-        itemCoordinator = SyncCoordinator(transport: transport, store: local, legacy: accountCache)
+        itemCoordinator = SyncCoordinator(transport: transport, store: local)
         if current.baseline != nil { workspace = try current.workspace() }
-        else if let legacy = accountCache?.workspace, !current.actions.isEmpty {
-            let nodes = try SyncKind.allCases.flatMap { kind in
-                try legacy.syncIDs(kind).enumerated().map { index, id in
-                    try SyncRow(kind: kind, id: id, version: SyncVersion(0), deleted: false,
-                                position: String(index * 1024), value: legacy.syncRecord(kind, id: id))
-                }
-            }
-            var local = current
-            local.nodes = nodes
-            workspace = try local.workspace()
-        }
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
@@ -488,87 +447,6 @@ final class WorkspaceModel {
         }
     }
 
-    private func saveAccount(_ cache: AccountCache) throws {
-        guard let store else { throw WorkspaceError.storage }
-        try store.saveValue(cache)
-        accountCache = cache
-        workspace = cache.workspace
-    }
-
-    private func syncAccount() async {
-        guard let credential, let accountService else { return }
-        if let itemCoordinator { await syncItems(itemCoordinator); return }
-        if !checkedItemSync, let store {
-            struct Capabilities: Decodable { let itemSync: Bool }
-            let transport = accountService.transport(for: credential)
-            do {
-                let data = try await transport.request(["capabilities"])
-                try Task.checkCancellation()
-                checkedItemSync = true
-                if try JSONDecoder().decode(Capabilities.self, from: data).itemSync {
-                    try openItemSync(AccountSyncStore(backing: store), transport: transport)
-                    if let itemCoordinator { await syncItems(itemCoordinator) }
-                    return
-                }
-            } catch let error as SyncHTTPError where error.status == 404 {
-                checkedItemSync = true
-            } catch let error as SyncHTTPError where error.status == 401 {
-                if !Task.isCancelled { lockExpiredSession() }
-                return
-            } catch is CancellationError { return }
-            catch {
-                checkedItemSync = false
-                accountIssue = "Couldn’t check account sync. Try again when connected."
-                return
-            }
-        }
-        do {
-            let remote = try await accountService.snapshot(credential)
-            try checkSyncCancellation()
-            let confirmed = AccountCache(revision: remote.revision, base: remote.workspace, workspace: remote.workspace)
-            var cache = accountCache ?? confirmed
-            if remote.revision == cache.revision + 1, remote.workspace == cache.pendingWorkspace {
-                // The previous save reached the server even though its response was lost.
-                cache.revision = remote.revision
-                cache.base = remote.workspace
-            }
-            let disagreement = remote.revision < cache.revision ||
-                (remote.revision == cache.revision && remote.workspace != cache.base)
-            let merged: Workspace
-            do {
-                if disagreement && cache.workspace != remote.workspace { throw WorkspaceError.changed }
-                merged = try Workspace.merge(base: cache.base, local: cache.workspace, remote: remote.workspace)
-            } catch {
-                conflict = AccountCache(revision: remote.revision, base: remote.workspace, workspace: cache.workspace)
-                return
-            }
-            cache = AccountCache(revision: remote.revision, base: remote.workspace, workspace: merged)
-            if merged != remote.workspace {
-                cache.pendingWorkspace = merged
-                try saveAccount(cache)
-                let saved = try await accountService.save(merged, at: remote.revision, credential: credential)
-                try Task.checkCancellation()
-                guard let latest = accountCache else { return }
-                cache = AccountCache(revision: saved.revision, base: saved.workspace, workspace: latest.workspace)
-            }
-            try saveAccount(cache)
-            accountIssue = nil
-            refreshReminders()
-        } catch is CancellationError {
-            return
-        } catch AccountError.status(401) {
-            if !Task.isCancelled { lockExpiredSession() }
-        } catch AccountError.status(409) {
-            accountIssue = "The workspace changed. Your edits are saved here while YouDo checks again."
-        } catch AccountError.status(413) {
-            accountIssue = "This workspace is too large to sync. Your edits are saved on this device."
-        } catch {
-            accountIssue = workspace == nil
-                ? "Couldn’t load your account workspace. Try again when connected."
-                : "Couldn’t sync. Your edits are saved on this device."
-        }
-    }
-
     func addDeviceTasks(_ source: Workspace) -> Bool {
         change(intent: .transfer("mergeGuest", nil), undoable: itemStore == nil) { current in
             current = try current.addingGuestWorkspace(source)
@@ -577,19 +455,8 @@ final class WorkspaceModel {
 
     func importWorkspace(_ incoming: Workspace, raw: SyncValue? = nil) -> Bool {
         change(intent: .transfer("mergeBackup", raw), undoable: itemStore == nil) { current in
-            current = try Workspace.merge(base: Workspace(), local: current, remote: incoming)
+            current = try current.addingBackup(incoming)
         }
-    }
-
-    func resolveConflict(useRemote: Bool) {
-        guard var conflict else { return }
-        if useRemote { conflict.workspace = conflict.base }
-        else if let workspace { conflict.workspace = workspace }
-        do {
-            try saveAccount(conflict)
-            self.conflict = nil
-            scheduleSync()
-        } catch { accountIssue = "Couldn’t save that choice. Try again." }
     }
 
     func resolveItemConflict(keep: Bool) {
@@ -726,15 +593,9 @@ final class WorkspaceModel {
         do {
             if let credential, let accountService {
                 let store = try GuestStore.open(account: cacheAccount(credential.account.id, origin: accountService.origin))
-                if let cache = try store.loadValue(AccountCache.self) {
-                    _ = try cache.base.validated()
-                    workspace = try cache.workspace.validated()
-                    accountCache = cache
-                }
                 self.store = store
                 let itemStore = AccountSyncStore(backing: store)
-                if try itemStore.isEnabled(), itemCoordinator == nil {
-                    checkedItemSync = true
+                if itemCoordinator == nil {
                     try openItemSync(itemStore, transport: accountService.transport(for: credential))
                 }
                 accountIssue = nil
@@ -767,10 +628,6 @@ final class WorkspaceModel {
                     syncUndo = undoable ? saved : nil
                     scheduleSync()
                 }
-            } else if var cache = accountCache {
-                cache.workspace = after
-                try saveAccount(cache)
-                scheduleSync()
             } else {
                 try store.save(after)
                 workspace = after
@@ -1203,8 +1060,6 @@ struct WorkspaceContent: View {
             navigation.selected = Builtin.inbox.id
         }
     }
-    func useLocal() { model.resolveConflict(useRemote: false) }
-    func useRemote() { model.resolveConflict(useRemote: true) }
 
     @ViewBuilder func reviewConflict(_ conflict: SyncAction) -> some View {
         if conflict.operation == SyncActions.listBundle {
@@ -1335,13 +1190,6 @@ struct WorkspaceContent: View {
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }
             if let issue = model.accountIssue { Text(issue).foregroundStyle(.secondary) }
-            if model.conflict != nil {
-                Section("Review conflicting edits") {
-                    Text("An edit was made on this device and on another device.")
-                    Button("Keep this device version", action: useLocal)
-                    Button("Use synced version", action: useRemote)
-                }
-            }
             conflictReview
             if model.canUndo { Button("Undo", action: model.undoEdit) }
             let reminders = workspace.tasks.filter {

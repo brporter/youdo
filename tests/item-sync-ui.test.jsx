@@ -9,7 +9,7 @@ import { SharedTasks, useShares } from '../src/sharing.jsx';
 import { createRunner } from '../src/sync/runner.js';
 import { openStore, storeFor } from '../src/sync/store.js';
 import { useItemSync } from '../src/sync/useItemSync.js';
-import { createTask, emptyWorkspace, workspaceStorage } from '../src/tasks.js';
+import { createTask, emptyWorkspace } from '../src/tasks.js';
 
 vi.mock('../src/sync/runner.js', () => ({ createRunner: vi.fn() }));
 const account = { id:'41' };
@@ -44,7 +44,6 @@ function harness(initial = {}) {
       return {id:'edit'};
     }),
     undo:vi.fn(async()=>update({data:workspace,pending:0})),
-    claim:vi.fn().mockResolvedValue({}),
     resolve:vi.fn(async()=>update({conflict:null,status:{kind:'synced'}})),
     discardPending:vi.fn(async()=>update({pending:0})),
     resume:vi.fn().mockResolvedValue(undefined),
@@ -59,7 +58,7 @@ function harness(initial = {}) {
 
 function sessionFetch(overrides = {}) {
   const calls = vi.fn(async url=>{
-    if(url==='/api/session') return Response.json({account,providers:[],itemSync:true,...overrides.session});
+    if(url==='/api/session') return Response.json({account,providers:[],...overrides.session});
     if(url==='/auth/logout') return new Response(null,{status:overrides.logout ?? 204});
     if(url==='/api/v2/shares') return Response.json(overrides.shares ?? []);
     throw Error('Unexpected request '+url);
@@ -82,18 +81,14 @@ test('an item-based completion commits through the runner and can be undone',asy
   expect(runner.undo).toHaveBeenCalledWith({id:'edit'});
 });
 
-test('account settings claim old data and offer both conflict outcomes',async()=>{
+test('account settings offer both conflict outcomes',async()=>{
   const conflict={ operation:{type:'patch'},changes:[{desired:{title:'Local'}}],remote:{title:'Remote'} };
   const {runner,update}=harness({conflict,status:{kind:'conflict'}});
   sessionFetch();
-  history.replaceState(null,'','/#move-data');
   render(<Root />);
+  fireEvent.click(await screen.findByRole('button',{name:'Resolve conflict'}));
   const dialog=within(await screen.findByRole('dialog',{name:'Data settings'}));
   await dialog.findByText('Your edit · Local');
-  fireEvent.change(dialog.getByLabelText('Previous access key'),{target:{value:'a'.repeat(64)}});
-  click('Move workspace to this account',dialog);
-  await dialog.findByText('Workspace moved to your account.');
-  expect(runner.claim).toHaveBeenCalledWith('a'.repeat(64));
   click('Use current version',dialog);
   expect(runner.resolve).toHaveBeenCalledWith(false);
   act(()=>update({conflict,status:{kind:'conflict'}}));
@@ -126,7 +121,6 @@ test('sign-out decisions protect queued edits and resume the runner if logout fa
 
 test('overdue reminders wait for the runner and show retryable storage errors',async()=>{
   const overdue={...item,reminder:0};
-  workspaceStorage(account.id).write({...workspace,tasks:[overdue]});
   const {runner,update}=harness({data:{...workspace,tasks:[]}});
   runner.enqueue.mockRejectedValue(new Error('storage failed'));
   sessionFetch();
@@ -140,7 +134,7 @@ test('overdue reminders wait for the runner and show retryable storage errors',a
 test('a scoped collaborator uses item edits, resolves a conflict, and closes private details on revocation',async()=>{
   const change={operation:{type:'patch'},problem:'field_conflict'};
   const {runner,update}=harness({data:{...emptyWorkspace(),tasks:[{...item,listId:'work'}]},conflict:change});
-  render(<SharedTasks account={account.id} share={grant} itemSync />);
+  render(<SharedTasks account={account.id} share={grant} />);
   await screen.findByRole('button',{name:'Coffee'});
   click('Keep my edit');
   act(()=>update({conflict:change}));
@@ -166,7 +160,7 @@ test('only a current unchanged catalog clears a sharing failure and request ID',
       status: constants.HTTP_STATUS_SERVICE_UNAVAILABLE, headers: { 'X-Request-ID': requestId },
     }))
     .mockResolvedValueOnce(unchanged()));
-  const { result } = renderHook(() => useShares(account.id, true));
+  const { result } = renderHook(() => useShares(account.id));
   await waitFor(() => expect(result.current.shares).toEqual([grant]));
 
   const older = result.current.refresh();
@@ -189,7 +183,7 @@ test('the v2 catalog uses conditional requests and removes locally cached revoke
     .mockResolvedValueOnce(new Response(null,{status:304}))
     .mockResolvedValueOnce(Response.json([],{headers:{ETag:'"two"'}}));
   vi.stubGlobal('fetch',fetch);
-  const {result}=renderHook(()=>useShares(account.id,true));
+  const {result}=renderHook(()=>useShares(account.id));
   try {
     await waitFor(()=>expect(result.current.shares).toEqual([grant]));
     await act(()=>result.current.refresh());
@@ -201,21 +195,18 @@ test('the v2 catalog uses conditional requests and removes locally cached revoke
   } finally { db.close(); }
 });
 
-test('item sync wakes on browser events, reports older tab writes, and aborts on unmount',async()=>{
+test('item sync wakes on browser events, and aborts on unmount',async()=>{
   const {runner}=harness();
-  const legacy=workspaceStorage(account.id);
-  const {result,unmount}=renderHook(()=>useItemSync(account.id,undefined,legacy));
+  const {result,unmount}=renderHook(()=>useItemSync(account.id));
   await waitFor(()=>expect(result.current[1].current).toBe(runner));
   fireEvent(window,new Event('online'));
   fireEvent(window,new Event('focus'));
   expect(runner.wake).toHaveBeenCalledTimes(3);
-  fireEvent(window,new StorageEvent('storage',{key:legacy.key}));
-  expect(result.current[0].status.message).toContain('An older tab saved edits');
   const signal=createRunner.mock.calls[0][0].signal;
   unmount();
   expect(signal.aborted).toBe(true);
   createRunner.mockRejectedValue(new Error('Storage failed'));
-  const failed=renderHook(()=>useItemSync(account.id,undefined,legacy));
+  const failed=renderHook(()=>useItemSync(account.id));
   await waitFor(()=>expect(failed.result.current[0].status.message).toContain('Couldn’t open'));
 });
 

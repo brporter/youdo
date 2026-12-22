@@ -255,7 +255,6 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         origin: "https://youdo.example".into(),
         base_path: "/brporter".into(),
         development_login: false,
-        legacy_key: None,
         providers: Arc::new(vec![google, apple, microsoft, offline]),
     };
     let (app, trace) = crate::telemetry::trace_app(auth);
@@ -580,7 +579,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
             .headers()[header::LOCATION],
         "/brporter/?auth=complete"
     );
-    let removed_legacy_cache = sqlx::query_scalar::<_, i64>(
+    let missing_workspace = sqlx::query_scalar::<_, i64>(
         "DELETE FROM account_workspaces WHERE account_id IN
         (SELECT id FROM accounts WHERE provider='apple') RETURNING account_id",
     )
@@ -589,14 +588,14 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
     .unwrap();
     let token = URL_SAFE_NO_PAD.encode([9; 32]);
     sqlx::query("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES ($1,$2,now()+interval '1 minute')")
-        .bind(crate::auth::digest(&token).as_slice()).bind(removed_legacy_cache).execute(&pool).await.unwrap();
+        .bind(crate::auth::digest(&token).as_slice()).bind(missing_workspace).execute(&pool).await.unwrap();
     let result = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/workspace")
+                .uri("/api/v2/snapshot")
                 .header(header::COOKIE, format!("__Host-youdo-session={token}"))
-                .header("x-youdo-account", removed_legacy_cache.to_string())
+                .header("x-youdo-account", missing_workspace.to_string())
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -744,14 +743,14 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         )
     };
     assert_eq!(
-        native_request("GET", "/api/workspace", "Basic invalid")
+        native_request("GET", "/api/v2/snapshot", "Basic invalid")
             .await
             .unwrap()
             .status(),
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        native_request("GET", "/api/workspace", &format!("Bearer {token}"))
+        native_request("GET", "/api/v2/snapshot", &format!("Bearer {token}"))
             .await
             .unwrap()
             .status(),
@@ -769,7 +768,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        native_request("GET", "/api/workspace", &format!("Bearer {token}"))
+        native_request("GET", "/api/v2/snapshot", &format!("Bearer {token}"))
             .await
             .unwrap()
             .status(),
@@ -779,7 +778,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/workspace")
+                .uri("/api/v2/snapshot")
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(header::COOKIE, session)
                 .header("x-youdo-account", account_id.to_string())

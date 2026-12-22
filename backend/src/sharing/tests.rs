@@ -20,18 +20,20 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
     let owner = create_account("owner").await;
     let member = create_account("recipient").await;
     let outsider = create_account("stranger").await;
-    let task = |id: &str, list: &str| json!({"id":id,"title":id,"listId":list,"due":"","selectedDate":"","repeat":"","priority":false,"reminderDelivered":false,"notes":"","steps":[]});
-    let private = task("private", "inbox");
-    let mut series = task("series", "work");
-    series["successorId"] = json!("private");
-    series["completedAt"] = json!(100);
-    let doc = json!({"lists":[{"id":"work","name":"Work","groupId":"","sort":"manual"}],"groups":[],"tasks":[series,private]});
-    sqlx::query("INSERT INTO account_workspaces(account_id,document) VALUES($1,$2)")
+
+    sqlx::query("INSERT INTO account_workspaces(account_id) VALUES($1)")
         .bind(owner.id)
-        .bind(&doc)
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query(
+        r#"INSERT INTO workspace_lists(owner_id,id,version,position,value,content_version)
+        VALUES($1,'work',1,1024,'{"id":"work","name":"Work","sort":"manual","groupId":""}',1)"#,
+    )
+    .bind(owner.id)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let (send, mut mailbox) = tokio::sync::mpsc::channel(4);
     let mail = Router::new()
@@ -154,10 +156,11 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
         .nth(1)
         .unwrap();
     let list = async |who: &Account| {
-        catalog(State(s.clone()), Extension(who.clone()))
-            .await
-            .unwrap()
-            .0
+        json!(
+            sync::normalized_catalog(&mut pool.acquire().await.unwrap(), who.id)
+                .await
+                .unwrap()
+        )
     };
     assert_eq!(list(&member).await, json!([]));
     let claim = async |who: &Account| {
@@ -179,58 +182,6 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
     assert_eq!(claim(&outsider).await.unwrap_err(), StatusCode::NOT_FOUND);
     assert_eq!(list(&member).await[0]["owned"], false);
     assert_eq!(list(&owner).await[0]["pending"], false);
-    let get =
-        async |who: &Account| read(State(s.clone()), Extension(who.clone()), Path(grant)).await;
-    assert_eq!(get(&outsider).await.unwrap_err(), StatusCode::NOT_FOUND);
-    let snapshot = get(&member).await.unwrap().0;
-    assert_eq!(snapshot["tasks"].as_array().unwrap().len(), 1);
-    let visible = snapshot["tasks"][0].clone();
-    assert!(visible["successorId"].is_null());
-    let put = async |revision, tasks| {
-        save(
-            State(s.clone()),
-            Extension(member.clone()),
-            Path(grant),
-            Json(TaskUpdate { revision, tasks }),
-        )
-        .await
-    };
-    assert_eq!(
-        put(0, vec![private.clone()]).await.unwrap_err(),
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    assert_eq!(
-        put(0, vec![task("private", "work")]).await.unwrap_err(),
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    let mut reopened = visible.clone();
-    reopened["completedAt"] = Value::Null;
-    assert_eq!(
-        put(0, vec![reopened]).await.unwrap_err(),
-        StatusCode::CONFLICT
-    );
-    let mut huge = task("large", "work");
-    huge["notes"] = json!("x".repeat(WORKSPACE_LIMIT));
-    assert_eq!(
-        put(0, vec![huge]).await.unwrap_err(),
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
-    let updated = put(0, vec![visible, task("added", "work")])
-        .await
-        .unwrap()
-        .0;
-    assert_eq!(updated["tasks"][1]["id"], "added");
-    assert_eq!(put(0, vec![]).await.unwrap_err(), StatusCode::CONFLICT);
-    let saved = sqlx::query_scalar::<_, Value>(
-        "SELECT document FROM account_workspaces WHERE account_id=$1",
-    )
-    .bind(owner.id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(saved["tasks"][0], series);
-    assert_eq!(saved["tasks"][1], private);
-    assert!(put(1, vec![]).await.is_ok());
     assert_eq!(
         revoke(State(s.clone()), Extension(member.clone()), Path(grant)).await,
         Err(StatusCode::NOT_FOUND)
@@ -238,37 +189,19 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
     revoke(State(s.clone()), Extension(owner.clone()), Path(grant))
         .await
         .unwrap();
-    assert_eq!(get(&member).await.unwrap_err(), StatusCode::NOT_FOUND);
     assert_eq!(
         send(&s, &owner, "a@example.com").await,
         Ok(StatusCode::CREATED)
     );
-    sqlx::query("UPDATE account_workspaces SET document=jsonb_set(document,'{lists}','[]') WHERE account_id=$1")
-        .bind(owner.id).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM workspace_lists WHERE owner_id=$1")
+        .bind(owner.id)
+        .execute(&pool)
+        .await
+        .unwrap();
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM list_shares")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(count, 0);
-    sqlx::query("UPDATE account_workspaces SET document=$2 WHERE account_id=$1")
-        .bind(owner.id)
-        .bind(&doc)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO account_workspaces(account_id) VALUES($1),($2)")
-        .bind(member.id)
-        .bind(outsider.id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    for command in ["maintenance", "convert", "rows"] {
-        crate::sync::operate(&pool, command).await.unwrap();
-    }
-    assert_eq!(
-        send(&s, &owner, "row@example.com").await,
-        Ok(StatusCode::CREATED)
-    );
-    assert_eq!(list(&owner).await[0]["name"], "Work");
     server.abort();
 }

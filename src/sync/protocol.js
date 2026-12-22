@@ -79,7 +79,7 @@ export function transport(accountId, shareId, signal) {
   const scope = shareId ? '/shares/' + encodeURIComponent(shareId) : '';
   return async function request(path, { method = 'GET', headers = {}, body } = {}) {
     const operation = path === '/uploads' || path.startsWith('/uploads/') ? browserOp.SYNC_UPLOAD
-      : path === '/claim' ? browserOp.CLAIM : method === 'GET' ? browserOp.SYNC_READ : browserOp.SYNC_WRITE;
+      : method === 'GET' ? browserOp.SYNC_READ : browserOp.SYNC_WRITE;
     const response = await siteFetch(operation, appPath('/api/v2' + scope + path), {
       method, body, redirect: 'error', cache: 'no-store', credentials: 'same-origin',
       headers: { 'X-YouDo-Account': accountId, ...headers },

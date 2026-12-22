@@ -152,7 +152,6 @@ pub(crate) fn validate_task(value: &Value) -> bool {
     Task::deserialize(value).is_ok_and(|task| valid_task(&task))
 }
 
-// Store the original JSON after validation so older clients retain fields added by newer ones.
 pub fn validate(value: &Value) -> bool {
     let Ok(document) = Document::deserialize(value) else {
         return false;

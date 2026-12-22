@@ -14,7 +14,7 @@ struct Bucket {
     duration: [u64; 10],
 }
 
-type Key = (String, &'static str, &'static str, String, u16);
+type Key = (String, &'static str, String, u16);
 type Counts = Mutex<BTreeMap<Key, Bucket>>;
 static COUNTS: OnceLock<Counts> = OnceLock::new();
 
@@ -31,38 +31,19 @@ pub(crate) fn observe(template: &str, method: &str, status: u16, elapsed: Durati
 }
 
 fn record(counts: &Counts, template: &str, method: &str, status: u16, elapsed: Duration) {
-    let (protocol, scope) = if template.starts_with("/api/v2/") {
-        (
-            "v2",
-            if template.starts_with("/api/v2/shares/{share}") {
-                "share"
-            } else {
-                "personal"
-            },
-        )
-    } else if template.starts_with("/api/shares") || template.starts_with("/api/workspace") {
-        (
-            "v1",
-            if template.starts_with("/api/shares") {
-                "share"
-            } else {
-                "personal"
-            },
-        )
-    } else {
+    if !template.starts_with("/api/v2/") {
         return;
+    }
+    let scope = if template.starts_with("/api/v2/shares/{share}") {
+        "share"
+    } else {
+        "personal"
     };
     let method = match method {
         "GET" | "HEAD" | "PATCH" | "PUT" | "POST" | "DELETE" => method,
         _ => "other",
     };
-    let key = (
-        template.to_owned(),
-        protocol,
-        scope,
-        method.to_owned(),
-        status,
-    );
+    let key = (template.to_owned(), scope, method.to_owned(), status);
     let millis = elapsed.as_millis();
     let Ok(mut counts) = counts.lock() else {
         return;
@@ -91,10 +72,10 @@ fn flush_counts(counts: &OnceLock<Counts>) {
     let Some(metrics) = counts.get() else {
         return;
     };
-    for ((route, protocol, scope, method, status), bucket) in drain(metrics) {
+    for ((route, scope, method, status), bucket) in drain(metrics) {
         eprintln!(
             "{}",
-            json!({"event":"sync_requests","route":route,"protocol":protocol,
+            json!({"event":"sync_requests","route":route,
             "scope":scope,"method":method,"status":status,"count":bucket.count,
             "durationBoundsMs":LIMITS_MS,"durationCounts":bucket.duration})
         );

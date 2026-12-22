@@ -29,7 +29,6 @@ final class SyncStorageTests: XCTestCase {
         let task = TaskRecord(id: "t", title: "Private shopping list")
         let value = Workspace(tasks: [task])
         try store.save(value)
-        XCTAssertFalse(try AccountSyncStore(backing: store).isEnabled())
         XCTAssertNil(try Data(contentsOf: store.file).range(of: Data(task.title.utf8)))
         XCTAssertThrowsError(try GuestStore(file: store.file, key: SymmetricKey(size: .bits256)).load())
         XCTAssertThrowsError(try store.save(Workspace(tasks: [task, task])))
@@ -64,20 +63,27 @@ final class SyncStorageTests: XCTestCase {
         let account = UUID().uuidString
         defer { try? GuestStore.deleteAccount(account) }
         let store = try GuestStore.open(account: account)
-        try store.saveValue("private")
+        let items = AccountSyncStore(backing: store)
+        try items.initialize()
+        let pending = try items.enqueue(SyncAction(operation: "create", changes: []))
+
         let entry = KeychainEntry(service: "com.getyoudo.workspace", account: "device-key-" + account)
         try entry.clear()
         XCTAssertThrowsError(try GuestStore.open(account: account))
         XCTAssertNil(try entry.read())
-        XCTAssertEqual(try store.loadValue(String.self), "private")
+        XCTAssertEqual(try items.load().actions.first?.id, pending.id)
     }
 
     func testAccountKeyReopensAndDeletionRemovesSidecars() throws {
         let account = UUID().uuidString
         defer { try? GuestStore.deleteAccount(account) }
         let backing = try GuestStore.open(account: account)
-        try backing.saveValue("private")
-        XCTAssertEqual(try GuestStore.open(account: account).loadValue(String.self), "private")
+        let items = AccountSyncStore(backing: backing)
+        try items.initialize()
+        let pending = try items.enqueue(SyncAction(operation: "create", changes: []))
+
+        let reopened = AccountSyncStore(backing: try GuestStore.open(account: account))
+        XCTAssertEqual(try reopened.load().actions.first?.id, pending.id)
         let sidecars = ["-wal", "-shm", "-journal"].map { URL(fileURLWithPath: backing.file.path + $0) }
         for sidecar in sidecars { try Data().write(to: sidecar) }
         try GuestStore.deleteAccount(account)
@@ -114,19 +120,16 @@ final class SyncStorageTests: XCTestCase {
         XCTAssertThrowsError(try store.install(first))
         XCTAssertThrowsError(try store.install(last))
         try store.stage(1, data: end)
-        XCTAssertThrowsError(try store.install(last) { _ in throw WorkspaceError.changed })
         XCTAssertNil(try store.load().baseline)
         XCTAssertEqual(try store.load().actions.count, 2)
-        try store.install(last) { replica in
-            XCTAssertEqual(replica.baseline?.cursor, "cursor")
-            return [SyncAction(operation: "mergeGuest", changes: [])]
-        }
+        try store.install(last)
         let replica = try store.load()
-        XCTAssertEqual(replica.actions.map(\.sequence), [-1, pending.sequence])
+        XCTAssertEqual(replica.baseline?.cursor, "cursor")
+        XCTAssertEqual(replica.actions.map(\.sequence), [pending.sequence])
         XCTAssertEqual(replica.actions.last?.problem, "generation_changed")
         XCTAssertThrowsError(try store.remove(pending.sequence, onlyUnsent: UUID()))
         try store.remove(pending.sequence, onlyUnsent: pending.id)
-        XCTAssertEqual(try store.load().actions.map(\.operation), ["mergeGuest"])
+        XCTAssertTrue(try store.load().actions.isEmpty)
         try store.discardPending()
         XCTAssertTrue(try store.load().actions.isEmpty)
     }
@@ -135,7 +138,6 @@ final class SyncStorageTests: XCTestCase {
         let personal = AccountSyncStore(backing: try backing())
         let share = AccountSyncStore(backing: personal.backing, scope: "share")
         try personal.initialize()
-        XCTAssertFalse(try share.isEnabled())
         try share.initialize()
         let content: SyncValue = .object(["kind": .string("content"), "listId": .string("l"), "version": .string("5")])
         func order(_ collection: String, _ id: String, _ section: String) -> SyncValue {

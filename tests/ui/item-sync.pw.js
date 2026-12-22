@@ -21,7 +21,7 @@ test('ordinary completion replays the frozen request after a lost reply', async 
   });
 
   await context.route('**/api/session', route => route.fulfill({ json: {
-    account: { id: '7' }, providers: [], itemSync: true, sharing: true,
+    account: { id: '7' }, providers: [], sharing: true,
   } }));
   await context.route('**/api/workspace**', route => {
     legacyRequests.push(route.request().url());

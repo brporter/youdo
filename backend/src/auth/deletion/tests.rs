@@ -10,10 +10,6 @@ async fn deletion_checks_reauthenticated_identity_and_leaves_a_receipt(pool: PgP
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE workspace SET claimed_by=1 WHERE singleton")
-        .execute(&pool)
-        .await
-        .unwrap();
     sqlx::query("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES ($1,1,now()+interval '1 day')")
         .bind(digest("session").as_slice()).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO native_sessions(token_hash,account_id,expires_at) VALUES ($1,1,now()+interval '1 day')")
@@ -27,7 +23,6 @@ async fn deletion_checks_reauthenticated_identity_and_leaves_a_receipt(pool: PgP
         origin: "https://youdo.test".into(),
         base_path: String::new(),
         development_login: false,
-        legacy_key: None,
     };
     let owner = Account {
         id: 1,
@@ -131,15 +126,15 @@ async fn deletion_checks_reauthenticated_identity_and_leaves_a_receipt(pool: PgP
         .await,
         Err(StatusCode::UNAUTHORIZED)
     );
-    let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+    let counts: (i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM accounts),
-        (SELECT count(*) FROM account_workspaces), (SELECT count(*) FROM workspace),
+        (SELECT count(*) FROM account_workspaces),
         (SELECT count(*) FROM sessions), (SELECT count(*) FROM native_sessions)",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(counts, (1, 1, 0, 0, 0));
+    assert_eq!(counts, (1, 1, 0, 0));
 
     let apple = Account {
         id: 2,

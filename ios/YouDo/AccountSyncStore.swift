@@ -148,7 +148,7 @@ struct AccountSyncStore: Sendable {
     let backing: GuestStore
     var scope = "personal"
 
-    private enum Table: Int32 { case baseline, nodes, metadata, actions, staging, settings, tombstones }
+    private enum Table: Int32 { case baseline, nodes, metadata, actions, staging, tombstones = 6 }
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     func initialize() throws {
@@ -169,19 +169,6 @@ struct AccountSyncStore: Sendable {
                 guard try !step(stmt) else { throw WorkspaceError.storage }
             }
             try verifyKey(db)
-            try put(db, .settings, "enabled", true)
-        }
-    }
-
-    func isEnabled() throws -> Bool {
-        guard FileManager.default.fileExists(atPath: backing.file.path) else { return false }
-        return try backing.withDatabase { db in
-            let exists = try statement(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_sync'") {
-                try step($0)
-            }
-            guard exists else { return false }
-            try verifyKey(db)
-            return try rows(db, .settings, as: Bool.self).first == true
         }
     }
 
@@ -308,7 +295,7 @@ struct AccountSyncStore: Sendable {
         try transaction { try put($0, .staging, String(index), data, sequence: Int64(index)) }
     }
 
-    func install(_ final: SyncPage, migrate: ((SyncReplica) throws -> [SyncAction])? = nil) throws {
+    func install(_ final: SyncPage) throws {
         guard let cursor = final.cursor else { throw AccountError.invalidResponse }
         try transaction { db in
             let data = try rows(db, .staging, as: Data.self)
@@ -340,13 +327,6 @@ struct AccountSyncStore: Sendable {
                 let confirmed = try SyncReplica(baseline: baseline, nodes: rows(db, .nodes, as: SyncRow.self),
                                                 metadata: rows(db, .metadata, as: SyncValue.self), actions: [])
                 _ = try confirmed.workspace()
-                if let migrate {
-                    let actions = try migrate(confirmed)
-                    for (index, var action) in actions.enumerated() {
-                        action.sequence = Int64(index - actions.count)
-                        try put(db, .actions, String(action.sequence), action, sequence: action.sequence)
-                    }
-                }
             }
             for var action in try rows(db, .actions, as: SyncAction.self) {
                 if let generation = action.generation, generation != final.generation {

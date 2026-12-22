@@ -1,3 +1,4 @@
+import { serveSnapshot } from './snapshot.js';
 import { expect, test } from '@playwright/test';
 import { createTask } from '../../src/tasks.js';
 
@@ -19,9 +20,7 @@ for (const width of [320, 390, 660, 661, 1050, 1051, 1440]) {
     await page.clock.setFixedTime(new Date(2030, 0, 10, 12));
     const tasks = Array.from({ length: 24 }, (_, index) =>
       createTask({ title: 'Task ' + index, selectedDate: '2030-01-10' }));
-    await page.route('**/api/workspace', route => route.fulfill({
-      json: { revision: 0, workspace: { groups: [], lists: [], tasks } },
-    }));
+    await serveSnapshot(page, { groups: [], lists: [], tasks });
     await page.goto('/');
     await expectAligned(page, 'Sign Out');
     await expect(page.locator('.task-row')).toHaveCount(tasks.length);
@@ -79,11 +78,10 @@ for (const width of [320, 390, 768, 1440]) {
     };
     await page.addInitScript(data => {
       localStorage.setItem('youdo.workspace.guest.v1', JSON.stringify(data));
-      localStorage.setItem('youdo.workspace.account.7', JSON.stringify(data));
     }, workspace);
     let signedIn = false;
     await page.route('**/api/session', route => route.fulfill({ json: { account: signedIn ? { id: '7' } : null, providers: [] } }));
-    await page.route('**/api/workspace', route => route.fulfill({ json: { revision: 1, workspace } }));
+    await serveSnapshot(page, workspace);
     const reference = new Map();
     async function check(view) {
       const geometry = await measureWorkspace(page, signedIn, width, view);
@@ -120,7 +118,7 @@ for (const width of [320, 390, 768, 1440]) {
 test('mobile sign-out swaps the toolbar button in place and opens sign-in again', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route('**/api/session', route => route.fulfill({ json: { account: { id: '7' }, providers: ['google'] } }));
-  await page.route('**/api/workspace', route => route.fulfill({ json: { revision: 0, workspace: { tasks: [], lists: [], groups: [] } } }));
+  await serveSnapshot(page, { groups: [], lists: [], tasks: [] });
   await page.route('**/auth/logout', route => route.fulfill({ status: 204 }));
   await page.goto('/');
   const signedIn = await measureWorkspace(page, true, 390, 'Today');

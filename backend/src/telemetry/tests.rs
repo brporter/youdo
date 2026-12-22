@@ -331,9 +331,6 @@ async fn refinements_and_unknown_bodies_reach_trace() {
             }),
         )
         .route("/api/empty", get(async || StatusCode::RESET_CONTENT));
-    let untracked = request("PUT", "/api/workspace", Body::empty());
-    allow_legacy_hint(&untracked);
-    assert!(untracked.extensions().is_empty());
     let disabled = crate::wrap(routes.clone(), Telemetry::default());
     let response = disabled
         .oneshot(request("POST", "/api/v2/commands", Body::empty()))
@@ -555,10 +552,6 @@ async fn catalog_spans(pool: sqlx::PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE sync_deployment SET mode='rows'")
-        .execute(&pool)
-        .await
-        .unwrap();
 
     let (telemetry, _provider, exporter, _meters, _) = signals();
     let routes = crate::sync::routes(crate::auth::Auth {
@@ -566,7 +559,6 @@ async fn catalog_spans(pool: sqlx::PgPool) {
         origin: "https://youdo.example".into(),
         base_path: String::new(),
         development_login: false,
-        legacy_key: None,
         providers: Arc::default(),
     });
     let app = crate::wrap(routes, telemetry);
@@ -602,7 +594,7 @@ async fn catalog_spans(pool: sqlx::PgPool) {
             "db.transaction.isolation",
             "db.transaction.statement_timeout",
             "db.transaction.lock_timeout",
-            "db.sync.mode",
+            "db.sync.maintenance",
             "db.share.catalog",
             "db.commit",
             "share.etag",

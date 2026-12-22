@@ -2,10 +2,9 @@
 import './dialog-environment.js';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
-import { interaction, browserOp, legacyHint, requestId, siteFetch, startBrowserReports } from '../src/telemetry.js';
+import { interaction, browserOp, requestId, siteFetch, startBrowserReports } from '../src/telemetry.js';
 import { RequestDetails } from '../src/panels.jsx';
 import { Root } from '../src/main.jsx';
-import { sameValue } from '../src/sync.js';
 
 const endpoint = '/api/telemetry/browser';
 const id = 'ab0123456789abcdef0123456789abcd';
@@ -42,7 +41,7 @@ test('consent includes the first session and preserves fetch inputs, responses a
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(await initial).toBe(response);
   reports.decide(true);
-  await expect(siteFetch(browserOp.WORKSPACE_WRITE, '/api/workspace', options)).resolves.toBe(response);
+  await expect(siteFetch(browserOp.SYNC_WRITE, '/api/v2/tasks/1', options)).resolves.toBe(response);
   expect(fetcher.mock.calls.at(-1)[1]).toBe(options);
   await siteFetch(browserOp.SESSION, 'https://outside.invalid/api/session');
   await siteFetch(browserOp.SESSION, '/site.js');
@@ -69,7 +68,7 @@ test('consent includes the first session and preserves fetch inputs, responses a
   expect(batches(fetcher)).toHaveLength(1);
   expect(batches(fetcher)[0][1]).toMatchObject({ method: 'POST', credentials: 'omit', redirect: 'error', keepalive: false });
   expect(Object.fromEntries(rows(fetcher).map(row => [row.operation + '/' + row.outcome, row.count]))).toEqual({
-    'session/started': 1, 'session/ok': 1, 'workspace_write/started': 1, 'workspace_write/ok': 1,
+    'session/started': 1, 'session/ok': 1, 'sync_write/started': 1, 'sync_write/ok': 1,
     'shares/started': 8, 'shares/redirect': 1, 'shares/client_error': 2, 'shares/server_error': 1,
     'shares/other': 1, 'shares/network': 1, 'shares/aborted': 1, 'shares/timeout': 1,
   });
@@ -118,13 +117,13 @@ test('offline expiry, rejected reports and cleanup leave no queued request', asy
   online.mockReturnValue(true);
   window.dispatchEvent(new Event('online'));
   expect(batches(fetcher)).toHaveLength(0);
-  await siteFetch(browserOp.CLAIM, '/api/workspace/claim');
+  await siteFetch(browserOp.SYNC_UPLOAD, '/api/v2/uploads');
   await vi.advanceTimersByTimeAsync(16_000);
   expect(batches(fetcher)).toHaveLength(1);
   await vi.advanceTimersByTimeAsync(16_000);
   expect(batches(fetcher)).toHaveLength(1);
   fetcher.mockImplementationOnce(() => { throw new Error('blocked synchronously'); });
-  expect(() => siteFetch(browserOp.CLAIM, '/api/workspace/claim')).toThrow('blocked synchronously');
+  expect(() => siteFetch(browserOp.SYNC_UPLOAD, '/api/v2/uploads')).toThrow('blocked synchronously');
   fetcher.mockImplementationOnce(() => { throw new Error('blocked synchronously'); });
   window.dispatchEvent(new Event('pagehide'));
   expect(batches(fetcher)).toHaveLength(2);
@@ -136,34 +135,11 @@ test('offline expiry, rejected reports and cleanup leave no queued request', asy
 
 test('missing opt-in drops pending session data', async () => {
   const fetcher = activate();
-  await siteFetch(browserOp.WORKSPACE_READ, '/api/workspace');
+  await siteFetch(browserOp.SYNC_READ, '/api/v2/tasks/1');
   await siteFetch(browserOp.SESSION, '/api/session');
   reports.decide(undefined);
   window.dispatchEvent(new Event('pagehide'));
   expect(batches(fetcher)).toHaveLength(0);
-});
-
-test('legacy hints classify edits and suppress reordered or invalid input', () => {
-  activate();
-  expect(legacyHint({}, {}, sameValue)).toEqual({});
-  reports.decide(true);
-  const tasks = Array.from({ length: 10_000 }, (_, index) => ({ id: 't' + index, title: 'Task ' + index }));
-  const before = { tasks, lists: [], groups: [] };
-  const updated = { ...before, tasks: [...tasks.slice(0, -1), { ...tasks.at(-1), title: 'Changed' }] };
-  const start = performance.now();
-  expect(legacyHint(before, updated, sameValue)).toEqual({ 'X-YouDo-Operation': 'task_update' });
-  console.log('10,000-task telemetry classification', Math.round(performance.now() - start), 'ms');
-  for (const [next, hint] of [
-    [{ ...before, tasks: [...tasks, { id: 'new' }] }, 'task_create'],
-    [{ ...before, tasks: tasks.slice(1) }, 'task_delete'],
-    [{ ...before, tasks: tasks.slice(2) }, 'batch_write'],
-    [{ ...updated, lists: [{ id: 'new' }] }, 'batch_write'],
-    [{ ...before, lists: [{ id: 'new' }] }, 'list_create'],
-  ]) { expect(legacyHint(before, next, sameValue)).toEqual({ 'X-YouDo-Operation': hint }); }
-  expect(legacyHint(before, { ...before, tasks: [...tasks].reverse() }, sameValue)).toEqual({});
-  expect(legacyHint(before, before, sameValue)).toEqual({});
-  expect(legacyHint(null, before, sameValue)).toEqual({});
-  expect(legacyHint(before, { ...before, tasks: null }, sameValue)).toEqual({});
 });
 
 test('request IDs are selectable and copyable', async () => {
@@ -184,7 +160,7 @@ test('request IDs are selectable and copyable', async () => {
 
 test('a saved offline identity cannot carry dashboard authority', async () => {
   sessionStorage.setItem('youdo.offline-account', JSON.stringify({
-    account: { id: '41' }, providers: [], itemSync: true, admin: true, dashboardEnabled: true,
+    account: { id: '41' }, providers: [], admin: true, dashboardEnabled: true,
   }));
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
   render(<Root />);

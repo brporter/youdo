@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::{
     access::Access,
-    commands, conversion,
+    bulk, commands,
     protocol::{self, ApiError, Kind, Result},
     repository,
     write::{self, Effect},
@@ -312,7 +312,7 @@ pub(super) async fn commit(
             } else {
                 crate::telemetry::internal(
                     "sync.replace",
-                    conversion::replace(db, access.owner, &current, false),
+                    bulk::replace(db, access.owner, &current),
                 )
                 .await?
             };
@@ -462,11 +462,9 @@ async fn restore_selection(
         }
         Ok(())
     })?;
-    let version = crate::telemetry::internal(
-        "sync.replace",
-        conversion::replace(db, access.owner, &document, false),
-    )
-    .await?;
+    let version =
+        crate::telemetry::internal("sync.replace", bulk::replace(db, access.owner, &document))
+            .await?;
     Ok(write::acknowledgment(
         mutation,
         version,

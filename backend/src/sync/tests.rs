@@ -13,8 +13,51 @@ const KEY: &str = "18cdb7dc-6148-48aa-adb1-35a22f2f6e50";
 async fn seed(pool: &PgPool, document: &Value, revision: i64) -> i64 {
     let account: i64 = sqlx::query_scalar("INSERT INTO accounts(provider,issuer,subject) VALUES('google','sync-test',gen_random_uuid()::text) RETURNING id")
         .fetch_one(pool).await.unwrap();
-    sqlx::query("INSERT INTO account_workspaces(account_id,revision,document,generation) VALUES($1,$2,$3,$4::uuid)")
-        .bind(account).bind(revision).bind(document).bind(GEN).execute(pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO account_workspaces(account_id,revision,floor_revision,generation) VALUES($1,$2,$2,$3::uuid)")
+        .bind(account).bind(revision).bind(GEN).execute(&mut *tx).await.unwrap();
+    for kind in Kind::ALL {
+        let (columns, version_column) = if kind == Kind::List {
+            (",content_version,floor_revision", ",$2,$2")
+        } else {
+            ("", "")
+        };
+        let sql = format!(
+            "INSERT INTO {}(owner_id,id,version,position,value{columns})
+                SELECT $1,value->>'id',$2,ordinality*1024,value{version_column}
+                FROM jsonb_array_elements($3) WITH ORDINALITY",
+            kind.table()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(account)
+            .bind(revision)
+            .bind(&document[kind.collection()])
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_changes(owner_id,kind,id,revision,deleted)
+                SELECT $1,$2,value->>'id',$3,false FROM jsonb_array_elements($4)",
+        )
+        .bind(account)
+        .bind(kind.name())
+        .bind(revision)
+        .bind(&document[kind.collection()])
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO list_changes(owner_id,list_id,task_id,revision,removed)
+            SELECT owner_id,list_id,id,$2,false FROM workspace_tasks WHERE owner_id=$1 AND list_id IS NOT NULL")
+            .bind(account).bind(revision).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO order_scopes(owner_id,kind,scope_id,section,version)
+            SELECT $1,kind,scope,section,$2 FROM (
+                SELECT 'group' AS kind,'' AS scope,'all' AS section FROM workspace_groups WHERE owner_id=$1
+                UNION SELECT 'list',COALESCE(group_id,''),'all' FROM workspace_lists WHERE owner_id=$1
+                UNION SELECT 'task',COALESCE(list_id,'inbox'),CASE WHEN completed THEN 'done' ELSE 'open' END
+                    FROM workspace_tasks WHERE owner_id=$1
+            ) scopes").bind(account).bind(revision).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
     account
 }
 
@@ -43,16 +86,15 @@ fn task(id: &str, list: &str) -> Value {
 }
 
 fn app(pool: PgPool) -> Router {
-    crate::app_router(test_auth(pool, None), ".", crate::SiteOptions::default())
+    crate::app_router(test_auth(pool), ".", crate::SiteOptions::default())
 }
 
-fn test_auth(pool: PgPool, legacy_key: Option<[u8; 32]>) -> Auth {
+fn test_auth(pool: PgPool) -> Auth {
     Auth {
         pool,
         origin: "https://youdo.example".into(),
         base_path: String::new(),
         development_login: false,
-        legacy_key,
         providers: Arc::new(Vec::new()),
     }
 }
@@ -153,27 +195,13 @@ async fn completion_replay_and_missed_changes(pool: PgPool) {
         "tasks":tasks});
     let actor = seed(&pool, &doc, 105).await;
     session(&pool, actor).await;
-    let (app, trace) = telemetry::trace_app(test_auth(pool.clone(), None));
-    assert_eq!(
-        request(&app, actor, "GET", "/api/v2/snapshot", "", "", "")
-            .await
-            .0,
-        StatusCode::NOT_FOUND
-    );
-    operate(&pool, "maintenance").await.unwrap();
-    operate(&pool, "dry-run").await.unwrap();
-    operate(&pool, "convert").await.unwrap();
-    operate(&pool, "verify").await.unwrap();
-    operate(&pool, "rows").await.unwrap();
+    let (app, trace) = telemetry::trace_app(test_auth(pool.clone()));
     sqlx::query("UPDATE workspace_tasks SET version=42 WHERE owner_id=$1 AND id='t7'")
         .bind(actor)
         .execute(&pool)
         .await
         .unwrap();
 
-    let caps = request(&app, actor, "GET", "/api/v2/capabilities", "", "", "").await;
-    assert_eq!(caps.0, StatusCode::OK);
-    trace("GET /api/v2/capabilities", &["db.acquire", "db.sync.mode"]);
     let first = request(&app, actor, "GET", "/api/v2/snapshot", "", "", "").await;
     assert_eq!(
         first.0,
@@ -360,21 +388,6 @@ async fn completion_replay_and_missed_changes(pool: PgPool) {
             "db.list.index_change",
         ],
     );
-    assert_eq!(
-        request(&app, actor, "GET", "/api/workspace", "", "", "")
-            .await
-            .0,
-        StatusCode::OK
-    );
-    let stale =
-        json!({"baseRevision":107,"workspace":{"groups":[],"lists":[],"tasks":[]}}).to_string();
-    assert_eq!(
-        request(&app, actor, "PUT", "/api/workspace", "", "", &stale)
-            .await
-            .0,
-        StatusCode::CONFLICT
-    );
-    operate(&pool, "maintenance").await.unwrap();
     assert!(operate(&pool, "documents").await.is_err());
 }
 
@@ -401,10 +414,7 @@ async fn share_projection_order_and_revocation(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let (router, trace) = telemetry::trace_app(test_auth(pool.clone(), None));
-    operate(&pool, "maintenance").await.unwrap();
-    operate(&pool, "convert").await.unwrap();
-    operate(&pool, "rows").await.unwrap();
+    let (router, trace) = telemetry::trace_app(test_auth(pool.clone()));
     let grant_path = format!("/api/v2/shares/{grant}");
     let snapshot = request(
         &router,
@@ -532,15 +542,12 @@ async fn share_projection_order_and_revocation(pool: PgPool) {
 
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn staged_import_is_atomic_and_legacy_edits_become_deltas(pool: PgPool) {
+async fn import_produces_deltas(pool: PgPool) {
     let owner = seed(&pool, &json!({
         "lists":[{"id":"work","name":"Work","sort":"manual","groupId":""}],"tasks":[],"groups":[]
     }), 0).await;
     session(&pool, owner).await;
-    let (router, trace) = telemetry::trace_app(test_auth(pool.clone(), None));
-    operate(&pool, "maintenance").await.unwrap();
-    operate(&pool, "convert").await.unwrap();
-    operate(&pool, "rows").await.unwrap();
+    let (router, trace) = telemetry::trace_app(test_auth(pool.clone()));
     let snapshot = request(&router, owner, "GET", "/api/v2/snapshot", "", "", "").await;
     let route = format!(
         "/api/v2/changes?cursor={}",
@@ -623,25 +630,11 @@ async fn staged_import_is_atomic_and_legacy_edits_become_deltas(pool: PgPool) {
         committed,
         request(&router, owner, "POST", &commit, commit_key, "", "{}").await,
     );
-    let legacy = request(&router, owner, "GET", "/api/workspace", "", "", "").await;
-    let mut workspace = json_body(&legacy.2)["workspace"].clone();
-    workspace["tasks"][0]["title"] = json!("Updated in v1");
-    let saved = request(
-        &router,
-        owner,
-        "PUT",
-        "/api/workspace",
-        "",
-        "",
-        &json!({"baseRevision":1,"workspace":workspace}).to_string(),
-    )
-    .await;
-    assert_eq!(saved.0, StatusCode::OK);
     let delta = request(&router, owner, "GET", &route, "", "", "").await;
     assert_eq!(delta.0, StatusCode::OK);
     let document = json_body(&delta.2);
-    assert_eq!(document["through"], "2");
-    assert_eq!(document["changes"][0]["value"]["title"], "Updated in v1");
+    assert_eq!(document["through"], "1");
+    assert_eq!(document["changes"][0]["value"]["title"], "Buy coffee");
 }
 
 #[test]
@@ -683,28 +676,7 @@ async fn concurrent_item_versions_recurrence_and_cursor_retention(pool: PgPool) 
     )
     .await;
     session(&pool, owner).await;
-    let (router, trace) = telemetry::trace_app(test_auth(pool.clone(), None));
-    operate(&pool, "maintenance").await.unwrap();
-    operate(&pool, "convert").await.unwrap();
-    operate(&pool, "rows").await.unwrap();
-    operate(&pool, "maintenance").await.unwrap();
-    operate(&pool, "documents").await.unwrap();
-    assert_eq!(
-        request(&router, owner, "GET", "/api/workspace", "", "", "")
-            .await
-            .0,
-        StatusCode::OK
-    );
-    operate(&pool, "maintenance").await.unwrap();
-    // The pre-write rollback rotates generations. Reset to a fixed test generation for wire assertions.
-    sqlx::query("UPDATE account_workspaces SET generation=$1::uuid WHERE account_id=$2")
-        .bind(GEN)
-        .bind(owner)
-        .execute(&pool)
-        .await
-        .unwrap();
-    operate(&pool, "convert").await.unwrap();
-    operate(&pool, "rows").await.unwrap();
+    let (router, trace) = telemetry::trace_app(test_auth(pool.clone()));
     let first = request(&router, owner, "GET", "/api/v2/snapshot", "", "", "").await;
     let route = format!(
         "/api/v2/changes?cursor={}",
@@ -847,9 +819,6 @@ impl Client {
     async fn rows(pool: &PgPool, document: Value, revision: i64) -> Self {
         let actor = seed(pool, &document, revision).await;
         session(pool, actor).await;
-        operate(pool, "maintenance").await.unwrap();
-        operate(pool, "convert").await.unwrap();
-        operate(pool, "rows").await.unwrap();
         Self {
             app: app(pool.clone()),
             actor,
@@ -1380,188 +1349,20 @@ async fn structural_commands_move_or_delete_records_and_reject_stale_intents(poo
 
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn legacy_claim_and_shared_edits_use_the_normalized_records(pool: PgPool) {
+async fn catalog_and_maintenance(pool: PgPool) {
     let owner = seed(&pool, &doc(Vec::new(), Vec::new(), Vec::new()), 0).await;
-    let recipient = seed(&pool, &doc(Vec::new(), Vec::new(), Vec::new()), 0).await;
     session(&pool, owner).await;
-    let claimed = doc(
-        vec![group("team")],
-        vec![list("work", "team"), list("private", "")],
-        vec![task("shared", "work"), task("hidden", "private")],
-    );
-    sqlx::query("UPDATE workspace SET document=$1")
-        .bind(&claimed)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO sessions VALUES($1,$2,now()+interval '1 hour'),($3,$4,now()+interval '1 hour')")
-        .bind(auth::digest(TOKEN).as_slice()).bind(owner)
-        .bind(auth::digest("A".repeat(43)).as_slice()).bind(recipient).execute(&pool).await.unwrap();
-
-    let (router, trace) =
-        telemetry::trace_app(test_auth(pool.clone(), Some(auth::digest("claim key"))));
+    let router = app(pool.clone());
     operate(&pool, "maintenance").await.unwrap();
     let client = Client {
         app: router.clone(),
         actor: owner,
     };
     assert_eq!(
-        client.get("/api/v2/capabilities", 200).await["itemSync"],
-        false
-    );
-    assert_eq!(
         client.get("/api/v2/snapshot", 503).await["error"]["code"],
         "temporarily_unavailable"
     );
-    client.get("/api/workspace", 503).await;
-    operate(&pool, "convert").await.unwrap();
-    operate(&pool, "rows").await.unwrap();
-    let browser = |actor, token: &str, method, path: &str, body: Value| {
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("x-youdo-account", actor)
-            .header("cookie", format!("__Host-youdo-session={token}"))
-            .header("origin", "https://youdo.example")
-            .header("content-type", "application/json");
-        router
-            .clone()
-            .oneshot(request.body(Body::from(body.to_string())).unwrap())
-    };
-    client
-        .send("POST", "/api/v2/claim", "", &json!({"key":"wrong"}), 403)
-        .await;
-    client
-        .send("POST", "/api/v2/claim", "", &json!({"key":7}), 400)
-        .await;
-    let missing_key = Client {
-        app: app(pool.clone()),
-        actor: owner,
-    };
-    missing_key
-        .send(
-            "POST",
-            "/api/v2/claim",
-            "",
-            &json!({"key":"claim key"}),
-            404,
-        )
-        .await;
-    let response = browser(
-        owner,
-        TOKEN,
-        "POST",
-        "/api/workspace/claim",
-        json!({"key":"claim key"}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let original = json_body(&to_bytes(response.into_body(), 100_000).await.unwrap());
-    assert_eq!(original["workspace"], claimed);
-    assert_eq!(original["revision"], 1);
-    client
-        .send(
-            "POST",
-            "/api/v2/claim",
-            "",
-            &json!({"key":"claim key"}),
-            409,
-        )
-        .await;
-
-    let grant: i64 = sqlx::query_scalar(
-        "INSERT INTO list_shares(owner_id,list_id,email,recipient_id,expires_at)
-        VALUES($1,'work','friend@example.invalid',$2,now()+interval '1 day') RETURNING id",
-    )
-    .bind(owner)
-    .bind(recipient)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let path = format!("/api/shares/{grant}");
-    let collaborator = "A".repeat(43);
-    assert_eq!(
-        browser(recipient, &collaborator, "GET", &path, Value::Null)
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
-    let catalog = browser(recipient, &collaborator, "GET", "/api/shares", Value::Null)
-        .await
-        .unwrap();
-    assert_eq!(
-        json_body(&to_bytes(catalog.into_body(), 4096).await.unwrap())[0]["id"],
-        grant.to_string()
-    );
-    let edit = browser(
-        recipient,
-        &collaborator,
-        "PUT",
-        &path,
-        json!({"revision":1,"tasks":[]}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(edit.status(), StatusCode::OK);
-    trace(
-        "POST /api/workspace/claim",
-        &["workspace.claim", "workspace.validate", "sync.replace"],
-    );
-    trace("GET /api/shares", &["share.catalog", "db.share.catalog"]);
-    trace(
-        "PUT /api/shares/{id}",
-        &["share.reconcile", "share.project", "http.serialize_json"],
-    );
-    assert_eq!(
-        client.get("/api/workspace", 200).await["workspace"]["tasks"],
-        json!([task("hidden", "private")])
-    );
-    assert_eq!(
-        browser(
-            recipient,
-            &collaborator,
-            "PUT",
-            &path,
-            json!({"revision":2,"tasks":[task("shared","work")]})
-        )
-        .await
-        .unwrap()
-        .status(),
-        StatusCode::CONFLICT
-    );
-    sqlx::query("UPDATE workspace SET claimed_by=NULL")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO native_sessions VALUES($1,$2,now()+interval '1 hour')")
-        .bind(auth::digest("A".repeat(43)).as_slice())
-        .bind(recipient)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let v2 = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v2/claim")
-                .header("authorization", format!("Bearer {collaborator}"))
-                .header("x-youdo-account", recipient)
-                .header("idempotency-key", KEY)
-                .header("x-youdo-generation", GEN)
-                .body(Body::from(r#"{"key":"claim key"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(v2.status(), StatusCode::OK);
-    assert_eq!(
-        json_body(&to_bytes(v2.into_body(), 4096).await.unwrap())["committedThrough"],
-        "1"
-    );
-
+    operate(&pool, "resume").await.unwrap();
     let rec = Client {
         app: router,
         actor: owner,
@@ -2087,11 +1888,6 @@ async fn scoped_anchors_and_hidden_dependencies_update_the_projection(pool: PgPo
     // Historical inbox-equivalent data and cross-list successor references are legal.
     let owner_id = owner.actor;
     let recipient = seed(&pool, &doc(vec![], vec![], vec![]), 0).await;
-    sqlx::query("UPDATE account_workspaces SET storage_version=2 WHERE account_id=$1")
-        .bind(recipient)
-        .execute(&pool)
-        .await
-        .unwrap();
     let mut grants = Vec::new();
     for list in ["work", "empty", "dated"] {
         grants.push(
@@ -2375,16 +2171,4 @@ async fn write_checks_size_recurrence_and_order_at_the_edge_of_dense_windows(poo
         )
         .await;
     assert_eq!(client.version("groups", "c").await, "3");
-    let snapshot = client.get("/api/workspace", 200).await;
-    let mut workspace = snapshot["workspace"].clone();
-    workspace["groups"].as_array_mut().unwrap().reverse();
-    client
-        .send(
-            "PUT",
-            "/api/workspace",
-            "",
-            &json!({"baseRevision":snapshot["revision"],"workspace":workspace}),
-            200,
-        )
-        .await;
 }

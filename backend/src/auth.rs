@@ -30,7 +30,6 @@ pub struct Auth {
     pub origin: String,
     pub base_path: String,
     pub development_login: bool,
-    pub legacy_key: Option<[u8; 32]>,
     pub providers: Arc<Vec<Provider>>,
 }
 
@@ -48,8 +47,6 @@ fn as_string<S: serde::Serializer>(id: &i64, serializer: S) -> Result<S::Ok, S::
 #[derive(Serialize)]
 struct SessionResponse {
     sharing: bool,
-    #[serde(rename = "itemSync")]
-    item_sync: bool,
     account: Option<Account>,
     #[serde(rename = "signIns")]
     sign_ins: Option<serde_json::Value>,
@@ -133,7 +130,7 @@ impl Auth {
         subject: &str,
     ) -> ResultStatus<i64> {
         telemetry::internal("account.ensure", async {
-        let rows = crate::sync::legacy_mode(connection, true).await?;
+        crate::sync::ensure_writable(connection).await?;
         // Serialize first sign-in with a concurrent link of the same identity.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(subject).execute(&mut *connection).await.map_err(unavailable)?;
@@ -152,10 +149,9 @@ impl Auth {
         .await
         .map_err(unavailable)?;
         telemetry::client("db.workspace.ensure", sqlx::query(
-            "INSERT INTO account_workspaces (account_id, storage_version) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            "INSERT INTO account_workspaces (account_id) VALUES ($1) ON CONFLICT DO NOTHING",
         )
         .bind(id)
-        .bind(if rows { 2_i16 } else { 1_i16 })
         .execute(connection))
         .await
         .map_err(unavailable)?;
@@ -230,7 +226,6 @@ pub async fn authenticate(
     if !matches!(*req.method(), Method::GET | Method::HEAD) {
         crate::telemetry::local("auth.origin", || check_origin(req.headers(), &auth.origin))?;
     }
-    crate::telemetry::allow_legacy_hint(&req);
     req.extensions_mut().insert(account);
     Ok(next.run(req).await)
 }
@@ -253,7 +248,6 @@ async fn session_info(
     Ok(Json(SessionResponse {
         sign_ins,
         sharing: true,
-        item_sync: std::env::var("YOUDO_SYNC_V2_WEB").as_deref() == Ok("1"),
         account,
         browser_telemetry: flags.browser,
         development_login: cfg!(debug_assertions) && auth.development_login,

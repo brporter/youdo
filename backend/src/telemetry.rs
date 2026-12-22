@@ -8,7 +8,7 @@ mod mail;
 mod metrics;
 mod spans;
 
-pub(crate) use http::{Operation, allow_legacy_hint, measure, refine_command};
+pub(crate) use http::{Operation, measure, refine_command};
 pub(crate) use mail::{MailKind, RESEND, SMTP2GO, mail_attempt};
 pub(crate) use spans::{acquire, begin, bulk, client, fetch, internal, local, outcome, query};
 

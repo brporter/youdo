@@ -2,7 +2,6 @@ import { appStorageKey } from './app-path.js';
 import { INBOX, validateWorkspace } from './validation.js';
 export { INBOX, isWorkspace } from './validation.js';
 
-const legacyKey = appStorageKey('youdo.workspace.v1');
 export const views = [
   { id: 'today', label: 'Today', icon: 'sun' },
   { id: 'inbox', label: 'Inbox', icon: 'inbox' },
@@ -16,29 +15,23 @@ export function emptyWorkspace() {
 }
 
 export function workspaceStorage(accountId) {
-  const key = appStorageKey(accountId ? 'youdo.workspace.account.' + accountId : 'youdo.workspace.guest.v1');
-
-  function read() {
-    let raw = localStorage.getItem(key);
-    if (!accountId && raw === null) {
-      const previous = localStorage.getItem(legacyKey);
-      // An old synced cache can contain the former owner's private workspace.
-      if (previous !== null && !JSON.parse(previous)?.sync) raw = previous;
+  if (!accountId) {
+    const key = appStorageKey('youdo.workspace.guest.v1');
+    function read() {
+      const raw = localStorage.getItem(key);
+      return { workspace: raw === null ? emptyWorkspace() : validateWorkspace(JSON.parse(raw)) };
     }
-    if (raw === null) return { workspace: emptyWorkspace(), sync: null };
-    const data = JSON.parse(raw);
-    const workspace = validateWorkspace(data);
-    const { sync } = data;
-    if (sync && (!Number.isSafeInteger(sync.revision) || sync.revision < 0)) throw new Error('Invalid sync revision');
-    if (sync) validateWorkspace(sync.base);
-    return { workspace, sync: sync ?? null };
+
+    function write(workspace) {
+      validateWorkspace(workspace);
+      localStorage.setItem(key, JSON.stringify(workspace));
+    }
+
+    return { key, read, write };
   }
 
-  function write(workspace, sync = read().sync) {
-    validateWorkspace(workspace);
-    localStorage.setItem(key, JSON.stringify(sync ? { ...workspace, sync } : workspace));
-  }
-
+  // Account data lives in IndexedDB. Only stage guest imports here.
+  const key = appStorageKey('youdo.workspace.account.' + accountId);
   const transferKey = key + '.guest-transfer';
 
   function pendingTransfer() {
@@ -55,7 +48,7 @@ export function workspaceStorage(accountId) {
     localStorage.removeItem(transferKey);
   }
 
-  return { key, read, write, pendingTransfer, stageTransfer, forgetTransfer };
+  return { key, pendingTransfer, stageTransfer, forgetTransfer };
 }
 
 export function newId() {

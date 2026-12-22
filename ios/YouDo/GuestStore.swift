@@ -35,17 +35,15 @@ struct GuestStore: Sendable {
         try KeychainEntry(service: "com.getyoudo.workspace", account: "device-key-" + account).clear()
     }
 
-    func load() throws -> Workspace { try loadValue(Workspace.self)?.validated() ?? Workspace() }
-
-    func loadValue<T: Decodable>(_ type: T.Type) throws -> T? {
-        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+    func load() throws -> Workspace {
+        guard FileManager.default.fileExists(atPath: file.path) else { return Workspace() }
         return try withDatabase { database in
             var table: OpaquePointer?
             guard sqlite3_prepare_v2(database, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='guest_workspace'", -1, &table, nil) == SQLITE_OK
             else { throw WorkspaceError.storage }
             let exists = sqlite3_step(table)
             sqlite3_finalize(table)
-            if exists == SQLITE_DONE { return nil }
+            if exists == SQLITE_DONE { return Workspace() }
             guard exists == SQLITE_ROW else { throw WorkspaceError.storage }
             var statement: OpaquePointer?
             guard sqlite3_prepare_v2(database, "SELECT payload FROM guest_workspace WHERE id = 1", -1, &statement, nil) == SQLITE_OK
@@ -57,14 +55,12 @@ struct GuestStore: Sendable {
             let ciphertext = Data(bytes: blob, count: Int(sqlite3_column_bytes(statement, 0)))
             let plaintext = try AES.GCM.open(AES.GCM.SealedBox(combined: ciphertext), using: key,
                                              authenticating: Self.context)
-            return try JSONDecoder().decode(type, from: plaintext)
+            return try JSONDecoder().decode(Workspace.self, from: plaintext).validated()
         }
     }
 
-    func save(_ workspace: Workspace) throws { try saveValue(workspace.validated()) }
-
-    func saveValue<T: Encodable>(_ value: T) throws {
-        let bytes = try JSONEncoder().encode(value)
+    func save(_ workspace: Workspace) throws {
+        let bytes = try JSONEncoder().encode(workspace.validated())
         let box = try AES.GCM.seal(bytes, using: key, authenticating: Self.context)
         let ciphertext = try Self.combinedPayload(box)
         try withDatabase { database in

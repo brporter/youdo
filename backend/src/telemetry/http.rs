@@ -5,7 +5,7 @@ use std::{
 
 use axum::{
     extract::{MatchedPath, Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode},
+    http::{HeaderValue, Method, StatusCode},
     middleware::Next,
     response::Response,
 };
@@ -21,7 +21,6 @@ use super::{
     body::{self, RequestSize, Size},
 };
 
-const OPERATION_HEADER: &str = "x-youdo-operation";
 pub(super) const BROWSER_ROUTE: &str = "/api/telemetry/browser";
 
 macro_rules! operations {
@@ -41,26 +40,18 @@ operations! {
     ListCreate => "list_create", ListUpdate => "list_update", ListRead => "list_read", ListRemove => "list_remove",
     GroupCreate => "group_create", GroupUpdate => "group_update", GroupRead => "group_read", GroupRemove => "group_remove",
     ListShare => "list_share", ShareAccept => "share_accept", ShareRevoke => "share_revoke", ShareCatalog => "share_catalog",
-    WorkspaceRead => "workspace_read", WorkspaceWrite => "workspace_write", SharedListRead => "shared_list_read",
-    SharedListWrite => "shared_list_write", CommandUnknown => "command_unknown", TaskCompleteRecurring => "task_complete_recurring",
+    CommandUnknown => "command_unknown", TaskCompleteRecurring => "task_complete_recurring",
     TaskReopenRecurring => "task_reopen_recurring", TaskMove => "task_move", ListMove => "list_move", GroupMove => "group_move",
     TaskRestore => "task_restore", SnapshotRead => "snapshot_read", ChangesRead => "changes_read", PageRead => "page_read",
     UploadStart => "upload_start", UploadPart => "upload_part", UploadCommit => "upload_commit", SessionRead => "session_read",
-    WorkspaceClaim => "workspace_claim", CapabilitiesRead => "capabilities_read", AuthOther => "auth_other", ApiOther => "api_other",
-    BatchWrite => "batch_write",
+    AuthOther => "auth_other", ApiOther => "api_other",
 }
 
-fn operation(route: &str, method: &str) -> (Operation, &'static str) {
+fn operation(route: &str, method: &str) -> Operation {
     use Operation::*;
 
-    let protocol = match route {
-        "/api/workspace" | "/api/workspace/claim" => "v1",
-        "/api/shares/{id}" if matches!(method, "GET" | "HEAD" | "PUT") => "v1",
-        _ if route.starts_with("/api/v2/") => "v2",
-        _ => "common",
-    };
     let method = if method == "HEAD" { "GET" } else { method };
-    let op = match (route, method) {
+    match (route, method) {
         ("/api/v2/tasks/{id}" | "/api/v2/shares/{share}/tasks/{id}", "PUT") => TaskCreate,
         ("/api/v2/tasks/{id}" | "/api/v2/shares/{share}/tasks/{id}", "PATCH") => TaskUpdate,
         ("/api/v2/tasks/{id}" | "/api/v2/shares/{share}/tasks/{id}", "GET") => TaskRead,
@@ -74,11 +65,7 @@ fn operation(route: &str, method: &str) -> (Operation, &'static str) {
         ("/api/shares", "POST") => ListShare,
         ("/api/shares/accept", "POST") => ShareAccept,
         ("/api/shares/{id}", "DELETE") => ShareRevoke,
-        ("/api/shares" | "/api/v2/shares", "GET") => ShareCatalog,
-        ("/api/workspace", "GET") => WorkspaceRead,
-        ("/api/workspace", "PUT") => WorkspaceWrite,
-        ("/api/shares/{id}", "GET") => SharedListRead,
-        ("/api/shares/{id}", "PUT") => SharedListWrite,
+        ("/api/v2/shares", "GET") => ShareCatalog,
         ("/api/v2/commands" | "/api/v2/shares/{share}/commands", "POST") => CommandUnknown,
         ("/api/v2/snapshot" | "/api/v2/shares/{share}/snapshot", "GET") => SnapshotRead,
         ("/api/v2/changes" | "/api/v2/shares/{share}/changes", "GET") => ChangesRead,
@@ -87,57 +74,18 @@ fn operation(route: &str, method: &str) -> (Operation, &'static str) {
         ("/api/v2/uploads/{upload}/parts/{index}", "PUT") => UploadPart,
         ("/api/v2/uploads/{upload}/commit", "POST") => UploadCommit,
         ("/api/session", "GET") => SessionRead,
-        ("/api/workspace/claim" | "/api/v2/claim", "POST") => WorkspaceClaim,
-        ("/api/v2/capabilities", "GET") => CapabilitiesRead,
         (route, _) if route.starts_with("/auth/") || route.starts_with("/api/v1/") => AuthOther,
         _ => ApiOther,
-    };
-    (op, protocol)
+    }
 }
 
 #[derive(Clone)]
-struct Slot(Arc<Mutex<(Operation, &'static str)>>);
+struct Slot(Arc<Mutex<Operation>>);
 
 pub(crate) fn refine_command(op: Operation) {
     if let Some(slot) = Context::current().get::<Slot>() {
-        *slot.0.lock().expect("request operation") = (op, "server");
+        *slot.0.lock().expect("request operation") = op;
     }
-}
-
-pub(crate) fn allow_legacy_hint(req: &Request) {
-    let Some(slot) = req.extensions().get::<Slot>() else {
-        return;
-    };
-    let mut operation = slot.0.lock().expect("request operation");
-    let legacy = operation.0 == Operation::WorkspaceWrite;
-    if !legacy && operation.0 != Operation::SharedListWrite {
-        return;
-    }
-    if let Some(hint) = hint(req.headers(), legacy) {
-        *operation = (hint, "client_hint");
-    }
-}
-
-fn hint(headers: &HeaderMap, workspace: bool) -> Option<Operation> {
-    use Operation::*;
-    let mut values = headers.get_all(OPERATION_HEADER).iter();
-    let value = values.next()?;
-    if values.next().is_some() {
-        return None;
-    }
-    Some(match value.as_bytes() {
-        b"task_create" => TaskCreate,
-        b"task_update" => TaskUpdate,
-        b"task_delete" => TaskDelete,
-        b"batch_write" => BatchWrite,
-        b"list_create" if workspace => ListCreate,
-        b"list_update" if workspace => ListUpdate,
-        b"list_remove" if workspace => ListRemove,
-        b"group_create" if workspace => GroupCreate,
-        b"group_update" if workspace => GroupUpdate,
-        b"group_remove" if workspace => GroupRemove,
-        _ => return None,
-    })
 }
 
 fn normalize_method(method: &Method) -> &'static str {
@@ -226,8 +174,8 @@ pub(crate) async fn measure(
         let (traffic, route) =
             classify(matched.as_ref().map(MatchedPath::as_str), req.uri().path());
         let method = normalize_method(req.method());
-        let (op, protocol) = operation(route, method);
-        let slot = Slot(Arc::new(Mutex::new((op, "server"))));
+        let op = operation(route, method);
+        let slot = Slot(Arc::new(Mutex::new(op)));
         let parent = Context::new()
             .with_value(export.clone())
             .with_value(Arc::new(Mutex::new(super::spans::Children::default())))
@@ -245,7 +193,6 @@ pub(crate) async fn measure(
         let context = parent.with_span(builder.start_with_context(&export.tracer, &parent));
         let id = RequestId(context.span().span_context().trace_id());
         req.extensions_mut().insert(id);
-        req.extensions_mut().insert(slot.clone());
         let mut guard = InFlight {
             context: Some(context.clone()),
             traffic,
@@ -286,7 +233,7 @@ pub(crate) async fn measure(
             .expect("activity")
             .lock()
             .expect("activity")
-            .record(&export.metrics, &context, route, protocol, status, ms);
+            .record(&export.metrics, &context, route, status, ms);
         context.span().set_attribute(KeyValue::new(
             "http.response.status_code",
             i64::from(status.as_u16()),
@@ -301,12 +248,10 @@ pub(crate) async fn measure(
         }
 
         let response = if let Some(size) = size {
-            let (op, source) = *slot.0.lock().expect("request operation");
-            context.span().set_attributes([
-                KeyValue::new("youdo.operation", op.label()),
-                KeyValue::new("youdo.protocol", protocol),
-                KeyValue::new("youdo.operation_source", source),
-            ]);
+            let op = *slot.0.lock().expect("request operation");
+            context
+                .span()
+                .set_attribute(KeyValue::new("youdo.operation", op.label()));
             let result = if status.is_success() {
                 "success"
             } else if status.is_client_error() || status.is_server_error() {
@@ -318,7 +263,6 @@ pub(crate) async fn measure(
                 export,
                 context,
                 operation: op.label(),
-                protocol,
                 result,
             };
             sample.record(Direction::Request, size.get());
@@ -361,7 +305,6 @@ struct Sample {
     export: Arc<Export>,
     context: Context,
     operation: &'static str,
-    protocol: &'static str,
     result: &'static str,
 }
 
@@ -382,10 +325,7 @@ impl Sample {
                 &metrics.response_body,
             ),
         };
-        let labels = [
-            KeyValue::new("operation", self.operation),
-            KeyValue::new("protocol", self.protocol),
-        ];
+        let operation = KeyValue::new("operation", self.operation);
         let (bytes, source) = size.values();
         self.context
             .span()
@@ -393,11 +333,7 @@ impl Sample {
         if let Some(bytes) = bytes {
             histogram.record(
                 bytes,
-                &[
-                    labels[0].clone(),
-                    labels[1].clone(),
-                    KeyValue::new("result", self.result),
-                ],
+                &[operation.clone(), KeyValue::new("result", self.result)],
             );
             if let Ok(bytes) = i64::try_from(bytes) {
                 self.context.span().set_attribute(KeyValue::new(key, bytes));
@@ -407,8 +343,7 @@ impl Sample {
             metrics.unmeasured.add(
                 1,
                 &[
-                    labels[0].clone(),
-                    labels[1].clone(),
+                    operation,
                     KeyValue::new("direction", direction),
                     KeyValue::new("reason", reason),
                 ],

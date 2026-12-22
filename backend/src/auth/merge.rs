@@ -75,23 +75,13 @@ fn combine(left: &mut Value, mut right: Value, shared: &HashSet<&str>) -> Result
     Ok(lists)
 }
 
-async fn document(db: &mut PgConnection, id: i64) -> ResultStatus<Value> {
-    if crate::sync::legacy_mode(db, true).await? {
-        return crate::sync::assemble(db, id).await;
-    }
-    sqlx::query_scalar("SELECT document FROM account_workspaces WHERE account_id=$1")
-        .bind(id)
-        .fetch_one(db)
-        .await
-        .map_err(unavailable)
-}
-
 pub(super) async fn review(
     db: &mut PgConnection,
     keep: i64,
     source: Option<i64>,
     version: Option<&str>,
 ) -> ResultStatus<Value> {
+    crate::sync::ensure_writable(db).await?;
     let mut ids = vec![keep];
     ids.extend(source);
     let snapshot: Value = sqlx::query_scalar::<_, Option<Value>>("SELECT link_snapshot($1)")
@@ -103,7 +93,7 @@ pub(super) async fn review(
     let hash = URL_SAFE_NO_PAD.encode(digest(snapshot.to_string()));
     let mut workspaces = Vec::new();
     for id in ids {
-        let doc = document(db, id).await?;
+        let doc = crate::sync::assemble(db, id).await?;
         let count = |key: &str| doc[key].as_array().map_or(0, Vec::len);
         let shares = snapshot["shares"]
             .as_array()
@@ -129,26 +119,15 @@ pub(super) async fn review(
     let Some(source) = source else {
         return Ok(preview);
     };
-    let mut left = document(db, keep).await?;
+    let mut left = crate::sync::assemble(db, keep).await?;
     let shared = snapshot["shares"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|s| s["list_id"].as_str())
         .collect();
-    let lists = combine(&mut left, document(db, source).await?, &shared)?;
-    if crate::sync::legacy_mode(db, true).await? {
-        crate::sync::replace(db, keep, &left, false).await?;
-    } else {
-        sqlx::query(
-            "UPDATE account_workspaces SET document=$2,revision=revision+1 WHERE account_id=$1",
-        )
-        .bind(keep)
-        .bind(left)
-        .execute(&mut *db)
-        .await
-        .map_err(unavailable)?;
-    }
+    let lists = combine(&mut left, crate::sync::assemble(db, source).await?, &shared)?;
+    crate::sync::replace(db, keep, &left).await?;
     sqlx::query("SELECT finish_account_merge($1,$2,$3)")
         .bind(keep)
         .bind(source)

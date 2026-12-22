@@ -10,16 +10,13 @@ use std::{env, net::SocketAddr, sync::Arc};
 use crate::telemetry::TracedJson as Json;
 use axum::{
     Extension, Router,
-    extract::{DefaultBodyLimit, MatchedPath, Request, State},
+    extract::{MatchedPath, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{Next, from_fn, from_fn_with_state},
     response::Response,
-    routing::{get, post},
+    routing::get,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sqlx::{PgPool, postgres::PgPoolOptions};
-use subtle::ConstantTimeEq;
 use tower_http::{
     catch_panic::CatchPanicLayer,
     services::{ServeDir, ServeFile},
@@ -27,188 +24,9 @@ use tower_http::{
 
 const WORKSPACE_LIMIT: usize = 1_500_000;
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
-struct Snapshot {
-    revision: i64,
-    workspace: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SaveRequest {
-    base_revision: i64,
-    workspace: Value,
-}
-
-type ApiResult = Result<Json<Snapshot>, StatusCode>;
-
 fn unavailable(_: sqlx::Error) -> StatusCode {
     eprintln!("Database operation failed");
     StatusCode::SERVICE_UNAVAILABLE
-}
-
-async fn read_workspace(
-    State(pool): State<PgPool>,
-    Extension(account): Extension<auth::Account>,
-) -> ApiResult {
-    telemetry::internal("workspace.read", async {
-        let mut tx = telemetry::begin(&pool).await.map_err(unavailable)?;
-        telemetry::client(
-            "db.transaction.isolation",
-            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx),
-        )
-        .await
-        .map_err(unavailable)?;
-        let rows = sync::legacy_mode(&mut tx, false).await?;
-        let snapshot = if rows {
-            let revision = telemetry::client(
-                "db.workspace.revision",
-                sqlx::query_scalar("SELECT revision FROM account_workspaces WHERE account_id=$1")
-                    .bind(account.id)
-                    .fetch_optional(&mut *tx),
-            )
-            .await
-            .map_err(unavailable)?
-            .ok_or(StatusCode::NOT_FOUND)?;
-            Snapshot {
-                revision,
-                workspace: sync::assemble(&mut tx, account.id).await?,
-            }
-        } else {
-            telemetry::client("db.workspace.document", sqlx::query_as(
-                "SELECT revision,document AS workspace FROM account_workspaces WHERE account_id=$1",
-            )
-            .bind(account.id)
-            .fetch_optional(&mut *tx))
-            .await
-            .map_err(unavailable)?
-            .ok_or(StatusCode::NOT_FOUND)?
-        };
-        telemetry::client("db.commit", tx.commit())
-            .await
-            .map_err(unavailable)?;
-        Ok(Json(snapshot))
-    })
-    .await
-}
-
-async fn save_workspace(
-    State(pool): State<PgPool>,
-    Extension(account): Extension<auth::Account>,
-    Json(request): Json<SaveRequest>,
-) -> ApiResult {
-    telemetry::internal("workspace.save", async {
-        if request.base_revision < 0
-            || !telemetry::local("workspace.validate", || {
-                workspace::validate(&request.workspace)
-            })
-        {
-            return Err(StatusCode::UNPROCESSABLE_ENTITY);
-        }
-        let mut tx = telemetry::begin(&pool).await.map_err(unavailable)?;
-        if sync::legacy_mode(&mut tx, true).await? {
-            let revision = telemetry::client(
-                "db.workspace.lock",
-                sqlx::query_scalar::<_, i64>(
-                    "SELECT revision FROM account_workspaces WHERE account_id=$1 FOR UPDATE",
-                )
-                .bind(account.id)
-                .fetch_optional(&mut *tx),
-            )
-            .await
-            .map_err(unavailable)?;
-            if revision != Some(request.base_revision) {
-                return Err(StatusCode::CONFLICT);
-            }
-            let revision = sync::replace(&mut tx, account.id, &request.workspace, false).await?;
-            telemetry::client("db.commit", tx.commit())
-                .await
-                .map_err(unavailable)?;
-            return Ok(Json(Snapshot {
-                revision,
-                workspace: request.workspace,
-            }));
-        }
-        let updated = telemetry::client(
-            "workspace.persist",
-            sqlx::query_as(
-                "UPDATE account_workspaces SET revision = revision + 1, document = $3
-         WHERE account_id = $1 AND revision = $2 RETURNING revision, document AS workspace",
-            )
-            .bind(account.id)
-            .bind(request.base_revision)
-            .bind(request.workspace)
-            .fetch_optional(&mut *tx),
-        )
-        .await
-        .map_err(unavailable)?;
-
-        telemetry::client("db.commit", tx.commit())
-            .await
-            .map_err(unavailable)?;
-        updated.map(Json).ok_or(StatusCode::CONFLICT)
-    })
-    .await
-}
-
-#[derive(Deserialize)]
-struct LegacyClaim {
-    key: String,
-}
-
-async fn claim_legacy(
-    State(auth): State<auth::Auth>,
-    Extension(account): Extension<auth::Account>,
-    Json(claim): Json<LegacyClaim>,
-) -> ApiResult {
-    telemetry::internal("workspace.claim", async {
-    let expected = auth.legacy_key.ok_or(StatusCode::NOT_FOUND)?;
-    if !bool::from(auth::digest(claim.key).ct_eq(&expected)) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let mut transaction = telemetry::begin(&auth.pool).await.map_err(unavailable)?;
-    let rows = sync::legacy_mode(&mut transaction, true).await?;
-    let eligible: Option<bool> = telemetry::client("db.workspace.lock", sqlx::query_scalar(r#"SELECT revision=0 AND document='{"tasks":[],"lists":[],"groups":[]}'::jsonb FROM account_workspaces WHERE account_id=$1 FOR UPDATE"#)
-        .bind(account.id).fetch_optional(&mut *transaction)).await.map_err(unavailable)?;
-    if eligible != Some(true)
-        || (rows
-            && sync::assemble(&mut transaction, account.id).await?
-                != serde_json::json!({"tasks":[],"lists":[],"groups":[]}))
-    {
-        return Err(StatusCode::CONFLICT);
-    }
-    let document: Option<Value> = telemetry::client("db.claim.assign", sqlx::query_scalar(
-        "UPDATE workspace SET claimed_by = $1 WHERE singleton AND claimed_by IS NULL RETURNING document",
-    )
-    .bind(account.id)
-    .fetch_optional(&mut *transaction))
-    .await
-    .map_err(unavailable)?;
-    let document = document.ok_or(StatusCode::CONFLICT)?;
-    if !telemetry::local("workspace.validate", || workspace::validate(&document)) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
-    if rows {
-        let revision = sync::replace(&mut transaction, account.id, &document, false).await?;
-        telemetry::client("db.commit", transaction.commit()).await.map_err(unavailable)?;
-        return Ok(Json(Snapshot {
-            revision,
-            workspace: document,
-        }));
-    }
-    let updated = telemetry::client("workspace.persist", sqlx::query_as(
-        "UPDATE account_workspaces SET document = $2, revision = revision + 1
-         WHERE account_id = $1 AND revision = 0 RETURNING revision, document AS workspace",
-    )
-    .bind(account.id)
-    .bind(document)
-    .fetch_optional(&mut *transaction))
-    .await
-    .map_err(unavailable)?
-    .ok_or(StatusCode::CONFLICT)?;
-    telemetry::client("db.commit", transaction.commit()).await.map_err(unavailable)?;
-    Ok(Json(updated))
-    }).await
 }
 
 async fn response_headers(req: Request, next: Next) -> Response {
@@ -299,23 +117,11 @@ fn wrap(router: Router, telemetry: telemetry::Telemetry) -> Router {
 
 fn app_router(auth: auth::Auth, web: &str, options: SiteOptions) -> Router {
     let pool = auth.pool.clone();
-    let private = Router::new()
-        .route("/api/workspace", get(read_workspace).put(save_workspace))
-        .layer(DefaultBodyLimit::max(WORKSPACE_LIMIT))
-        .route_layer(from_fn_with_state(auth.clone(), auth::native::authenticate))
-        .with_state(pool.clone());
-    let migration = Router::new()
-        .route("/api/workspace/claim", post(claim_legacy))
-        .layer(DefaultBodyLimit::max(4096))
-        .route_layer(from_fn_with_state(auth.clone(), auth::authenticate))
-        .with_state(auth.clone());
     let mut app = Router::new()
         .route("/ready", get(ready))
         .with_state(pool)
-        .merge(private)
         .merge(sharing::routes(auth.clone()))
         .merge(sync::routes(auth.clone()))
-        .merge(migration)
         .merge(telemetry::browser::routes(
             options.telemetry.clone(),
             auth.origin.clone(),
@@ -355,15 +161,6 @@ fn app_router(auth: auth::Auth, web: &str, options: SiteOptions) -> Router {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let legacy_key = env::var("YOUDO_ACCESS_KEY")
-        .ok()
-        .filter(|value| !value.is_empty());
-    if legacy_key
-        .as_ref()
-        .is_some_and(|key| key.len() != 64 || !key.bytes().all(|value| value.is_ascii_hexdigit()))
-    {
-        return Err("YOUDO_ACCESS_KEY must be a 64-character hexadecimal key".into());
-    }
     let origin = env::var("YOUDO_BASE_URL").unwrap_or_else(|_| "https://getyoudo.com".into());
     let addr: SocketAddr = env::var("YOUDO_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
@@ -420,7 +217,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pool: pool.clone(),
         origin,
         base_path,
-        legacy_key: legacy_key.map(auth::digest),
         development_login,
         providers: Arc::new(providers),
     };

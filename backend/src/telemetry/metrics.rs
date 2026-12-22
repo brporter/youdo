@@ -204,7 +204,6 @@ impl Metrics {
                 let labels = [
                     KeyValue::new("operation", operation),
                     KeyValue::new("scope", scope),
-                    KeyValue::new("protocol", if sharing { "common" } else { "v2" }),
                 ];
                 metrics.committed.add(0, &labels);
                 for outcome in [
@@ -215,7 +214,6 @@ impl Metrics {
                         &[
                             labels[0].clone(),
                             labels[1].clone(),
-                            labels[2].clone(),
                             KeyValue::new("outcome", outcome),
                         ],
                     );
@@ -227,7 +225,6 @@ impl Metrics {
             &[
                 KeyValue::new("operation", "sign_in"),
                 KeyValue::new("scope", "personal"),
-                KeyValue::new("protocol", "common"),
                 KeyValue::new("outcome", "success"),
             ],
         );

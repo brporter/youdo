@@ -1,6 +1,5 @@
 import { SignInMethods } from './SignInMethods';
 import { AccountDeletion } from './AccountDeletion';
-import { browserOp, serverError, siteFetch } from './telemetry.js';
 import { afterEdit } from './edit-result.js';
 import { appPath } from './app-path.js';
 import { useEffect, useRef, useState } from 'react';
@@ -514,7 +513,6 @@ function DeviceTransfer({ source, transfer }) {
 
 export function DataDialog({ close, data, session, sync, error, notifications, deviceTasks, transfer, importWorkspace, onSignOut, signingOut, signOutError }) {
   const [notice, setNotice] = useState(null);
-  const [accessKey, setAccessKey] = useState('');
   const [backup, setBackup] = useState(null);
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -559,36 +557,7 @@ export function DataDialog({ close, data, session, sync, error, notifications, d
       <p role="status">{status.message ?? syncMessages[status.kind]}</p>
       {session.account && <button type="button" className="button secondary" disabled={signingOut} onClick={onSignOut}>Sign Out</button>}
       {signOutError && <p className="error" role="alert">{signOutError}</p>}
-      {session.account && session.moveLegacy && <details open>
-        <summary>Move data from an earlier YouDo installation</summary>
-        <form className="form-stack" onSubmit={async event => {
-          event.preventDefault();
-          setAccessKey('');
-          try {
-            if (sync.claim) {
-              await sync.claim(accessKey.trim());
-              setNotice({ text: 'Workspace moved to your account.' });
-              return;
-            }
-            const response = await siteFetch(browserOp.CLAIM, appPath('/api/workspace/claim'), {
-              method: 'POST', headers: { 'Content-Type': 'application/json', 'X-YouDo-Account': session.account.id },
-              body: JSON.stringify({ key: accessKey.trim() }),
-            });
-            if (response.status === 401) { session.onExpired(); return; }
-            if (response.status === 409) throw serverError(response, 'This workspace was already moved, or your account already has synced tasks.');
-            if (response.status === 403) throw serverError(response, 'The previous access key was rejected.');
-            if (!response.ok) throw serverError(response, 'The existing workspace could not be moved.');
-            setNotice({ text: 'Workspace moved to your account.' });
-            void sync.retry();
-          } catch (cause) { setNotice({ error: true, text: cause.message, requestId: cause.requestId }); }
-        }}>
-          <label>Previous access key
-            <input type="password" value={accessKey} autoComplete="off" onChange={event => setAccessKey(event.target.value)} />
-          </label>
-          <button className="button secondary" disabled={!/^[a-f0-9]{64}$/i.test(accessKey.trim())}>Move workspace to this account</button>
-        </form>
-      </details>}
-      {status.kind === 'conflict' && (sync.conflict ? <div className="form-stack">
+      {status.kind === 'conflict' && sync.conflict && <div className="form-stack">
         {sync.conflict.changes[0]?.desired?.title && <p>Your edit · {sync.conflict.changes[0].desired.title}</p>}
         {sync.conflict.remote?.title && <p>Current task · {sync.conflict.remote.title}</p>}
         <div className="dialog-inline">
@@ -596,10 +565,7 @@ export function DataDialog({ close, data, session, sync, error, notifications, d
           {sync.conflict.operation.type === 'patch' && sync.conflict.remote && <button type="button" className="button secondary"
             onClick={() => sync.resolve('device')}>Keep my edit</button>}
         </div>
-      </div> : <div className="dialog-inline">
-        <button type="button" className="button secondary" onClick={() => sync.resolve('server')}>Use server version</button>
-        <button type="button" className="button secondary" onClick={() => sync.resolve('device')}>Keep this device</button>
-      </div>)}
+      </div>}
       {['offline', 'error'].includes(status.kind) && <button type="button" className="button secondary"
         onClick={() => sync.retry()}>Try saving again</button>}
       {session.account && status.kind === 'synced' &&
@@ -628,7 +594,7 @@ export function DataDialog({ close, data, session, sync, error, notifications, d
       </> : <label>Import workspace<input type="file" accept=".json,application/json" onChange={importFile} /></label>}
       <SignInMethods session={session} synced={status.kind === 'synced'} refresh={sync?.retry} />
       <AccountDeletion session={session} />
-      <RequestDetails id={status.requestId ?? status.conflict?.requestId} />
+      <RequestDetails id={status.requestId} />
       <RequestDetails id={notice?.requestId} />
       {session.browserTelemetry === true && <p className="muted">YouDo measures how often site requests run and how they end.</p>}
       {notice && <p className={notice.error ? 'error' : 'muted'} role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}

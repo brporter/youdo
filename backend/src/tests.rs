@@ -13,7 +13,6 @@ async fn public_site_and_private_api_have_separate_access_controls() {
             origin: "https://youdo.example".into(),
             base_path: String::new(),
             development_login: false,
-            legacy_key: None,
             providers: Arc::new(Vec::new()),
         },
         concat!(env!("CARGO_MANIFEST_DIR"), "/.."),
@@ -58,7 +57,7 @@ async fn public_site_and_private_api_have_separate_access_controls() {
             .oneshot(
                 Request::builder()
                     .method(method)
-                    .uri("/api/workspace")
+                    .uri("/api/v2/tasks/test")
                     .header(header::AUTHORIZATION, "Bearer wrong-key")
                     .body(Body::empty())
                     .unwrap(),
@@ -80,16 +79,6 @@ async fn unavailable_database_fails_closed() {
         ready(State(pool.clone())).await,
         StatusCode::SERVICE_UNAVAILABLE
     );
-    let account = auth::Account {
-        id: 1,
-        provider: "google".into(),
-    };
-    assert_eq!(
-        read_workspace(State(pool), Extension(account))
-            .await
-            .unwrap_err(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
 }
 
 #[tokio::test]
@@ -102,7 +91,7 @@ async fn response_request_ids() {
             pool,
             origin: "https://getyoudo.com".into(),
             base_path: String::new(),
-            legacy_key: None,
+
             development_login: false,
             providers: Arc::new(vec![]),
         },
@@ -114,7 +103,7 @@ async fn response_request_ids() {
         ("GET", "/health", 200),
         ("POST", "/health", 405),
         ("HEAD", "/health", 200),
-        ("GET", "/api/workspace", 401),
+        ("GET", "/api/v2/snapshot", 401),
         ("GET", "/api/unknown", 404),
         ("GET", "/auth/unknown", 404),
         ("GET", "/admin/telemetry/", 404),
@@ -161,4 +150,84 @@ async fn listener_stops_after_shutdown_signal() {
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+#[sqlx::test]
+#[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
+async fn only_item_sync(pool: PgPool) {
+    let maintenance: bool = sqlx::query_scalar("SELECT maintenance FROM sync_deployment")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!maintenance);
+    let app = app_router(
+        auth::Auth {
+            pool,
+            origin: "https://youdo.example".into(),
+            base_path: String::new(),
+            development_login: false,
+            providers: Arc::new(Vec::new()),
+        },
+        ".",
+        SiteOptions::default(),
+    );
+    for (method, path) in [
+        (Method::GET, "/api/workspace"),
+        (Method::PUT, "/api/workspace"),
+        (Method::POST, "/api/workspace/claim"),
+        (Method::POST, "/api/v2/claim"),
+        (Method::GET, "/api/v2/capabilities"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires disposable PostgreSQL"]
+async fn upgrade_preserves_items(pool: PgPool) {
+    // Exercise the upgrade from the previous schema.
+    let migrations = sqlx::migrate!();
+    for migration in migrations.iter().take_while(|m| m.version < 10) {
+        sqlx::raw_sql(migration.sql.clone())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    sqlx::raw_sql(
+        r#"INSERT INTO accounts(provider,issuer,subject) VALUES ('google','test','owner');
+        INSERT INTO account_workspaces(account_id,revision,storage_version) VALUES (1,1,2);
+        INSERT INTO workspace_groups(owner_id,id,version,position,value)
+        VALUES (1,'g',1,1024,'{"id":"g","name":"Home"}');
+        UPDATE sync_deployment SET mode='maintenance'"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::raw_sql(include_str!("../migrations/0010_item_sync_only.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let maintenance: bool = sqlx::query_scalar("SELECT maintenance FROM sync_deployment")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(maintenance);
+    let data = sync::assemble(&mut pool.acquire().await.unwrap(), 1)
+        .await
+        .unwrap();
+    assert_eq!(data["groups"][0]["name"], "Home");
 }
