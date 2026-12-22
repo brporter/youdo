@@ -19,6 +19,51 @@ fn server() -> Command {
 }
 
 #[tokio::test]
+async fn apple_key_startup() {
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+
+    let key = EcdsaKeyPair::generate_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        &ring::rand::SystemRandom::new(),
+    )
+    .unwrap();
+    let path = std::env::temp_dir().join(format!("apple-server-{}.p8", std::process::id()));
+    let mut command = server();
+    command
+        .env("YOUDO_APPLE_TEAM_ID", "TESTTEAM01")
+        .env("YOUDO_APPLE_KEY_ID", "TESTKEY001")
+        .env("YOUDO_APPLE_CLIENT_ID", "web")
+        .env("YOUDO_APPLE_IOS_CLIENT_ID", "ios")
+        .env("YOUDO_APPLE_PRIVATE_KEY_PATH", &path);
+    let duplicate = command
+        .env("YOUDO_APPLE_IOS_CLIENT_ID", "web")
+        .output()
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("must differ"));
+    let missing = command
+        .env("YOUDO_APPLE_IOS_CLIENT_ID", "com.getyoudo.ios")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("cannot read YOUDO_APPLE_PRIVATE_KEY_PATH")
+    );
+
+    std::fs::File::create_new(&path).unwrap();
+    std::fs::write(
+        &path,
+        pem_rfc7468::encode_string("PRIVATE KEY", pem_rfc7468::LineEnding::LF, key.as_ref())
+            .unwrap(),
+    )
+    .unwrap();
+    let configured = command.output().await.unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(String::from_utf8_lossy(&configured.stderr).contains("NotPresent"));
+}
+
+#[tokio::test]
 async fn rejects_invalid_config_before_opening_a_database() {
     let apple = server()
         .env("YOUDO_APPLE_CLIENT_ID", "web")
@@ -29,6 +74,37 @@ async fn rejects_invalid_config_before_opening_a_database() {
         .await
         .unwrap();
     assert!(String::from_utf8_lossy(&apple.stderr).contains("NotPresent"));
+    for missing in [
+        "TEAM_ID",
+        "KEY_ID",
+        "PRIVATE_KEY_PATH",
+        "CLIENT_ID",
+        "IOS_CLIENT_ID",
+    ] {
+        let mut command = server();
+        for (name, value) in [
+            ("TEAM_ID", "TESTTEAM01"),
+            ("KEY_ID", "TESTKEY001"),
+            ("PRIVATE_KEY_PATH", "/missing.p8"),
+            ("CLIENT_ID", "web"),
+            ("IOS_CLIENT_ID", "app"),
+        ] {
+            if name != missing {
+                command.env(format!("YOUDO_APPLE_{name}"), value);
+            }
+        }
+
+        // Legacy credentials must never mask incomplete signing settings.
+        let result = command
+            .env("YOUDO_APPLE_CLIENT_SECRET", "legacy")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(&format!("YOUDO_APPLE_{missing}"))
+        );
+    }
+
     let missing_db = server().output().await.unwrap();
     assert!(!missing_db.status.success());
     assert!(String::from_utf8_lossy(&missing_db.stderr).contains("NotPresent"));

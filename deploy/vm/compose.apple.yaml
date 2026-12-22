@@ -1,0 +1,13 @@
+services:
+  app:
+    environment:
+      YOUDO_APPLE_TEAM_ID: ${YOUDO_APPLE_TEAM_ID:?Set YOUDO_APPLE_TEAM_ID}
+      YOUDO_APPLE_KEY_ID: ${YOUDO_APPLE_KEY_ID:?Set YOUDO_APPLE_KEY_ID}
+      YOUDO_APPLE_CLIENT_ID: ${YOUDO_APPLE_CLIENT_ID:?Set YOUDO_APPLE_CLIENT_ID}
+      YOUDO_APPLE_IOS_CLIENT_ID: ${YOUDO_APPLE_IOS_CLIENT_ID:?Set YOUDO_APPLE_IOS_CLIENT_ID}
+      YOUDO_APPLE_PRIVATE_KEY_PATH: /run/secrets/apple-signin.p8
+    secrets:
+      - apple-signin.p8
+secrets:
+  apple-signin.p8:
+    file: /opt/youdo/secrets/apple-signin.p8

@@ -77,7 +77,32 @@ for each Services ID.
    and choose **Configure**. Select the primary App ID, save and register.
    One key for this group can sign the client secrets for iOS and each website.
    Store the downloaded `.p8` outside the checkout. Record the key ID and team ID.
-2. Run the helper once per environment. Replace `SERVICES_ID` with the
+2. Set `YOUDO_APPLE_TEAM_ID`, `YOUDO_APPLE_KEY_ID`, `YOUDO_APPLE_CLIENT_ID`
+   (environment Services ID) and `YOUDO_APPLE_IOS_CLIENT_ID=com.getyoudo.ios`
+   in the server environment file. Use separate keys per environment.
+3. Mount the key read-only. Both Compose overrides set
+   `YOUDO_APPLE_PRIVATE_KEY_PATH=/run/secrets/apple-signin.p8`.
+
+   - For the tunnel, save the key as `~/.config/youdo-local/apple-signin.p8`.
+     Restrict access to the developer. Append `-f .devcontainer/compose.apple.yaml`
+     after the tunnel file in the [Compose commands](../TESTING.md).
+   - On the VM, install the key at `/opt/youdo/secrets/apple-signin.p8`
+     with owner `10001:10001` and mode `0400`. Copy
+     [compose.apple.yaml](../deploy/vm/compose.apple.yaml) to `/opt/youdo`.
+     Include `-f compose.yaml -f compose.apple.yaml` on each Compose command
+     using the actual base filename.
+
+The backend loads the key once. It signs a five-minute token per client on
+demand and renews on the first request in the last minute or later.
+Any signing setting requires the complete configuration. Signing takes
+precedence over static tokens. To roll back, remove all three signing settings
+and the override, restore valid static credentials and recreate the service.
+
+### Legacy credentials during rollout
+
+Keep existing static credentials until production verification.
+
+1. For static-only deployments, run the helper once per environment. Replace `SERVICES_ID` with the
    matching web identifier, such as `com.getyoudo.web.dev` for the tunnel.
    The helper signs a separate token for each client ID.
 
@@ -86,7 +111,7 @@ for each Services ID.
    node scripts/apple-secrets.mjs TEAM_ID KEY_ID SERVICES_ID /private/path/AuthKey.p8
    ```
 
-3. For browser sign-in, copy the first two settings below from the generated
+2. For browser sign-in, copy the first two settings below from the generated
    file into the server environment file. Add the other two together for
    native iOS. Keep file permissions at 600. Rotate the tokens before the
    printed 90-day expiry and recreate the container after each change.
@@ -98,16 +123,26 @@ for each Services ID.
    | `YOUDO_APPLE_IOS_CLIENT_ID` | `com.getyoudo.ios` |
    | `YOUDO_APPLE_IOS_CLIENT_SECRET` | Signed token for the bundle ID |
 
-4. Check `/api/session` under the site's base path. Look for `apple` in
+### Verify and rotate keys
+
+1. Check `/api/session` under the site's base path. Look for `apple` in
    `providers`, then open **Sign in → Sign in with Apple** in a private
    browser. Confirm the callback returns to YouDo and a task survives logout
    and sign-in. Section 4 covers the tunnel and cross-platform test.
 
-5. For iOS HTTPS callbacks, set `YOUDO_IOS_APP_ID` to the signed application identifier on
+2. For iOS HTTPS callbacks, set `YOUDO_IOS_APP_ID` to the signed application identifier on
    the server that owns the host association file. The [shared host](https://local.getyoudo.com/.well-known/apple-app-site-association)
    currently lists `HKZTL8G4EG.com.getyoudo.ios`. Verify the signed identifier
    matches. Debug uses `webcredentials:local.getyoudo.com` and Release uses
    `webcredentials:getyoudo.com`. The file belongs at the host root.
+
+3. Sign in through the tunnel on web and iOS. Repeat after five minutes
+   without restarting the backend. Delete a disposable account and check
+   Apple access was revoked. Repeat in production before removing both
+   static secret variables.
+4. To replace a key, register a new key, replace the mounted file and key ID,
+   then force-recreate the service. Verify both clients before revoking the
+   old key in Apple Developer. Revoke a compromised key immediately.
 
 ## 3. Configure Google
 
