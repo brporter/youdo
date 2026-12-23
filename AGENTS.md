@@ -38,6 +38,17 @@ Rule 7: Use the body to explain what and why vs. how. Assume the code explains t
 
 - If the prompt indicates that a bug is being fixed, don't write the fix right away. First write the test. Observe it failing. Then write the fix. And observe the test passing.
 
+## Documentation style
+
+- Always write in active voice and plain English. Avoid jargon.
+- Keep section titles and subtitles short. Name the topic directly.
+  Examples include “Provider Differences” and “Provider Trust”.
+- Refer to other sections by title or describe their topic. Never use
+  section identifiers such as `D1` in cross-references.
+- Place code references beside the explanation they support. Include the
+  file path and line numbers. Never collect code references at the end
+  of the document.
+
 ## Temporary documentation
 
 Store temporary documentation and design explanations in `.tmp/` at the
