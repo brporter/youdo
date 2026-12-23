@@ -1,25 +1,31 @@
-# Apple and Google sign-in checklist
+# Provider sign-in
 
-Use development provider registrations and disposable accounts first.
-Microsoft browser credentials are independent of these settings.
+## Summary
+
+Configure each provider separately, then verify that the same identity
+opens the same workspace on the web and iOS. Start with development
+registrations and disposable accounts.
 Keep secrets in `~/.config/youdo-local/local-auth.env` on the Mac and
 `/opt/youdo/.env` on the production VM. Never put secrets in Xcode or Git.
 
-## 1. Register the exact web callbacks
+## Web callbacks
 
 | Provider | Development | Production |
 | --- | --- | --- |
 | Apple | `https://local.getyoudo.com/brporter/auth/apple/callback` | `https://getyoudo.com/auth/apple/callback` |
 | Google | `https://local.getyoudo.com/brporter/auth/google/callback` | `https://getyoudo.com/auth/google/callback` |
+| Microsoft | `https://local.getyoudo.com/brporter/auth/microsoft/callback` | `https://getyoudo.com/auth/microsoft/callback` |
 
-For a different VM login, replace `brporter` throughout. The VM strips that
-prefix before forwarding. Keep the prefix in every public return URL.
-The host is shared across developers, including cookies and browser storage.
+YouDo builds each callback from the origin, optional developer path and
+provider name (`backend/src/main.rs:180-196`, `backend/src/oidc.rs:252-253`).
+For a different VM login, replace `brporter` throughout. Configure the proxy to
+strip that prefix before forwarding. Keep the prefix in every public return URL.
+Developers share one origin, including cookies and browser storage.
 Use only trusted tunnels and test data. Use separate hosts for isolation.
 
-## 2. Configure Apple
+## Apple
 
-### How the identifiers fit together
+### App and website IDs
 
 YouDo uses one primary App ID for Sign in with Apple. Native iOS uses the
 existing Xcode bundle ID as its client ID. Each website uses a Services ID
@@ -54,7 +60,7 @@ requires proof of both sign-ins.
    choose **Edit → Enable as a primary App ID** and save.
 4. Select the same team in Xcode and refresh the provisioning profiles.
 
-### Enable Sign in with Apple on the web
+### Web registration
 
 Follow [Apple’s web registration steps](https://developer.apple.com/help/account/capabilities/configure-sign-in-with-apple-for-the-web)
 for each Services ID.
@@ -66,12 +72,12 @@ for each Services ID.
    **Sign in with Apple**, then choose **Configure**.
 3. Select `com.getyoudo.ios` as the **Primary App ID**. Under **Website URLs**, enter
    the hostname alone in the domain field. For the return URL, paste the
-   matching full Apple HTTPS callback from section 1, including the developer
+   matching URL from [Web callbacks](#web-callbacks), including the developer
    path for the tunnel. For a shared Services ID, separate entries with commas.
 4. Choose **Done → Continue → Save**. Reopen the Services ID and
    verify the primary App ID, domains and return URLs.
 
-### Generate credentials and enable the backend
+### Signing key
 
 1. Under **Keys**, choose **+**, name the key, enable **Sign in with Apple**
    and choose **Configure**. Select the primary App ID, save and register.
@@ -80,31 +86,34 @@ for each Services ID.
 2. Set `YOUDO_APPLE_TEAM_ID`, `YOUDO_APPLE_KEY_ID`, `YOUDO_APPLE_CLIENT_ID`
    (environment Services ID) and `YOUDO_APPLE_IOS_CLIENT_ID=com.getyoudo.ios`
    in the server environment file. Use separate keys per environment.
-3. Mount the key read-only. Both Compose overrides set
+3. Mount the key read-only. The Compose overrides set
    `YOUDO_APPLE_PRIVATE_KEY_PATH=/run/secrets/apple-signin.p8`.
 
    - For the tunnel, save the key as `~/.config/youdo-local/apple-signin.p8`.
-     Restrict access to the developer. Append `-f .devcontainer/compose.apple.yaml`
-     after the tunnel file in the [Compose commands](../TESTING.md).
+     Restrict access to the developer. Add `.devcontainer/compose.apple.yaml`
+     to the [tunnel configuration](../TESTING.md#https-tunnel) via `COMPOSE_FILE`.
    - On the VM, install the key at `/opt/youdo/secrets/apple-signin.p8`
      with owner `10001:10001` and mode `0400`. Copy
      [compose.apple.yaml](../deploy/vm/compose.apple.yaml) to `/opt/youdo`.
      Include `-f compose.yaml -f compose.apple.yaml` on each Compose command
      using the actual base filename.
 
-The backend loads the key once. It signs a five-minute token per client on
-demand and renews on the first request in the last minute or later.
+The overrides mount the key (`.devcontainer/compose.apple.yaml:1-9`,
+`deploy/vm/compose.apple.yaml:1-13`). The backend loads the key once
+(`backend/src/oidc/apple.rs:53-85`). It signs a five-minute token per client on
+demand and renews on the first request in the last minute or later (`backend/src/oidc/apple.rs:10-12,95-104`).
 Any signing setting requires the complete configuration. Signing takes
 precedence over static tokens. To roll back, remove all three signing settings
 and the override, restore valid static credentials and recreate the service.
 
-### Legacy credentials during rollout
+### Static secrets
 
 Keep existing static credentials until production verification.
 
 1. For static-only deployments, run the helper once per environment. Replace `SERVICES_ID` with the
    matching web identifier, such as `com.getyoudo.web.dev` for the tunnel.
-   The helper signs a separate token for each client ID.
+   The helper signs a separate token for each client ID
+   (`scripts/apple-secrets.mjs:18-39`).
 
    ```sh
    mkdir -p -m 700 ~/.config/youdo-local
@@ -128,28 +137,29 @@ Keep existing static credentials until production verification.
 1. Check `/api/session` under the site's base path. Look for `apple` in
    `providers`, then open **Sign in → Sign in with Apple** in a private
    browser. Confirm the callback returns to YouDo and a task survives logout
-   and sign-in. Section 4 covers the tunnel and cross-platform test.
+   and sign-in. Follow [Cross-device tests](#cross-device-tests).
 
 2. For iOS HTTPS callbacks, set `YOUDO_IOS_APP_ID` to the signed application identifier on
-   the server that owns the host association file. The [shared host](https://local.getyoudo.com/.well-known/apple-app-site-association)
-   currently lists `HKZTL8G4EG.com.getyoudo.ios`. Verify the signed identifier
-   matches. Debug uses `webcredentials:local.getyoudo.com` and Release uses
-   `webcredentials:getyoudo.com`. The file belongs at the host root.
-
+   the server that owns the host association file. Check the
+   [shared host](https://local.getyoudo.com/.well-known/apple-app-site-association)
+   for the signed identifier at the host root. YouDo can serve this file
+   (`backend/src/main.rs:150-158,240-242`). Debug uses `local.getyoudo.com`
+   and Release uses `getyoudo.com` (`ios/YouDo/Debug.entitlements:12-14`,
+   `ios/YouDo/Release.entitlements:12-14`).
 3. Sign in through the tunnel on web and iOS. Repeat after five minutes
    without restarting the backend. Delete a disposable account and check
-   Apple access was revoked. Repeat in production before removing both
+   whether YouDo revoked Apple access. Repeat in production before removing both
    static secret variables.
 4. To replace a key, register a new key, replace the mounted file and key ID,
    then force-recreate the service. Verify both clients before revoking the
    old key in Apple Developer. Revoke a compromised key immediately.
 
-## 3. Configure Google
+## Google
 
 1. In [Google Auth Platform](https://console.cloud.google.com/auth/overview), choose a project. Configure Branding, Audience and Data Access. Add
    test users for external testing. YouDo uses identity and email only.
 2. Create a **Web application** OAuth client. Register the development
-   Google redirect URI from step 1. Copy the ID to `YOUDO_GOOGLE_CLIENT_ID`
+   Google URL from [Web callbacks](#web-callbacks). Copy the ID to `YOUDO_GOOGLE_CLIENT_ID`
    and the secret to `YOUDO_GOOGLE_CLIENT_SECRET`.
 3. In the same project, create an **iOS** client for `com.getyoudo.ios`.
    Set `YOUDO_GOOGLE_IOS_CLIENT_ID` to the iOS client ID. The web client ID
@@ -163,13 +173,32 @@ Keep existing static credentials until production verification.
    ```
 
    Rebuild the app. Supply the production value as an Xcode build setting
-   when archiving. Missing or mismatched schemes use browser sign-in.
+   when archiving. The app checks the scheme before using Google
+   (`ios/SignIn.xcconfig:1-3`, `ios/YouDo/ProviderSignIn.swift:48-54`).
 5. Before production, register the production URI, complete any verification
    Google requires and publish the consent configuration.
 
-## 4. Start the tunnel and test
+## Microsoft
 
-1. Follow [the development tunnel instructions](../TESTING.md#test-a-local-backend-through-an-ssh-tunnel).
+Create a [Microsoft Entra registration](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app)
+with a **Web** redirect from [Web callbacks](#web-callbacks). For work,
+school and personal accounts choose the multi-tenant option that includes
+personal accounts. Set `YOUDO_MICROSOFT_CLIENT_ID` to the application ID
+and `YOUDO_MICROSOFT_CLIENT_SECRET` to the secret value. Record its expiry.
+
+Match `YOUDO_MICROSOFT_TENANT` to the registration. Use `common` (default),
+`consumers` for personal accounts, `organizations` for work or school,
+or one directory GUID (`backend/src/oidc.rs:237-247`).
+
+Add the iOS platform to the existing Entra registration. Register
+`msauth.com.getyoudo.ios://auth` and set `YOUDO_MICROSOFT_IOS_CLIENT_ID`
+equal to `YOUDO_MICROSOFT_CLIENT_ID`. Test personal, work and school accounts.
+Leave the iOS ID unset to use browser sign-in. See [MSAL setup](https://learn.microsoft.com/en-us/entra/msal/objc/single-sign-on-macos-ios).
+The server rejects different Microsoft IDs (`backend/src/oidc.rs:191-201`).
+
+## Cross-device tests
+
+1. Follow [the development tunnel instructions](../TESTING.md#https-tunnel).
    Recreate the Compose workspace after changing credentials. Start Rust,
    then run `./scripts/dev-tunnel.sh brporter`.
 2. Check `https://local.getyoudo.com/brporter/api/session` in a private
@@ -189,30 +218,25 @@ Keep existing static credentials until production verification.
    workspace and an unrelated account cannot read it. Check shared lists
    from a third account. Test removing a method from a different sign-in.
 6. Delete only a disposable account. Apple confirmation takes priority when
-   linked, so the server can revoke Apple access. Disconnect the tunnel.
+   the account includes Apple, so the server can revoke access. Check the deletion result and any
+   manual revocation instructions (`backend/src/auth/deletion.rs:126-169`).
+   Disconnect the tunnel.
 
-## Microsoft native option
+## Account merges
 
-Add the iOS platform to the existing Entra registration. Register
-`msauth.com.getyoudo.ios://auth` and set `YOUDO_MICROSOFT_IOS_CLIENT_ID`
-equal to `YOUDO_MICROSOFT_CLIENT_ID`. Test personal, work and school accounts.
-Leave the iOS ID unset to use browser sign-in. See [MSAL setup](https://learn.microsoft.com/en-us/entra/msal/objc/single-sign-on-macos-ios).
+Sync every device and export both workspaces before confirming. YouDo
+blocks merges for admin accounts, pending deletions and overlapping
+providers (`backend/migrations/0009_sign_in_methods.sql:48-60`).
+The combined data must fit 1,500,000 bytes (`backend/src/main.rs:25`,
+`backend/src/auth/merge.rs:71-73`).
 
-## Rollout and recovery
+The current account survives. YouDo moves identities and shares, removes
+the incoming account and revokes other sessions
+(`backend/migrations/0010_item_sync_only.sql:15-25`,
+`backend/src/auth/links.rs:164-191`). If confirmation stops, check linked
+methods before retrying. Removing a method cannot undo a merge.
 
-Back up PostgreSQL and drain older server versions before allowing links.
-Migration 0009 preserves account IDs and adds one identity per existing account.
-Email is learned on later sign-in. Matching verified emails can suggest linking.
-Every change still requires both provider proofs and explicit confirmation.
-
-An account accepts one identity per provider. Admin accounts, pending deletions
-and overlapping providers block consolidation. Combined workspaces must fit the
-existing 1,500,000-byte limit. The current account survives. Other sessions
-expire. Offline edits on the retired account need export before merging.
-If confirmation is interrupted, retry it within ten minutes or check the
-linked methods. A committed merge cannot be undone by disconnecting a method.
-
-To pause two-workspace merges without interrupting sign-in, run
-`UPDATE sync_deployment SET account_merges=false WHERE singleton`. Set it
-back to true after verification. Avoid running an old single-identity server
-against a database that has linked accounts.
+To pause two-account merges, run
+`UPDATE sync_deployment SET account_merges=false WHERE singleton`.
+Restore `true` after verification
+(`backend/migrations/0009_sign_in_methods.sql:46-55`).

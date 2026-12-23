@@ -1,13 +1,21 @@
-# Run the YouDo image
+# VM deployment
 
-The `linux/amd64` image `youdo:release` serves the React app and its Rust API on port 8080. The VM’s Caddy terminates HTTPS over the existing external `web` Docker network. YouDo uses its own PostgreSQL 17 container and persistent `youdo_pgdata` volume. Compose leaves both services’ ports private.
+## Summary
 
-## Get a release
+Run the React site and Rust API from one Linux AMD64 image with PostgreSQL 17.
+Supply a Compose project and an HTTPS proxy. Publishing an image leaves
+running installations unchanged.
 
-After a verified PR merges into main, CI publishes `ghcr.io/brporter/youdo` with the merge SHA and `latest` tags. Use the digest in the workflow summary for a reproducible release.
+## Release image
 
-The publication run also supplies an image archive for seven days.
-For an isolated installation, load it on the target Docker host.
+After a verified pull request merges into main, **Publish** checks the
+merge and builds the image (`.github/workflows/deploy.yml:1-41`, `.github/workflows/image.yml:15-22`).
+Use `ghcr.io/brporter/youdo@sha256:…` with the digest from the workflow
+summary. CI tags the merge commit and updates `latest` only if main still
+points to it (`.github/workflows/image.yml:40-64`).
+
+For an offline host, download the archive within seven days, transfer it
+and load it as `youdo:release`. Replace `RUN_ID` with the publication run.
 
 ```sh
 release_dir=$(mktemp -d)
@@ -15,15 +23,47 @@ gh run download -R brporter/youdo RUN_ID -n youdo-linux-amd64 -D "$release_dir"
 docker image load -i "$release_dir/youdo-linux-amd64.tar.gz"
 ```
 
-For a local build, run `docker build --platform linux/amd64 -t youdo:release .`
-at the repository root. Publication does not update a running installation.
+See [container checks](../../TESTING.md#container-checks) for local builds.
 
-## Runtime requirements
+## Host setup
 
-Provide a Compose project with an app service and a db service using PostgreSQL 17.
-Create `/opt/youdo/.env` with mode 600. Generate a PostgreSQL password with `openssl rand -hex 32`. See the [sign-in setup and security review](AUTH.md) for provider credentials. Read the [Item Sync notes](ITEM-SYNC.md) before updating an existing installation.
+The repository includes an Apple override only. Supply your own
+`/opt/youdo/compose.yaml`. The commands below assume these settings.
 
-- `POSTGRES_PASSWORD` is used by the database and the app.
+- Run `db` from `postgres:17` with `POSTGRES_USER=youdo`,
+  `POSTGRES_DB=youdo` and a persistent volume at `/var/lib/postgresql/data`.
+  Set `POSTGRES_PASSWORD` in a root-only `/opt/youdo/.env` with mode
+  `0600`. Generate it with `openssl rand -hex 32`. Use a database health
+  check such as `pg_isready -U youdo -d youdo`.
+- Run `app` from the chosen image. Set its Compose environment entry to
+  `DATABASE_URL: postgres://youdo:${POSTGRES_PASSWORD}@db:5432/youdo`.
+  Pass `YOUDO_BASE_URL=https://getyoudo.com` or your HTTPS origin without
+  a trailing slash. Explicitly pass the optional app settings you use
+  from [.env.example](.env.example) (`deploy/vm/.env.example:1-32`). The server checks existing data and
+  applies migrations before serving (`backend/src/main.rs:164-207`).
+- Keep PostgreSQL private. Connect the proxy to `app:8080` and preserve
+  [live updates](ITEM-SYNC.md#live-updates). The image runs as
+  `10001:10001` (`Dockerfile:35-44`).
+- Configure [sign-in](AUTH.md), invitation mail and [telemetry](../../docs/telemetry.md)
+  as needed. For Apple key signing, include `-f compose.yaml -f compose.apple.yaml`
+  after `docker compose` on every command.
+
+## Backups and updates
+
+Before upgrading, [check compatibility](ITEM-SYNC.md), block traffic and
+stop all app replicas. Take a fresh backup. Keep regular backups outside
+the VM and test restores in isolation. Protect dumps like private task data.
+
+```sh
+cd /opt/youdo
+sudo docker compose stop app
+sudo sh -c 'umask 077 && docker compose exec -T db pg_dump -U youdo -d youdo -Fc > "youdo-$(date +%Y%m%d-%H%M%S).dump"'
+```
+
+Check the dump before proceeding. Preserve the database volume. Select the
+new image in Compose and pull it if you use the registry.
+
+## Startup
 
 ```sh
 cd /opt/youdo
@@ -31,46 +71,37 @@ sudo docker compose up -d --no-deps --wait db
 sudo docker compose up -d --no-deps --wait app
 sudo docker compose ps
 sudo docker compose logs --tail=50 app
-```
-
-The Rust service applies its embedded database migrations on startup.
-
-## Check HTTPS and authentication
-
-```sh
 curl -fsS https://getyoudo.com/ready
+curl -fsS https://getyoudo.com/api/session
 curl -sS -o /dev/null -w '%{http_code}\n' https://getyoudo.com/api/v2/snapshot
 ```
 
-The workspace API returns 401 to anonymous requests without a browser authentication prompt. Use **Sign In** in the list toolbar. On the first visit, the sign-in dialog also offers browser-only use.
+Expect readiness to succeed, the session to list your providers and the
+anonymous snapshot to return `401`. Readiness checks the database
+(`backend/src/main.rs:69-84`). Verify sign-in, sync and telemetry before
+reopening traffic.
 
-## Bring over existing browser data
+## Invitation mail
 
-Open the updated YouDo frontend at the original browser origin and choose **Data settings → Export workspace**. Open the hosted URL and select the JSON file under **Data settings → Import workspace**. Sign in first if the imported tasks should belong to a synced account. Browser storage is scoped to each origin, including its port. The import merges records with distinct IDs and leaves the existing workspace intact when a matching ID has different data.
+Set `YOUDO_SHARE_FROM` to a verified sender. Choose one provider and pass
+its key to the app (`backend/src/sharing.rs:31-45`, `backend/src/sharing/mail.rs:55-81`).
 
-YouDo saves edits locally first. It syncs shortly after edits and checks the server about every ten seconds while open. Independent changes merge automatically. If edits conflict, review the affected item in Data settings.
+| YOUDO_EMAIL_PROVIDER | Key |
+| --- | --- |
+| `resend` (default) | `YOUDO_RESEND_API_KEY` |
+| `smtp2go` | `YOUDO_SMTP2GO_API_KEY` |
 
-## Updates and backups
+Recreate the app after changing settings. Test **Share list** on a synced
+custom list from the website. Accept the email link in a second account.
+Check **Shared with me**, edit a task and verify the owner sees the change.
+Remove access and retry. Avoid forwarding links. Any other signed-in
+account can claim an unused link within seven days
+(`backend/src/sharing.rs:131-138,187-211`).
 
-Use the approved image digest. Check `/ready`, session access and telemetry before continuing.
+## Browser transfer
 
-Back up the database before production updates and on a regular schedule. For example, run this on the VM from `/opt/youdo`:
-
-```sh
-sudo docker compose exec -T db pg_dump -U youdo -d youdo -Fc > youdo.dump
-```
-
-Protect both the dump and browser exports as private task data. Preserve the named PostgreSQL volume across updates.
-
-## List sharing
-
-Production sends invitations from `info@getyoudo.com` through SMTP2GO. Verify the sender address or domain in SMTP2GO. Give the sending key access to `/email/send` and leave click tracking off to preserve the personal invitation URL. Store `YOUDO_SMTP2GO_API_KEY` in the root-only `/opt/youdo/.env` file. From `/opt/youdo`, run `sudo docker compose up -d --no-deps --wait app` after changing credentials. [SMTP2GO setup](https://developers.smtp2go.com/docs/getting-started)
-
-To switch to Resend, set `YOUDO_EMAIL_PROVIDER=resend`, `YOUDO_RESEND_API_KEY`, and a verified `YOUDO_SHARE_FROM` in the same file and recreate the app. Both providers send the same HTML and plain-text invitation.
-
-Signed-in owners can open a synced custom list, choose **List options → Share list**, and enter an email address. Invitations expire after seven days. The personal link can be redeemed once by a signed-in account. Anyone who receives a forwarded, unredeemed link can claim it. Accepted lists appear under **Shared with me** with a people icon. Changes go to the owner’s list. The owner can cancel an invitation or remove access in the same dialog. Deleting a list also removes its invitations and grants.
-
-## Application telemetry
-
-Set `YOUDO_OTEL_ENABLED=1` and configure `OTEL_EXPORTER_OTLP_ENDPOINT` for OTLP/HTTP metrics and traces.
-Set `YOUDO_BROWSER_TELEMETRY=1` to enable browser reports. See [telemetry](../../docs/telemetry.md).
+At the original site and port, choose **Data settings → Export workspace →
+Download backup**. Open the destination, sign in if you want sync, then
+choose **Import workspace**. Review the counts and choose **Import tasks**
+(`src/DataDialog.jsx:111-125`). Keep the file private. Check for conflicts
+before clearing the original browser data.
