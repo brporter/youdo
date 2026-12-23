@@ -81,7 +81,7 @@ private final class AccountProtocol: URLProtocol, @unchecked Sendable {
             let ticket = Data(repeating: 2, count: 32).base64URL
             response = (200, #"{"id":"\#(ticket)"}"#)
         case "native-session" where request.httpMethod == "DELETE":
-            response = (204, "")
+            response = (mode == "offlinelogout" ? 503 : 204, "")
         case "native-session":
             let id = mode == "invalid" ? "0" : "72"
             response = (201, #"{"token":"fixture","account":{"id":"\#(id)","provider":"test"}}"#)
@@ -174,7 +174,7 @@ final class AccountLifecycleTests: XCTestCase {
         }
         await model.signIn("test")
         let scope = model.reminderScope
-        defer { if scope != "guest" { try? GuestStore.deleteAccount(scope) } }
+        defer { if scope != "guest" { try? WorkspaceDatabase.deleteAccount(scope) } }
         for _ in 0..<200 where model.loadingAccount {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -349,6 +349,16 @@ final class AccountLifecycleTests: XCTestCase {
         }
     }
 
+    func testFailedLogoutKeepsEdits() async throws {
+        try await fixture("offlinelogout") { model, _ in
+            let task = TaskRecord(id: "draft", title: "Pending")
+            XCTAssertTrue(model.change(intent: .edit(.task, task.id)) { $0.tasks.append(task) })
+            await model.signOut(pendingEdits: .discard)
+            XCTAssertTrue(model.signedIn)
+            XCTAssertTrue(model.hasPendingEdits)
+        }
+    }
+
     func testPendingSignOut() async throws {
         try await fixture("items") { model, _ in
             XCTAssertEqual(model.workspace, Workspace())
@@ -358,7 +368,7 @@ final class AccountLifecycleTests: XCTestCase {
             XCTAssertTrue(model.hasPendingEdits)
             await model.updateMethods(.load)
             XCTAssertNotNil(model.methodMessage)
-            await model.signOut(discardPending: true)
+            await model.signOut(pendingEdits: .discard)
             XCTAssertFalse(model.hasPendingEdits)
             XCTAssertFalse(model.signedIn)
         }
@@ -371,7 +381,7 @@ final class AccountLifecycleTests: XCTestCase {
                 XCTAssertFalse(model.accountBusy)
                 switch mode {
                 case "pending":
-                    await model.checkDeletion(reauthenticate: true)
+                    await model.checkDeletion(check: .verify)
                     XCTAssertTrue(model.hasDeletionRequest)
                     XCTAssertTrue(model.deletionMessage?.contains("awaiting") == true)
                 case "missing":
@@ -444,7 +454,7 @@ extension AccountLifecycleTests {
             try await window.waitForCompletion()
             XCTAssertEqual(model.itemConflict?.operation, "create")
             XCTAssertTrue(model.addTask("Milk", to: list, due: Date()))
-            model.resolveItemConflict(keep: false)
+            model.resolveItemConflict(choice: .server)
             XCTAssertNil(model.error)
             XCTAssertEqual(model.workspace?.tasks.first?.listId, "inbox")
         }
@@ -460,7 +470,7 @@ extension AccountLifecycleTests {
                 }
                 XCTAssertTrue(model.removeList(list, moveTo: move ? target : nil))
                 if move { model.togglePriority(try XCTUnwrap(model.workspace?.tasks.last?.id)) }
-                model.resolveItemConflict(keep: false)
+                model.resolveItemConflict(choice: .server)
                 XCTAssertFalse(model.canUndo)
                 XCTAssertEqual(model.workspace?.tasks.map(\.listId), move ? [target, target] : [])
                 if move { XCTAssertEqual(model.workspace?.tasks.last?.priority, true) }
@@ -510,9 +520,9 @@ extension AccountLifecycleTests {
             XCTAssertTrue(model.change(intent: .edit(.task, bread.id)) { $0.tasks[0].listId = other })
             XCTAssertTrue(model.removeList(other, moveTo: nil))
 
-            model.resolveItemConflict(keep: false)
+            model.resolveItemConflict(choice: .server)
             XCTAssertEqual(model.workspace, Workspace())
-            let store = AccountSyncStore(backing: try GuestStore.open(account: model.reminderScope))
+            let store = AccountSyncStore(backing: try WorkspaceDatabase.open(account: model.reminderScope))
             let removal = try XCTUnwrap(store.load().actions.last)
             XCTAssertEqual(removal.operation, "removeList")
             XCTAssertFalse(removal.changes.contains { $0.id == bread.id })
@@ -531,7 +541,7 @@ extension AccountLifecycleTests {
             let next = try XCTUnwrap(model.workspace?.tasks.first { $0.id != bread.id })
             model.togglePriority(next.id)
 
-            model.resolveItemConflict(keep: false)
+            model.resolveItemConflict(choice: .server)
             XCTAssertEqual(model.workspace, Workspace())
             XCTAssertFalse(model.hasPendingEdits)
         }
@@ -547,7 +557,7 @@ extension AccountLifecycleTests {
             XCTAssertEqual(window.results, [true])
             XCTAssertTrue(model.hasPendingEdits)
 
-            model.resolveItemConflict(keep: true)
+            model.resolveItemConflict(choice: .device)
             let retry = TestWindow()
             model.runUpload(retry)
             try await retry.waitForCompletion()
@@ -607,7 +617,7 @@ extension AccountLifecycleTests {
             view.navigation.selected = list
             view.takeCurrent()
             XCTAssertEqual(view.navigation.selected, "inbox")
-            let store = AccountSyncStore(backing: try GuestStore.open(account: model.reminderScope))
+            let store = AccountSyncStore(backing: try WorkspaceDatabase.open(account: model.reminderScope))
             let replica = try store.load()
             XCTAssertEqual(replica.actions.first { $0.operation == "removeList" }?.fields["destinationId"], .string("inbox"))
             let saved = try replica.workspace()
@@ -650,7 +660,7 @@ extension AccountLifecycleTests {
             try await finishSignIn(model)
 
             // Seed durable edits without starting a competing foreground upload.
-            let store = AccountSyncStore(backing: try GuestStore.open(account: model.reminderScope))
+            let store = AccountSyncStore(backing: try WorkspaceDatabase.open(account: model.reminderScope))
             let initial = try store.load()
             let list = TaskList(name: "Shopping")
             let tasks = ["Bread", "Milk"].map { TaskRecord(title: $0, listId: list.id) }

@@ -55,7 +55,7 @@ final class ReminderTests: XCTestCase {
     }
 
     @MainActor
-    func testTaskSectionsRenderWithoutEditing() async throws {
+    func testReadOnlySections() async throws {
         let model = WorkspaceModel()
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

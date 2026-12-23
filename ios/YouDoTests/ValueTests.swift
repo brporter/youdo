@@ -3,7 +3,7 @@ import XCTest
 @testable import YouDo
 
 final class ValueTests: XCTestCase {
-    func testNestedValuesRetainTypesAndDefaults() throws {
+    func testNestedValueDefaults() throws {
         let values: [SyncValue] = [.null, .integer(2), .decimal(3.5), .bool(true), .string("Tea")]
         let payload = SyncValue.object(["values": .array(values)])
         let roundTrip: SyncValue = try SyncValue.encode(payload)
@@ -28,7 +28,7 @@ final class ValueTests: XCTestCase {
         }
     }
 
-    func testOnlyConsistentRowsAreAccepted() throws {
+    func testRowConsistency() throws {
         let value = SyncValue.object(["id": .string("a")])
         func row(_ id: String, _ deleted: Bool, _ position: String?, _ value: SyncValue?) -> SyncRow {
             SyncRow(kind: .task, id: id, version: SyncVersion(1), deleted: deleted, position: position, value: value)
@@ -43,7 +43,7 @@ final class ValueTests: XCTestCase {
         }
     }
 
-    func testPagesRequireConsistentScopeAndSequence() throws {
+    func testPageScopeAndSequence() throws {
         let generation = UUID()
         let read = UUID()
         let deleted = SyncRow(kind: .list, id: "a", version: SyncVersion(3), deleted: true, position: nil, value: nil)
@@ -55,16 +55,16 @@ final class ValueTests: XCTestCase {
         }
         let first = page(0, next: "next")
         let final = page(1, cursor: "end", changes: [deleted])
-        try first.checked(after: nil, share: "id", snapshot: false)
-        try final.checked(after: first, share: "id", snapshot: false)
-        XCTAssertThrowsError(try first.checked(after: nil, share: nil, snapshot: false))
-        XCTAssertThrowsError(try final.checked(after: nil, share: "id", snapshot: false))
-        XCTAssertThrowsError(try page(1, cursor: "end", through: 4).checked(after: first, share: "id", snapshot: false))
+        try first.checked(after: nil, share: "id", expected: .changes)
+        try final.checked(after: first, share: "id", expected: .changes)
+        XCTAssertThrowsError(try first.checked(after: nil, share: nil, expected: .changes))
+        XCTAssertThrowsError(try final.checked(after: nil, share: "id", expected: .changes))
+        XCTAssertThrowsError(try page(1, cursor: "end", through: 4).checked(after: first, share: "id", expected: .changes))
         for invalid in [page(0), page(0, cursor: "end", next: "next"), page(0, cursor: "../"),
                         page(0, cursor: "end", through: 2, changes: [deleted])] {
-            XCTAssertThrowsError(try invalid.checked(after: nil, share: "id", snapshot: false))
+            XCTAssertThrowsError(try invalid.checked(after: nil, share: "id", expected: .changes))
         }
         let snapshot = page(0, cursor: "end", mode: "snapshot", changes: [deleted])
-        XCTAssertThrowsError(try snapshot.checked(after: nil, share: "id", snapshot: true))
+        XCTAssertThrowsError(try snapshot.checked(after: nil, share: "id", expected: .snapshot))
     }
 }

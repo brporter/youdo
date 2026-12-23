@@ -31,7 +31,10 @@ fn next_date(rule: &str, due: NaiveDate, finished: NaiveDate, anchor: u32) -> Op
         )),
         "monthly" => {
             let candidate = monthly(boundary, anchor)?;
-            if candidate > boundary {
+            // The first repeat must fall after the original due month.
+            if candidate > boundary
+                && (boundary.year(), boundary.month()) != (due.year(), due.month())
+            {
                 return Some(candidate);
             }
             let month = NaiveDate::from_ymd_opt(boundary.year(), boundary.month(), 1)?

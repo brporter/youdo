@@ -62,7 +62,7 @@ async function measureWorkspace(page, signedIn, width, view) {
   for (const selector of ['.view-heading', '.view-actions', '.composer', '.task-title', '.content-search',
     '.sort-field', '.pane-header', '.pane-description', '.task-editor', '.empty-state']) {
     const element = page.locator(selector).first();
-    if (await element.isVisible()) positions[selector] = await element.boundingBox();
+    if (await element.isVisible()) { positions[selector] = await element.boundingBox(); }
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth), view + ' fits viewport').toBe(width);
   return positions;
@@ -85,11 +85,11 @@ for (const width of [320, 390, 768, 1440]) {
     const reference = new Map();
     async function check(view) {
       const geometry = await measureWorkspace(page, signedIn, width, view);
-      if (signedIn) expect(geometry, view).toEqual(reference.get(view));
-      else reference.set(view, geometry);
+      if (signedIn) { expect(geometry, view).toEqual(reference.get(view)); }
+      else { reference.set(view, geometry); }
     }
     async function navigate(name) {
-      if (width <= 1050) await page.getByRole('button', { name: 'Lists', exact: true }).click();
+      if (width <= 1050) { await page.getByRole('button', { name: 'Lists', exact: true }).click(); }
       await page.getByRole('button', { name, exact: true }).click();
     }
     for (const accountState of [false, true]) {
@@ -108,7 +108,7 @@ for (const width of [320, 390, 768, 1440]) {
       await page.locator('.task-title').click();
       await check('Task details');
       await page.getByRole('button', { name: 'Back to list' }).click();
-      if (width <= 1050) await page.getByRole('button', { name: 'Lists', exact: true }).click();
+      if (width <= 1050) { await page.getByRole('button', { name: 'Lists', exact: true }).click(); }
       await page.getByRole('textbox', { name: 'Search tasks', exact: true }).fill('Groceries');
       await check('Search');
     }

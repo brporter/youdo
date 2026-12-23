@@ -3,14 +3,12 @@ import Foundation
 import Security
 import SQLite3
 
-struct GuestStore: Sendable {
-    let file: URL
-    let key: SymmetricKey
-    private static let context = Data("YouDo guest workspace v1".utf8)
+extension WorkspaceDatabase {
+    private static var guestContext: Data { Data("YouDo guest workspace v1".utf8) }
 
     static func open(account: String = "guest") throws -> Self {
         let file = try location(account: account)
-        return try Self(file: file, key: deviceKey(account: account, existingStore: FileManager.default.fileExists(atPath: file.path)))
+        return try Self(file: file, key: deviceKey(account: account, store: FileManager.default.fileExists(atPath: file.path) ? .existing : .new))
     }
 
     private static func location(account: String) throws -> URL {
@@ -54,14 +52,14 @@ struct GuestStore: Sendable {
             }
             let ciphertext = Data(bytes: blob, count: Int(sqlite3_column_bytes(statement, 0)))
             let plaintext = try AES.GCM.open(AES.GCM.SealedBox(combined: ciphertext), using: key,
-                                             authenticating: Self.context)
+                                             authenticating: Self.guestContext)
             return try JSONDecoder().decode(Workspace.self, from: plaintext).validated()
         }
     }
 
     func save(_ workspace: Workspace) throws {
         let bytes = try JSONEncoder().encode(workspace.validated())
-        let box = try AES.GCM.seal(bytes, using: key, authenticating: Self.context)
+        let box = try AES.GCM.seal(bytes, using: key, authenticating: Self.guestContext)
         let ciphertext = try Self.combinedPayload(box)
         try withDatabase { database in
             guard sqlite3_exec(database, """
@@ -89,22 +87,9 @@ struct GuestStore: Sendable {
         }
     }
 
-    // Both stores persist the combined nonce, ciphertext and tag as one blob.
-    static func combinedPayload(_ box: AES.GCM.SealedBox) throws -> Data {
-        guard let payload = box.combined else { throw WorkspaceError.storage }
-        return payload
-    }
+    private enum StoreState { case existing, new }
 
-    func withDatabase<T>(_ work: (OpaquePointer?) throws -> T) throws -> T {
-        var db: OpaquePointer?
-        let status = sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
-        defer { sqlite3_close(db) }
-        guard status == SQLITE_OK else { throw WorkspaceError.storage }
-        sqlite3_busy_timeout(db, 2_000)
-        return try work(db)
-    }
-
-    private static func deviceKey(account: String, existingStore: Bool) throws -> SymmetricKey {
+    private static func deviceKey(account: String, store: StoreState) throws -> SymmetricKey {
         let identity: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "com.getyoudo.workspace",
@@ -117,13 +102,13 @@ struct GuestStore: Sendable {
         if status == errSecSuccess, let data = result as? Data, data.count == 32 {
             return SymmetricKey(data: data)
         }
-        guard status == errSecItemNotFound, !existingStore else { throw WorkspaceError.storage }
+        guard status == errSecItemNotFound, store == .new else { throw WorkspaceError.storage }
         let key = SymmetricKey(size: .bits256)
         var item = identity
         item[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let inserted = SecItemAdd(item as CFDictionary, nil)
-        if inserted == errSecDuplicateItem { return try deviceKey(account: account, existingStore: true) }
+        if inserted == errSecDuplicateItem { return try deviceKey(account: account, store: .existing) }
         guard inserted == errSecSuccess else { throw WorkspaceError.storage }
         return key
     }

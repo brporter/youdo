@@ -30,7 +30,7 @@ final class WorkspaceBackupTests: XCTestCase {
         XCTAssertNil(backup.message)
     }
 
-    func testInvalidAndOversizedBackups() throws {
+    func testBackupLimits() throws {
         var backup = WorkspaceBackup()
         backup.read(.failure(WorkspaceError.storage), into: .account)
         XCTAssertNotNil(backup.message)
@@ -63,7 +63,7 @@ final class WorkspaceBackupTests: XCTestCase {
     }
 
     @MainActor
-    func testReviewUntilSuccessfulImport() async throws {
+    func testImportReview() async throws {
         let incoming = Workspace(tasks: [TaskRecord(title: "Imported")])
         try JSONEncoder().encode(incoming).write(to: url)
         var backup = WorkspaceBackup()
@@ -78,7 +78,7 @@ final class WorkspaceBackupTests: XCTestCase {
         defaults.set(id, forKey: key)
         defer {
             defaults.set(old, forKey: key)
-            try? GuestStore.deleteAccount("ui-test-" + id)
+            try? WorkspaceDatabase.deleteAccount("ui-test-" + id)
         }
         model.open()
         backup.acceptImport(into: model)

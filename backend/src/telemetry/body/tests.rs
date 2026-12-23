@@ -1,9 +1,15 @@
 use super::*;
 use std::{collections::VecDeque, io};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EndSignal {
+    Pending,
+    Complete,
+}
+
 struct Frames {
     frames: VecDeque<Result<Frame<Bytes>, io::Error>>,
-    end: bool,
+    end: EndSignal,
 }
 
 impl http_body::Body for Frames {
@@ -18,11 +24,11 @@ impl http_body::Body for Frames {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.end && self.frames.is_empty()
+        self.end == EndSignal::Complete && self.frames.is_empty()
     }
 }
 
-fn stream(frames: Vec<Result<Frame<Bytes>, io::Error>>, end: bool) -> Body {
+fn stream(frames: Vec<Result<Frame<Bytes>, io::Error>>, end: EndSignal) -> Body {
     Body::new(Frames {
         frames: frames.into(),
         end,
@@ -30,8 +36,8 @@ fn stream(frames: Vec<Result<Frame<Bytes>, io::Error>>, end: bool) -> Body {
 }
 
 #[tokio::test]
-async fn monitor_preserves_data_trailers_and_errors() {
-    for end in [false, true] {
+async fn preserve_body_frames() {
+    for end in [EndSignal::Pending, EndSignal::Complete] {
         let frames = stream(
             vec![
                 Ok(Frame::data(Bytes::from_static("é".as_bytes()))),
@@ -51,7 +57,7 @@ async fn monitor_preserves_data_trailers_and_errors() {
             .unwrap()
             .unwrap();
         assert!(trailer.is_trailers());
-        assert_eq!(body.is_end_stream(), end);
+        assert_eq!(body.is_end_stream(), end == EndSignal::Complete);
         assert!(
             std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
                 .await
@@ -59,7 +65,10 @@ async fn monitor_preserves_data_trailers_and_errors() {
         );
         assert!(matches!(size.get(), Size::Observed(2)));
     }
-    let (mut body, size) = RequestSize::wrap(stream(vec![Err(io::Error::other("test"))], false));
+    let (mut body, size) = RequestSize::wrap(stream(
+        vec![Err(io::Error::other("test"))],
+        EndSignal::Pending,
+    ));
     assert!(
         std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
             .await
@@ -68,7 +77,7 @@ async fn monitor_preserves_data_trailers_and_errors() {
     );
     assert!(matches!(size.get(), Size::Unknown("error")));
 
-    let (body, size) = RequestSize::wrap(stream(vec![], false));
+    let (body, size) = RequestSize::wrap(stream(vec![], EndSignal::Pending));
     drop(body);
     assert!(matches!(size.get(), Size::Unknown("unread")));
     let (body, size) = RequestSize::wrap(Body::from("partial"));
@@ -86,21 +95,29 @@ async fn response_finalizes_once() {
     for (body, empty, consume, expected) in [
         (Body::from("é"), true, false, Size::Empty),
         (Body::from("é"), false, false, Size::Hint(2)),
-        (stream(vec![], true), false, false, Size::Observed(0)),
         (
-            stream(vec![], false),
+            stream(vec![], EndSignal::Complete),
+            false,
+            false,
+            Size::Observed(0),
+        ),
+        (
+            stream(vec![], EndSignal::Pending),
             false,
             false,
             Size::Unknown("cancelled"),
         ),
         (
-            stream(vec![Ok(Frame::data(Bytes::from_static(b"a")))], false),
+            stream(
+                vec![Ok(Frame::data(Bytes::from_static(b"a")))],
+                EndSignal::Pending,
+            ),
             false,
             true,
             Size::Observed(1),
         ),
         (
-            stream(vec![Err(io::Error::other("test"))], false),
+            stream(vec![Err(io::Error::other("test"))], EndSignal::Pending),
             false,
             true,
             Size::Unknown("error"),
@@ -123,7 +140,10 @@ async fn response_finalizes_once() {
     }
     let (send, receive) = tokio::sync::oneshot::channel();
     let overflow = Monitor {
-        body: stream(vec![Ok(Frame::data(Bytes::from_static(b"a")))], true),
+        body: stream(
+            vec![Ok(Frame::data(Bytes::from_static(b"a")))],
+            EndSignal::Complete,
+        ),
         bytes: Some(u64::MAX),
         done: Some(move |size| {
             let _ = send.send(size);

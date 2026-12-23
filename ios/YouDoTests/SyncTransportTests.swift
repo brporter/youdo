@@ -28,7 +28,7 @@ private final class MutationProtocol: URLProtocol, @unchecked Sendable {
 
 final class SyncTransportTests: XCTestCase {
     @MainActor
-    func testConditionalRequestsCarryAccountAndMutationHeaders() async throws {
+    func testMutationHeaders() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MutationProtocol.self]
         let session = URLSession(configuration: config)
@@ -49,7 +49,7 @@ final class SyncTransportTests: XCTestCase {
         XCTAssertEqual(headers["X-YouDo-Generation"], generation.uuidString.lowercased())
         XCTAssertEqual(headers["If-Match"], "\"13\"")
         XCTAssertEqual(headers["Content-Type"], "application/json")
-        let created = try await transport.request(["tasks", "b"], method: "PUT", body: Data(), create: true)
+        let created = try await transport.request(["tasks", "b"], method: "PUT", body: Data(), condition: .create)
         let creation = try JSONDecoder().decode([String: String].self, from: created)
         XCTAssertEqual(creation["If-None-Match"], "*")
         XCTAssertEqual(creation["If-Match"], "")
@@ -62,7 +62,7 @@ final class SyncTransportTests: XCTestCase {
     }
 
     @MainActor
-    func testInvalidShareIsRejectedBeforeCreatingDefaultSession() async {
+    func testInvalidShare() async {
         let token = NativeCredential(token: "fixture", account: .init(id: "5", provider: "test"))
         let transport = SyncTransport(origin: URL(string: "https://fixture.invalid")!,
                                       credential: token, share: "parent/child")
@@ -77,7 +77,7 @@ final class SyncTransportTests: XCTestCase {
 
     @MainActor
     func testSessionIsIsolated() async {
-        let session = SyncTransport.session()
+        let session = AccountHTTP.session()
         defer { session.invalidateAndCancel() }
         XCTAssertNil(session.configuration.urlCache)
         XCTAssertFalse(session.configuration.httpShouldSetCookies)

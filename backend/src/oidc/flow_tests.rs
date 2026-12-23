@@ -33,7 +33,7 @@ fn provider(name: &'static str, tenant: Option<&str>) -> OidcResult<Provider> {
 }
 
 #[test]
-fn config_requires_complete_credentials_and_limits_authorities() {
+fn require_complete_credentials() {
     assert!(
         Provider::configured("google", "", None, None, None)
             .unwrap()
@@ -114,7 +114,7 @@ fn check_credentials(fields: &HashMap<String, String>, id: &str) {
 
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(pool: PgPool) {
+async fn browser_login_binding(pool: PgPool) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
     let pem = RsaPrivateKey::new(&mut OsRng, 2048)
@@ -228,7 +228,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
     signed.issuer = issuer.clone();
     signed.apple_revocation_url = format!("{issuer}/revoke");
     let web = signed
-        .verify("web".into(), String::new(), None, true)
+        .verify("web".into(), String::new(), None, Purpose::Delete)
         .await
         .unwrap();
     let app = signed
@@ -247,7 +247,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
     apple.apple_revocation_url = format!("{issuer}/revoke");
     for (code, revoked) in [("with-refresh", true), ("test-code", false)] {
         let identity = apple
-            .verify(code.into(), String::new(), None, true)
+            .verify(code.into(), String::new(), None, Purpose::Delete)
             .await
             .unwrap();
         assert_eq!(
@@ -271,7 +271,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
                 "test-code".into(),
                 String::new(),
                 Some("a".repeat(43)),
-                false
+                Purpose::SignIn
             )
             .await
             .err(),
@@ -283,7 +283,7 @@ async fn login_binds_the_provider_response_to_the_browser_and_creates_a_session(
                 "empty-subject".into(),
                 String::new(),
                 Some("a".repeat(43)),
-                false
+                Purpose::SignIn
             )
             .await
             .err(),

@@ -4,7 +4,7 @@ import XCTest
 
 final class WorkspaceModelTests: XCTestCase {
     @MainActor
-    func testClosedWorkspaceAndInvalidOrigins() async {
+    func testInvalidOrigins() async {
         let model = WorkspaceModel()
         XCTAssertNil(model.workspace)
         XCTAssertThrowsError(try model.exportWorkspace())
@@ -16,7 +16,7 @@ final class WorkspaceModelTests: XCTestCase {
         XCTAssertFalse(model.signedIn)
         XCTAssertEqual(model.reminderScope, "guest")
         model.undoEdit()
-        model.resolveItemConflict(keep: true)
+        model.resolveItemConflict(choice: .device)
         model.scheduleSync()
         let defaults = UserDefaults.standard
         let key = "YouDoAccountOrigin"
@@ -39,7 +39,7 @@ final class WorkspaceModelTests: XCTestCase {
     }
 
     @MainActor
-    func testGuestImportConflictUndoAndReload() throws {
+    func testGuestImportUndo() throws {
         let defaults = UserDefaults.standard
         let key = "YouDoUITestStore"
         let previous = defaults.object(forKey: key)
@@ -47,7 +47,7 @@ final class WorkspaceModelTests: XCTestCase {
         defaults.set(id, forKey: key)
         defer {
             defaults.set(previous, forKey: key)
-            try? GuestStore.deleteAccount("ui-test-" + id)
+            try? WorkspaceDatabase.deleteAccount("ui-test-" + id)
         }
         let model = WorkspaceModel()
         model.configureAccount()
@@ -76,7 +76,7 @@ final class WorkspaceModelTests: XCTestCase {
     }
 
     @MainActor
-    func testBackupAndTaskFormsRenderForAGuest() throws {
+    func testGuestForms() throws {
         let model = WorkspaceModel()
         let task = TaskRecord(title: "Tea", due: "2026-12-12", recurrence: .weekly,
                               steps: [TaskStep(title: "Buy")])
@@ -100,7 +100,7 @@ final class WorkspaceModelTests: XCTestCase {
 
 extension WorkspaceModelTests {
     @MainActor
-    private func withAccount(_ exercise: (WorkspaceModel, GuestStore) throws -> Void) throws {
+    private func withAccount(_ exercise: (WorkspaceModel, WorkspaceDatabase) throws -> Void) throws {
         let origin = try XCTUnwrap(URL(string: "https://\(UUID().uuidString).invalid/test"))
         let credential = NativeCredential(token: "test", account: .init(id: "1", provider: "test"))
         let defaults = UserDefaults.standard
@@ -117,8 +117,8 @@ extension WorkspaceModelTests {
         XCTAssertTrue(model.signedIn)
         let account = model.reminderScope
         guard account != "guest" else { return XCTFail("Expected account-specific storage") }
-        defer { try? GuestStore.deleteAccount(account) }
-        try exercise(model, GuestStore.open(account: account))
+        defer { try? WorkspaceDatabase.deleteAccount(account) }
+        try exercise(model, WorkspaceDatabase.open(account: account))
     }
 
     @MainActor
@@ -157,7 +157,7 @@ extension WorkspaceModelTests {
                 (.edit(.task, "t"), { $0.tasks.removeAll() }, "restoreSelection")
             ]
             for (intent, change, inverse) in edits {
-                XCTAssertTrue(model.change(intent: intent, undoable: true, change))
+                XCTAssertTrue(model.change(intent: intent, history: .record, change))
                 let pending = try XCTUnwrap(items.load().actions.first)
                 try items.remove(pending.sequence)
                 model.undoEdit()
@@ -190,7 +190,7 @@ extension WorkspaceModelTests {
             model.open()
             XCTAssertEqual(model.workspace, local)
             XCTAssertFalse(model.change { $0.tasks.removeAll() })
-            XCTAssertTrue(model.change(intent: .edit(.task, task.id), undoable: true) { $0.tasks[0].title = "New" })
+            XCTAssertTrue(model.change(intent: .edit(.task, task.id), history: .record) { $0.tasks[0].title = "New" })
             XCTAssertTrue(model.hasPendingEdits)
             XCTAssertTrue(model.canUndo)
             let queued = try XCTUnwrap(items.load().actions.first)
@@ -206,7 +206,7 @@ extension WorkspaceModelTests {
             XCTAssertFalse(try model.exportWorkspace().isEmpty)
 
             // Simulate an acknowledgement received before the user taps Undo.
-            XCTAssertTrue(model.change(intent: .edit(.task, task.id), undoable: true) { $0.tasks[0].title = "Juice" })
+            XCTAssertTrue(model.change(intent: .edit(.task, task.id), history: .record) { $0.tasks[0].title = "Juice" })
             let pending = try XCTUnwrap(items.load().actions.first)
             try items.remove(pending.sequence)
             model.undoEdit()

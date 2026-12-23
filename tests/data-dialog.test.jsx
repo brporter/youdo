@@ -2,7 +2,7 @@
 import './dialog-environment.js';
 import { afterEach, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { DataDialog } from '../src/panels';
+import { DataDialog } from '../src/DataDialog.jsx';
 import { emptyWorkspace } from '../src/tasks.js';
 
 afterEach(() => {

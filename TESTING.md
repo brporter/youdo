@@ -141,7 +141,7 @@ Sign in using the same provider identity on the browser and native app. Verify t
 
 Test native account deletion only with a disposable account. From **Data settings → Delete account**, confirm the impact and reauthenticate the requested linked identity (Apple takes priority for revocation). The app checks a short-lived receipt before deleting that account's local cache and keys. It can check the receipt again after interrupted authentication. Test wrong-account reauthentication, a cancelled attempt, and process termination after the server commits. Server deletion removes live records and invalidates sessions. Validate historical backup and device-copy retention separately. The server attempts Apple token revocation during the verified callback and the app displays the outcome if Apple access needs to be removed manually. [Apple account-deletion guidance](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple)
 
-The [iOS handoff](plans/ios-app.md) covers the remaining native sharing, TestFlight, and App Store checks.
+The [iOS handoff](docs/todo/ios-release.md) covers the remaining native sharing, TestFlight, and App Store checks.
 
 ## Item sync
 
@@ -162,5 +162,5 @@ The Verify check requires every browser, Rust and native app line to be covered.
 Run `npm run coverage` and `npm run test:ui` with the browser dependencies
 installed. Use the Rust command in `.github/workflows/verify.yml` with a disposable
 PostgreSQL database. With Xcode selected, run `bash scripts/test-ios.sh` or
-supply a simulator UDID. The script runs the YouDoTests target and checks every
+supply a simulator UDID. The script runs unit tests, checks line coverage, then runs YouDoUITests. Coverage includes every
 app Swift file against the Xcode coverage report.

@@ -16,9 +16,9 @@ const totals = [];
 let generation;
 async function call(path, { method = 'GET', body, match, type = 'application/json', key } = {}) {
   const headers = { Authorization: 'Bearer ' + token, 'X-YouDo-Account': account };
-  if (body !== undefined) headers['Content-Type'] = type;
-  if (key) Object.assign(headers, { 'Idempotency-Key': key, 'X-YouDo-Generation': generation });
-  if (match) headers['If-Match'] = '"' + match + '"';
+  if (body !== undefined) { headers['Content-Type'] = type; }
+  if (key) { Object.assign(headers, { 'Idempotency-Key': key, 'X-YouDo-Generation': generation }); }
+  if (match) { headers['If-Match'] = '"' + match + '"'; }
   const start = performance.now();
   const response = await fetch(new URL(origin.pathname.replace(/\/$/, '') + '/api' + path, origin), {
     method, body, headers, redirect: 'error',
@@ -27,7 +27,7 @@ async function call(path, { method = 'GET', body, match, type = 'application/jso
   const elapsedMs = performance.now() - start;
   const requestBytes = body instanceof Uint8Array ? body.length : Buffer.byteLength(body ?? '');
   const result = { elapsedMs, requestBytes, responseBytes: bytes.length, status: response.status, requestId: response.headers.get('X-Request-ID') };
-  if (response.ok) result.data = JSON.parse(bytes);
+  if (response.ok) { result.data = JSON.parse(bytes); }
   return result;
 }
 
@@ -91,7 +91,7 @@ for (let i = 0; i < 120; i++) {
   if (i === 20) {
     console.log(JSON.stringify({ action: 'trace-sample', write, pull }));
   }
-  if (i >= 20) totals.push({ write, pull });
+  if (i >= 20) { totals.push({ write, pull }); }
 }
 const { data: idle, ...sample } = await call('/v2/changes?cursor=' + encodeURIComponent(cursor));
 assert.equal(idle.changes.length, 0);

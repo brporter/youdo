@@ -60,7 +60,7 @@ struct SessionResponse {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SiteFlags {
-    pub(crate) browser: bool,
+    pub(crate) browser: crate::telemetry::browser::Reporting,
 }
 
 type ResultStatus<T> = Result<T, StatusCode>;
@@ -103,6 +103,18 @@ impl Auth {
             .iter()
             .find(|provider| provider.name == name)
             .ok_or(StatusCode::NOT_FOUND)
+    }
+
+    async fn end_session(&self, token: &str) -> ResultStatus<()> {
+        telemetry::client(
+            "db.session.delete",
+            sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+                .bind(digest(token).as_slice())
+                .execute(&mut *telemetry::acquire(&self.pool).await.map_err(unavailable)?),
+        )
+        .await
+        .map_err(unavailable)?;
+        Ok(())
     }
 
     async fn account(&self, jar: &CookieJar) -> ResultStatus<Option<Account>> {
@@ -249,7 +261,7 @@ async fn session_info(
         sign_ins,
         sharing: true,
         account,
-        browser_telemetry: flags.browser,
+        browser_telemetry: flags.browser == crate::telemetry::browser::Reporting::Enabled,
         development_login: cfg!(debug_assertions) && auth.development_login,
         ios: auth
             .providers
@@ -274,14 +286,7 @@ async fn logout(
         check_account(&headers, &account)?;
     }
     if let Some(token) = jar.get(SESSION) {
-        telemetry::client(
-            "db.session.delete",
-            sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
-                .bind(digest(token.value()).as_slice())
-                .execute(&mut *telemetry::acquire(&auth.pool).await.map_err(unavailable)?),
-        )
-        .await
-        .map_err(unavailable)?;
+        auth.end_session(token.value()).await?;
     }
     Ok((jar.remove(remove(SESSION)), StatusCode::NO_CONTENT))
 }
@@ -323,7 +328,10 @@ async fn start_login(
     };
     let provider = auth.provider(&name)?;
     let attempt = provider
-        .authorize(deletion_id.is_some() || link_id.is_some())
+        .authorize(crate::oidc::Purpose::for_attempt(
+            deletion_id,
+            link_id.map(String::as_str),
+        ))
         .await
         .map_err(|error| {
             eprintln!("{} authorization unavailable: {error}", provider.name);
@@ -453,7 +461,10 @@ async fn callback(
                 code,
                 attempt.nonce,
                 attempt.verifier,
-                attempt.deletion_id.is_some(),
+                crate::oidc::Purpose::for_attempt(
+                    attempt.deletion_id.as_deref(),
+                    attempt.link_id.as_deref(),
+                ),
             )
             .await
             .map_err(|error| {

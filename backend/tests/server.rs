@@ -64,7 +64,7 @@ async fn apple_key_startup() {
 }
 
 #[tokio::test]
-async fn rejects_invalid_config_before_opening_a_database() {
+async fn validate_before_connect() {
     let apple = server()
         .env("YOUDO_APPLE_CLIENT_ID", "web")
         .env("YOUDO_APPLE_CLIENT_SECRET", "jwt")
@@ -126,7 +126,7 @@ async fn rejects_invalid_config_before_opening_a_database() {
 
 #[cfg(debug_assertions)]
 #[tokio::test]
-async fn development_sign_in_rejects_a_public_bind_or_origin() {
+async fn reject_public_dev_login() {
     for (bind, origin) in [
         ("0.0.0.0:8080", "http://127.0.0.1:5173"),
         ("127.0.0.1:8080", "https://example.org"),
@@ -145,7 +145,7 @@ async fn development_sign_in_rejects_a_public_bind_or_origin() {
 #[cfg(unix)]
 #[sqlx::test(migrations = false)]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn service_migrates_serves_and_shuts_down(pool: sqlx::PgPool) {
+async fn migrate_serve_shutdown(pool: sqlx::PgPool) {
     use sqlx::ConnectOptions;
     let mut child = server()
         .env("YOUDO_BIND", "127.0.0.1:0")
@@ -320,7 +320,7 @@ async fn startup_trims_tombstones(pool: sqlx::PgPool) {
 #[cfg(unix)]
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn native_exchange_scopes_credentials_and_consumes_the_bound_code(pool: sqlx::PgPool) {
+async fn native_exchange_binding(pool: sqlx::PgPool) {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use reqwest::StatusCode;
     use serde_json::{Value, json};
@@ -509,7 +509,7 @@ async fn native_exchange_scopes_credentials_and_consumes_the_bound_code(pool: sq
 
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn sync_cli_accepts_a_single_operation(pool: sqlx::PgPool) {
+async fn single_sync_command(pool: sqlx::PgPool) {
     use sqlx::ConnectOptions;
     let database = pool.connect_options().to_url_lossy();
     let bad = server()
@@ -541,7 +541,7 @@ async fn sync_cli_accepts_a_single_operation(pool: sqlx::PgPool) {
 #[cfg(unix)]
 #[sqlx::test]
 #[ignore = "requires a disposable PostgreSQL database"]
-async fn serving_exports_otlp_and_survives_exporter_outage(pool: sqlx::PgPool) {
+async fn survive_otlp_outage(pool: sqlx::PgPool) {
     use axum::{Router, body::Bytes, extract::MatchedPath, routing::post};
     use sqlx::ConnectOptions;
 
@@ -662,7 +662,7 @@ async fn serving_exports_otlp_and_survives_exporter_outage(pool: sqlx::PgPool) {
 #[cfg(unix)]
 #[sqlx::test]
 #[ignore = "requires a disposable PostgreSQL database"]
-async fn export_failure_keeps_the_site_available(pool: sqlx::PgPool) {
+async fn survive_export_failure(pool: sqlx::PgPool) {
     use sqlx::ConnectOptions;
     let database = pool.connect_options().to_url_lossy();
     let (mut child, _, addr) =
@@ -759,4 +759,27 @@ async fn invalid_ios_credentials() {
             .unwrap();
         assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
     }
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires disposable PostgreSQL"]
+async fn protect_legacy_data(pool: sqlx::PgPool) {
+    use sqlx::ConnectOptions;
+    sqlx::migrate!().run_to(9, &pool).await.unwrap();
+    sqlx::query("UPDATE workspace SET document = '{\"tasks\":[{}],\"groups\":[],\"lists\":[]}'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let result = server()
+        .env(
+            "DATABASE_URL",
+            pool.connect_options().to_url_lossy().as_str(),
+        )
+        .args(["sync", "maintenance"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unconverted"));
 }

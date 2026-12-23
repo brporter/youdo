@@ -3,7 +3,7 @@ use axum::routing::post;
 
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn invitation_collaboration_and_revocation(pool: PgPool) {
+async fn share_and_revoke(pool: PgPool) {
     let create_account = async |subject: &str| {
         let id = sqlx::query_scalar(
             "INSERT INTO accounts(provider,issuer,subject) VALUES ('test','test',$1) RETURNING id",
@@ -36,12 +36,21 @@ async fn invitation_collaboration_and_revocation(pool: PgPool) {
     .unwrap();
 
     let (send, mut mailbox) = tokio::sync::mpsc::channel(4);
+    let delivery_pool = pool.clone();
     let mail = Router::new()
         .route(
             "/emails",
             post(move |Json(body): Json<Value>| {
                 let send = send.clone();
+                let pool = delivery_pool.clone();
                 async move {
+                    let published: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT FROM list_shares WHERE expires_at > now())",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    assert!(published, "delivery preceded commit");
                     send.send(body).await.unwrap();
                     Json(json!({"data":{"succeeded":1,"failed":0}}))
                 }

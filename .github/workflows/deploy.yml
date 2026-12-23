@@ -2,6 +2,9 @@ name: Publish
 on:
   push:
     branches: [main]
+concurrency:
+  group: publish-main
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -21,7 +24,7 @@ jobs:
             })
             const pr = data.find(p => p.merged_at && p.base.ref === 'main' &&
               p.base.repo.full_name === process.env.GITHUB_REPOSITORY && p.merge_commit_sha === context.sha)
-            if (!pr) throw Error('Only a merged main PR can publish images.')
+            if (!pr) { throw Error('Only a merged main PR can publish images.') }
             const {data: checks} = await github.rest.checks.listForRef({
               ...context.repo, ref: pr.head.sha, check_name: 'Verify', filter: 'latest'
             })

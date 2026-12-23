@@ -8,7 +8,7 @@ final class WorkspaceTests: XCTestCase {
     private let bread = TaskRecord(id: "b", title: "Bread")
     private let tea = TaskRecord(id: "c", title: "Tea")
 
-    func testRejectsInvalidRecordsAndReferences() throws {
+    func testInvalidReferences() throws {
         let group = ListGroup(id: "g", name: "Home")
         let list = TaskList(id: "l", name: "Shopping", groupId: group.id)
         let task = TaskRecord(id: "t", title: "Coffee", listId: list.id, due: "2024-02-29",
@@ -35,7 +35,7 @@ final class WorkspaceTests: XCTestCase {
         }
     }
 
-    func testScheduleUsesDueThenUndeliveredReminder() throws {
+    func testScheduleFallback() throws {
         var task = coffee
         XCTAssertEqual(task.scheduledDay(dates), "")
         task.reminder = 0
@@ -55,7 +55,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(dates.nextDue(task, after: completion), dates.parse("2026-12-29"))
     }
 
-    func testCompletingAndReopeningAMonthEndSeries() throws {
+    func testMonthEndSeries() throws {
         let due = try XCTUnwrap(dates.parse("2024-01-31"))
         let original = TaskRecord(id: "one", title: "Rent", due: dates.day(due), selectedDate: dates.day(due),
                                   recurrence: .monthly, reminder: due.milliseconds, reminderDelivered: true,
@@ -105,7 +105,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertThrowsError(try Workspace.mergeRecords(base, additions, [bread, tea]))
     }
 
-    func testGuestCopiesStayLinkedAndIdempotent() throws {
+    func testLinkedGuestCopies() throws {
         let group = ListGroup(id: "g", name: "Home")
         let list = TaskList(id: "l", name: "Shopping", groupId: group.id)
         var task = coffee
@@ -125,7 +125,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(try account.addingGuestWorkspace(account), account)
     }
 
-    func testPresentationNamesAndIdentifiers() {
+    func testNamesAndIDs() {
         XCTAssertEqual(Builtin.allCases.map(\.icon), ["sun.max", "tray", "calendar", "flag", "checkmark.circle"])
         XCTAssertEqual(Builtin.allCases.map(\.title), Builtin.allCases.map { $0.id.capitalized })
         XCTAssertEqual(ListSort.allCases.map(\.label), ["Manual", "Due date", "Priority", "Title"])

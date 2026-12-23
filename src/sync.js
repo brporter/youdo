@@ -3,9 +3,9 @@ export { parseWorkspaceBackup } from './validation.js';
 const collections = ['groups', 'lists', 'tasks'];
 
 export function sameValue(left, right) {
-  if (left === right) return true;
-  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
-  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  if (left === right) { return true; }
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') { return false; }
+  if (Array.isArray(left) !== Array.isArray(right)) { return false; }
   const keys = Object.keys(left);
   return keys.length === Object.keys(right).length &&
     keys.every(key => Object.hasOwn(right, key) && sameValue(left[key], right[key]));
@@ -21,10 +21,10 @@ function mergeStepEdits(base, local, remote) {
   for (const id of new Set(maps.flatMap(map => [...map.keys()]))) {
     const [original, device, server] = maps.map(map => map.get(id));
     let result;
-    if (sameValue(device, server) || sameValue(server, original)) result = device;
-    else if (sameValue(device, original)) result = server;
-    else return null;
-    if (result) merged.set(id, result);
+    if (sameValue(device, server) || sameValue(server, original)) { result = device; }
+    else if (sameValue(device, original)) { result = server; }
+    else { return null; }
+    if (result) { merged.set(id, result); }
   }
 
   // Compare only retained records present on both sides. New records are
@@ -62,7 +62,7 @@ export class StepConflict extends Error {}
 
 export function mergeSteps(base, draft, current) {
   const steps = mergeStepEdits(base, draft, current);
-  if (!steps) throw new StepConflict('A step changed elsewhere. Review the latest steps before applying your edits.');
+  if (!steps) { throw new StepConflict('A step changed elsewhere. Review the latest steps before applying your edits.'); }
   return steps;
 }
 
@@ -116,7 +116,7 @@ export function mergeGuestWorkspace(account, transfer) {
   const taskIndices = new Map(incoming.tasks.map((task, index) => [task.id, index]));
   const related = new Map(incoming.tasks.map(task => [task.id, []]));
   for (const task of incoming.tasks) {
-    if (!related.has(task.successorId)) continue;
+    if (!related.has(task.successorId)) { continue; }
     related.get(task.id).push(task.successorId);
     related.get(task.successorId).push(task.id);
   }

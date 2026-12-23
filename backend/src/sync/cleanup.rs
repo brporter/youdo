@@ -3,22 +3,39 @@ use sqlx::{PgConnection, PgPool};
 use super::protocol::Result;
 
 pub(super) async fn run(pool: &PgPool) -> Result<()> {
+    // Commit between batches so a backlog cannot hold the maintenance lock.
+    const MAX_BATCHES: usize = 10;
+    for _ in 0..MAX_BATCHES {
+        if batch(pool).await? < BATCH_SIZE {
+            break;
+        }
+    }
+    Ok(())
+}
+
+const BATCH_SIZE: i64 = 20;
+
+async fn batch(pool: &PgPool) -> Result<i64> {
     let mut tx = pool.begin().await?;
     if super::access::maintenance(&mut tx, super::access::Intent::Write).await? {
-        return Ok(());
+        return Ok(0);
     }
-    sqlx::query(
+    let sync_reads = sqlx::query(
         "DELETE FROM sync_reads WHERE id IN (SELECT id FROM sync_reads WHERE expires_at<=now()
-        ORDER BY expires_at LIMIT 20 FOR UPDATE SKIP LOCKED)",
+        ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED)",
     )
+    .bind(BATCH_SIZE)
     .execute(&mut *tx)
-    .await?;
-    sqlx::query(
+    .await?
+    .rows_affected() as i64;
+    let sync_uploads = sqlx::query(
         "DELETE FROM sync_uploads WHERE id IN (SELECT id FROM sync_uploads WHERE expires_at<=now()
-        ORDER BY expires_at LIMIT 20 FOR UPDATE SKIP LOCKED)",
+        ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED)",
     )
+    .bind(BATCH_SIZE)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected() as i64;
     let owners: Vec<i64> = sqlx::query_scalar("SELECT w.account_id FROM account_workspaces w JOIN (
         SELECT owner_id FROM workspace_changes WHERE deleted AND changed_at<now()-interval '90 days'
         UNION SELECT owner_id FROM list_changes WHERE removed AND changed_at<now()-interval '90 days'
@@ -28,7 +45,7 @@ pub(super) async fn run(pool: &PgPool) -> Result<()> {
         trim(&mut tx, owner).await?;
     }
     tx.commit().await?;
-    Ok(())
+    Ok(sync_reads.max(sync_uploads))
 }
 
 async fn trim(db: &mut PgConnection, owner: i64) -> Result<()> {

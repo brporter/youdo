@@ -1,3 +1,4 @@
+use super::protocol::Presence;
 use crate::telemetry;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -99,6 +100,11 @@ struct Page {
     cursor: Option<String>,
 }
 
+enum Section {
+    Metadata,
+    Changes,
+}
+
 struct Traversal {
     page: Page,
     current_token: Option<String>,
@@ -108,10 +114,14 @@ struct Traversal {
 }
 
 impl Traversal {
-    fn new(access: &Access, share: Option<i64>, snapshot: bool) -> Result<Self> {
+    fn new(access: &Access, share: Option<i64>, after: Option<i64>) -> Result<Self> {
         Ok(Self {
             page: Page {
-                mode: if snapshot { "snapshot" } else { "changes" },
+                mode: if after.is_none() {
+                    "snapshot"
+                } else {
+                    "changes"
+                },
                 generation: access.generation,
                 scope: access::scope(share),
                 read_id: uuid()?,
@@ -136,7 +146,7 @@ impl Traversal {
         access: &Access,
         share: Option<i64>,
         value: Value,
-        metadata: bool,
+        section: Section,
     ) -> Result<()> {
         let size = serde_json::to_vec(&value)
             .expect("serializable record")
@@ -184,7 +194,7 @@ impl Traversal {
             self.bytes = 512;
         }
         self.bytes += size;
-        if metadata {
+        if matches!(section, Section::Metadata) {
             self.page.metadata.push(value);
         } else {
             self.page.changes.push(value);
@@ -251,7 +261,7 @@ pub(super) async fn pull(
         let after = cursor
             .map(|cursor| Cursor::decode(cursor, actor, share, &access))
             .transpose()?;
-        let mut traversal = Traversal::new(&access, share, after.is_none())?;
+        let mut traversal = Traversal::new(&access, share, after)?;
         if after != Some(access.through) {
             let mut reader = Reader {
                 db: &mut tx,
@@ -287,16 +297,9 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    async fn add(&mut self, value: Value, metadata: bool) -> Result<()> {
+    async fn add(&mut self, value: Value, section: Section) -> Result<()> {
         self.traversal
-            .add(
-                self.db,
-                self.actor,
-                self.access,
-                self.share,
-                value,
-                metadata,
-            )
+            .add(self.db, self.actor, self.access, self.share, value, section)
             .await
     }
 
@@ -343,7 +346,7 @@ impl Reader<'_> {
                     self.add(
                         json!({"kind":"order","collection":format!("{}s",row.1),
                     "scopeId":row.2,"section":row.3,"version":row.0.to_string()}),
-                        true,
+                        Section::Metadata,
                     )
                     .await?;
                     key = row;
@@ -367,7 +370,7 @@ impl Reader<'_> {
                 self.add(
                     json!({"kind":"listInfo","id":list,"name":row.1["name"],
                     "sort":row.1["sort"],"version":row.0.to_string()}),
-                    true,
+                    Section::Metadata,
                 )
                 .await?;
             }
@@ -385,7 +388,7 @@ impl Reader<'_> {
                     for row in rows {
                         self.add(
                             json!({"kind":"content","listId":row.1,"version":row.0.to_string()}),
-                            true,
+                            Section::Metadata,
                         )
                         .await?;
                         key = row;
@@ -430,7 +433,7 @@ impl Reader<'_> {
                 }
                 telemetry::internal("sync.assemble_page", async {
                     for row in rows {
-                        self.add(row.envelope(kind), false).await?;
+                        self.add(row.envelope(kind), Section::Changes).await?;
                         position = Some(row.position);
                     }
                     Ok::<_, ApiError>(())
@@ -445,7 +448,8 @@ impl Reader<'_> {
         if let Some(list) = &self.access.list_id {
             let mut key = (after + 1, String::new());
             loop {
-                let rows: Vec<(i64, String, bool, Option<i64>, Option<Value>)> = telemetry::fetch("db.sync.shared_delta", sqlx::query_as(
+                type SharedDelta = (i64, String, bool, Option<i64>, Option<Value>);
+                let rows: Vec<SharedDelta> = telemetry::fetch("db.sync.shared_delta", sqlx::query_as(
                     "WITH batch AS MATERIALIZED (
                         SELECT revision,task_id,removed FROM list_changes WHERE owner_id=$1 AND list_id=$2
                         AND (revision,task_id)>($3,$4) ORDER BY revision,task_id LIMIT $5)
@@ -463,8 +467,8 @@ impl Reader<'_> {
                 telemetry::internal("sync.assemble_page", async {
                     for (version, id, removed, position, value) in rows {
                         self.add(
-                            delta_value(Kind::Task, &id, version, removed, position, value)?,
-                            false,
+                            delta_value(Kind::Task, &id, version, removed.into(), position, value)?,
+                            Section::Changes,
                         )
                         .await?;
                         key = (version, id);
@@ -476,7 +480,8 @@ impl Reader<'_> {
         } else {
             let mut key = (after + 1, String::new(), String::new());
             loop {
-                let rows: Vec<(i64, String, String, bool, Option<i64>, Option<Value>)> = telemetry::fetch("db.sync.workspace_delta", sqlx::query_as(
+                type WorkspaceDelta = (i64, String, String, bool, Option<i64>, Option<Value>);
+                let rows: Vec<WorkspaceDelta> = telemetry::fetch("db.sync.workspace_delta", sqlx::query_as(
                     "WITH batch AS MATERIALIZED (
                         SELECT revision,kind,id,deleted FROM workspace_changes WHERE owner_id=$1 AND (revision,kind,id)>($2,$3,$4)
                         ORDER BY revision,kind,id LIMIT $5)
@@ -498,8 +503,8 @@ impl Reader<'_> {
                             .find(|candidate| candidate.name() == kind)
                             .expect("constrained kind");
                         self.add(
-                            delta_value(entity, &id, version, deleted, position, value)?,
-                            false,
+                            delta_value(entity, &id, version, deleted.into(), position, value)?,
+                            Section::Changes,
                         )
                         .await?;
                         key = (version, kind, id);
@@ -517,11 +522,11 @@ fn delta_value(
     kind: Kind,
     id: &str,
     version: i64,
-    deleted: bool,
+    presence: Presence,
     position: Option<i64>,
     value: Option<Value>,
 ) -> Result<Value> {
-    if deleted {
+    if presence == Presence::Deleted {
         return Ok(repository::tombstone(kind, id, version));
     }
     let (Some(position), Some(value)) = (position, value) else {

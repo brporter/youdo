@@ -1,3 +1,5 @@
+import { listSorts, validId as recordId } from '../validation.js';
+import { httpStatus } from '../http.js';
 import { browserOp, requestId, siteFetch } from '../telemetry.js';
 import { appPath } from '../app-path.js';
 
@@ -5,24 +7,22 @@ const entityKinds = ['group', 'list', 'task'];
 const maxCounter = 9223372036854775807n;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const tokenPattern = /^[A-Za-z0-9_-]{1,512}$/;
-const idPattern = /^[A-Za-z0-9_-]{1,80}$/;
 
-export function counter(value, signed = false) {
-  if (typeof value !== 'string' || !/^(0|-?[1-9]\d{0,18})$/.test(value)) throw new Error('Invalid sync counter');
+export function counter(value, kind = 'version') {
+  if (typeof value !== 'string' || !/^(0|-?[1-9]\d{0,18})$/.test(value)) { throw new Error('Invalid sync counter'); }
   const number = BigInt(value);
-  if (number < (signed ? -maxCounter - 1n : 0n) || number > maxCounter) throw new Error('Invalid sync counter');
+  if (number < (kind === 'position' ? -maxCounter - 1n : 0n) || number > maxCounter) { throw new Error('Invalid sync counter'); }
   return number;
 }
 
 const some = (value, pattern) => typeof value === 'string' && pattern.test(value);
-const recordId = value => some(value, idPattern);
 const uuid = value => some(value, uuidPattern);
 
 function validChange(change) {
-  if (!entityKinds.includes(change?.kind) || !recordId(change.id) || typeof change.deleted !== 'boolean') return false;
+  if (!entityKinds.includes(change?.kind) || !recordId(change.id) || typeof change.deleted !== 'boolean') { return false; }
   counter(change.version);
-  if (change.deleted) return change.value === undefined && change.position === undefined;
-  counter(change.position, true);
+  if (change.deleted) { return change.value === undefined && change.position === undefined; }
+  counter(change.position, 'position');
   return change.value?.id === change.id && !Array.isArray(change.value);
 }
 
@@ -33,9 +33,9 @@ function validMetadata(value) {
       value.collection === 'tasks' ? ['open', 'done'].includes(value.section)
         : ['groups', 'lists'].includes(value.collection) && value.section === 'all');
   }
-  if (value.kind === 'content') return recordId(value.listId);
+  if (value.kind === 'content') { return recordId(value.listId); }
   return value.kind === 'listInfo' && recordId(value.id) && typeof value.name === 'string'
-    && ['manual', 'date', 'priority', 'title'].includes(value.sort);
+    && listSorts.includes(value.sort);
 }
 
 export function readPage(value, shareId, previous = null) {
@@ -47,10 +47,10 @@ export function readPage(value, shareId, previous = null) {
     || !Array.isArray(value.changes) || !value.changes.every(validChange)
     || !Array.isArray(value.metadata) || !value.metadata.every(validMetadata)
     || (value.nextPage === null ? !some(value.cursor, tokenPattern)
-      : value.cursor !== null || !some(value.nextPage, tokenPattern))) throw new Error('Invalid sync page');
+      : value.cursor !== null || !some(value.nextPage, tokenPattern))) { throw new Error('Invalid sync page'); }
   const through = counter(value.through);
   if (value.changes.some(item => counter(item.version) > through || (value.mode === 'snapshot' && item.deleted))
-    || value.metadata.some(item => counter(item.version) > through)) throw new Error('Invalid sync boundary');
+    || value.metadata.some(item => counter(item.version) > through)) { throw new Error('Invalid sync boundary'); }
   return value;
 }
 
@@ -85,7 +85,7 @@ export function transport(accountId, shareId, signal) {
       headers: { 'X-YouDo-Account': accountId, ...headers },
       signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     });
-    if (response.status === 304) return { response };
+    if (response.status === httpStatus.notModified) { return { response }; }
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
       const header = response.headers.get('Retry-After');

@@ -1,7 +1,7 @@
 # OpenTelemetry and the YouDo admin dashboard
 
 > Historical proposal. For the current application configuration, see
-> [telemetry](../docs/telemetry.md). The deployment instructions below are obsolete.
+> [telemetry](../../docs/telemetry.md). The deployment instructions below are obsolete.
 
 ## 1. Deliverable and decisions
 
@@ -493,7 +493,7 @@ Implement the final command as part of this work. Use a trap that removes only t
 
 ## 10. Release
 
-The current [container instructions](../deploy/vm/README.md) supersede the original host rollout plan. Verify the image digest, migration compatibility, telemetry settings and health endpoints before updating an installation.
+The current [container instructions](../../deploy/vm/README.md) supersede the original host rollout plan. Verify the image digest, migration compatibility, telemetry settings and health endpoints before updating an installation.
 
 ## 11. Completion evidence
 

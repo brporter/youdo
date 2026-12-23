@@ -1,5 +1,5 @@
 import { appPath, appStorageKey } from './app-path.js';
-import { workspaceStorage } from './tasks.js';
+import { accountTransfers } from './workspaceStorage.js';
 import { purgeAccount } from './sync/store.js';
 
 const receiptKey = appStorageKey('youdo.deletion');
@@ -47,7 +47,7 @@ export async function checkDeletion(receipt) {
 
   // Only erase the account identified by this receipt. Keep guest data.
   if (globalThis.indexedDB) { await purgeAccount(account); }
-  const storage = workspaceStorage(account);
+  const storage = accountTransfers(account);
   storage.forgetTransfer();
   localStorage.removeItem(storage.key);
   sessionStorage.removeItem(receiptKey);

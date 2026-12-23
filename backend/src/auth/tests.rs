@@ -7,7 +7,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 #[test]
-fn session_credentials_and_cookie_attributes() {
+fn session_cookie_attributes() {
     let token = new_session().unwrap();
     assert_eq!(URL_SAFE_NO_PAD.decode(&token).unwrap().len(), 32);
     assert_ne!(new_session().unwrap(), token);
@@ -111,7 +111,7 @@ async fn account_lifecycle(pool: PgPool) {
 #[cfg(debug_assertions)]
 #[sqlx::test]
 #[ignore = "requires DATABASE_URL for a disposable PostgreSQL test database"]
-async fn development_sign_in_requires_opt_in_and_same_origin(pool: PgPool) {
+async fn require_local_opt_in(pool: PgPool) {
     let origin = "http://127.0.0.1:5173";
     let mut auth = Auth {
         pool,
@@ -181,7 +181,7 @@ async fn development_sign_in_requires_opt_in_and_same_origin(pool: PgPool) {
 
 #[sqlx::test]
 #[ignore = "requires a disposable PostgreSQL database"]
-async fn signup_total_tracks_commits_and_preserves_roles(pool: PgPool) {
+async fn count_committed_signups(pool: PgPool) {
     async fn total(pool: &PgPool) -> i64 {
         sqlx::query_scalar("SELECT total FROM telemetry_signup_total WHERE singleton")
             .fetch_one(pool)

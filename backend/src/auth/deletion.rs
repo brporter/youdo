@@ -139,11 +139,8 @@ pub(super) async fn apply(
     .await
     .map_err(unavailable)?
     .ok_or(StatusCode::UNAUTHORIZED)?;
-    let apple_revoked = if provider.name == "apple" {
-        Some(provider.revoke_apple_token(identity.revocation_token).await)
-    } else {
-        None
-    };
+    // A crash after commit leaves an explicit manual revocation instruction.
+    let apple_revoked = (provider.name == "apple").then_some(false);
     telemetry::client(
         "db.workspace.lock",
         sqlx::query("SELECT account_id FROM account_workspaces WHERE account_id=$1 FOR UPDATE")
@@ -165,6 +162,15 @@ pub(super) async fn apply(
     telemetry::client("db.commit", tx.commit())
         .await
         .map_err(unavailable)?;
+    if provider.name == "apple" {
+        let revoked = provider.revoke_apple_token(identity.revocation_token).await;
+        sqlx::query("UPDATE account_deletions SET apple_revoked=$2 WHERE id=$1 AND completed")
+            .bind(id)
+            .bind(revoked)
+            .execute(&auth.pool)
+            .await
+            .map_err(unavailable)?;
+    }
     Ok(())
 }
 

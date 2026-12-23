@@ -77,7 +77,7 @@ final class DataSettingsTests: XCTestCase {
         defaults.set(origin.absoluteString, forKey: key)
         defer {
             defaults.set(previous, forKey: key)
-            try? GuestStore.deleteAccount(device)
+            try? WorkspaceDatabase.deleteAccount(device)
             try? CredentialStore.clear(origin: origin)
         }
 
@@ -87,7 +87,7 @@ final class DataSettingsTests: XCTestCase {
         let state = DataSettingsState()
         let form = DataSettingsForm(state: state, model: model, close: { XCTFail() }, deviceAccount: device)
         let local = Workspace(tasks: [TaskRecord(title: "Device only")])
-        try GuestStore.open(account: device).save(local)
+        try WorkspaceDatabase.open(account: device).save(local)
         await form.loadDeviceTasks()
         XCTAssertNil(state.deviceCopy)
 

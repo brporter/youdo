@@ -1,5 +1,6 @@
 import { emptyWorkspace, newId } from '../tasks.js';
 import { sameValue, mergeSteps } from '../sync.js';
+import { partCount } from './upload.js';
 import { metadataKey } from './store.js';
 
 const kinds = ['group', 'list', 'task'];
@@ -37,17 +38,17 @@ function changesBetween(before, after, kind) {
   const output = [];
   for (const [id, item] of current) {
     const original = previous.get(id) ?? null;
-    if (!sameValue(original, item)) output.push(change(kind, id, original, item));
+    if (!sameValue(original, item)) { output.push(change(kind, id, original, item)); }
   }
   for (const [id, item] of previous) {
-    if (!current.has(id)) output.push(change(kind, id, item, null));
+    if (!current.has(id)) { output.push(change(kind, id, item, null)); }
   }
   return output;
 }
 
 function section(kind, record) {
-  if (kind === 'task') return [record.listId, record.completedAt == null ? 'open' : 'done'];
-  if (kind === 'list') return [record.groupId, 'all'];
+  if (kind === 'task') { return [record.listId, record.completedAt == null ? 'open' : 'done']; }
+  if (kind === 'list') { return [record.groupId, 'all']; }
   return ['', 'all'];
 }
 
@@ -66,14 +67,16 @@ export function buildAction(hint, before, after, view) {
   let reorder;
   let { original: _original, ...operation } = hint;
   if (hint.type === 'removeList' || hint.type === 'removeGroup') {
+    const childKind = hint.type === 'removeList' ? 'task' : 'list';
+    const children = before[childKind + 's'];
+    const anchors = new Map(children.map((child, index) => [child.id, children[index - 1]?.id ?? null]));
     changes = [change(kind, id, item, null, previousId(before, kind, id)),
-      ...changesBetween(before, after, hint.type === 'removeList' ? 'task' : 'list').map(child =>
-        ({ ...child, afterId: previousId(before, child.kind, child.id) }))];
+      ...changesBetween(before, after, childKind).map(child => ({ ...child, afterId: anchors.get(child.id) ?? null }))];
   } else if (hint.type === 'reorder') {
     const [scopeId, sectionName] = section(kind, item);
     const ordered = after[kind + 's'].filter(record => section(kind, record).join('/') === scopeId + '/' + sectionName);
     const moved = ordered.findIndex(record => record.id === id);
-    if (moved < 0 || sameValue(before[kind + 's'], after[kind + 's'])) return null;
+    if (moved < 0 || sameValue(before[kind + 's'], after[kind + 's'])) { return null; }
     operation = { ...operation, scopeId, section: sectionName, beforeId: ordered[moved + 1]?.id ?? null };
     changes = [change(kind, id, item, item)];
     reorder = { collection: kind + 's', ids: ordered.map(record => record.id) };
@@ -81,7 +84,7 @@ export function buildAction(hint, before, after, view) {
     changes = kinds.flatMap(kind => changesBetween(before, after, kind));
     const workspace = emptyWorkspace();
     for (const item of changes) {
-      if (item.original || !item.desired) throw new Error('Import overlaps with an existing item');
+      if (item.original || !item.desired) { throw new Error('Import overlaps with an existing item'); }
       workspace[item.kind + 's'].push(item.desired);
     }
     operation = { ...operation, payload: workspace };
@@ -97,7 +100,7 @@ export function buildAction(hint, before, after, view) {
     changes = [change(kind, id, item ?? null, next ?? null, anchor)];
     operation = { ...operation, type: item ? next ? 'patch' : 'delete' : 'create' };
   }
-  if (!changes.length || (operation.type === 'patch' && !Object.keys(changes[0].patch).length)) return null;
+  if (!changes.length || (operation.type === 'patch' && !Object.keys(changes[0].patch).length)) { return null; }
   const current = new Map(view.entities.map(record => [key(record.kind, record.id), record]));
   const metadata = new Map(view.metadata.map(item => [metadataKey(item).join('/'), item.version]));
   return {
@@ -115,25 +118,24 @@ function comparePatch(change, current) {
   const reminderChanged = reminderFields.some(field => Object.hasOwn(change.patch, field));
   if (reminderChanged && reminderFields.some(field =>
     !sameValue(optional(current[field]), optional(change.original[field]))
-    && !sameValue(optional(current[field]), optional(change.desired[field])))) return null;
+    && !sameValue(optional(current[field]), optional(change.desired[field])))) { return null; }
   for (const [field, value] of Object.entries(change.patch)) {
-    if (sameValue(optional(current[field]), optional(value))) continue;
-    if (sameValue(optional(current[field]), optional(change.original[field]))) result[field] = value;
+    if (sameValue(optional(current[field]), optional(value))) { continue; }
+    if (sameValue(optional(current[field]), optional(change.original[field]))) { result[field] = value; }
     else if (field === 'steps') {
       try {
-        const steps = mergeSteps(change.original.steps, change.desired.steps, current.steps);
-        result.steps = steps.map(({ id, title, done }) => ({ id, title, done }));
+        result.steps = mergeSteps(change.original.steps, change.desired.steps, current.steps);
       } catch { return null; }
-    } else return null;
+    } else { return null; }
   }
-  if (result.steps) result.steps = result.steps.map(({ id, title, done }) => ({ id, title, done }));
+  if (result.steps) { result.steps = result.steps.map(({ id, title, done }) => ({ id, title, done })); }
   return result;
 }
 
 function setupUpload(operation, payload, action) {
   return { upload: { operation, payload, transferId: action.id, start: mutationId(), commit: action.id,
     // Part keys are allocated and saved before any request is made.
-    parts: Array.from({ length: Math.ceil(new TextEncoder().encode(payload).length / 1048576) }, mutationId) } };
+    parts: Array.from({ length: partCount(payload) }, mutationId) } };
 }
 
 export function freezeAction(action, view) {
@@ -146,18 +148,18 @@ export function freezeAction(action, view) {
   const check = version => ({ 'If-Match': '"' + version + '"' });
   switch (op.type) {
     case 'patch': {
-      if (!current) return { problem: 'deleted' };
+      if (!current) { return { problem: 'deleted' }; }
       const fields = comparePatch(action.changes[0], current.value);
-      if (!fields) return { problem: 'field_conflict', remote: current.value };
-      if (!Object.keys(fields).length) return { satisfied: true };
+      if (!fields) { return { problem: 'field_conflict', remote: current.value }; }
+      if (!Object.keys(fields).length) { return { satisfied: true }; }
       return { method: 'PATCH', path, headers: check(current.version), body: JSON.stringify(fields) };
     }
     case 'create':
-      if (current) return sameValue(current.value, desired) ? { satisfied: true } : { problem: 'already_exists' };
+      if (current) { return sameValue(current.value, desired) ? { satisfied: true } : { problem: 'already_exists' }; }
       return { method: 'PUT', path, headers: { 'If-None-Match': '*' }, body: JSON.stringify({ value: desired }) };
     case 'delete':
-      if (!current) return { satisfied: true };
-      if (!sameValue(current.value, original)) return { problem: 'field_conflict', remote: current.value };
+      if (!current) { return { satisfied: true }; }
+      if (!sameValue(current.value, original)) { return { problem: 'field_conflict', remote: current.value }; }
       return { method: 'DELETE', path, headers: check(current.version) };
     case 'completeRecurring':
     case 'reopenRecurring': {
@@ -166,30 +168,30 @@ export function freezeAction(action, view) {
       if (!current || recurrenceFields.some(field => !sameValue(optional(original[field]), optional(current.value[field])))) {
         return { problem: 'recurrence_conflict', remote: current?.value };
       }
-      if (op.type === 'completeRecurring') return command({ type: op.type, taskId: id, expectedVersion: current.version,
-        completedAt: desired.completedAt, timeZone: op.timeZone, successorId: op.successorId });
+      if (op.type === 'completeRecurring') { return command({ type: op.type, taskId: id, expectedVersion: current.version,
+        completedAt: desired.completedAt, timeZone: op.timeZone, successorId: op.successorId }); }
       const next = state.get(key('task', op.successorId));
-      if (!next || !sameValue(action.changes[1]?.original, next.value)) return { problem: 'recurrence_conflict' };
+      if (!next || !sameValue(action.changes[1]?.original, next.value)) { return { problem: 'recurrence_conflict' }; }
       return command({ type: op.type, taskId: id, expectedVersion: current.version,
         successorId: op.successorId, expectedSuccessorVersion: next.version });
     }
     case 'reorder': {
-      if (!current) return { problem: 'deleted' };
+      if (!current) { return { problem: 'deleted' }; }
       const body = { type: 'moveBefore', kind, id, beforeId: op.beforeId,
         expectedVersion: current.version, orderVersion: action.counter, section: op.section };
-      if (kind === 'task') body.listId = op.scopeId;
-      if (kind === 'list') body.groupId = op.scopeId;
+      if (kind === 'task') { body.listId = op.scopeId; }
+      if (kind === 'list') { body.groupId = op.scopeId; }
       return command(body);
     }
     case 'removeList':
     case 'removeGroup':
-      if (!current || !sameValue(current.value, original)) return { problem: 'field_conflict', remote: current?.value };
+      if (!current || !sameValue(current.value, original)) { return { problem: 'field_conflict', remote: current?.value }; }
       return command(op.type === 'removeList'
         ? { type: op.type, listId: id, expectedVersion: current.version, expectedContentVersion: action.counter,
           disposition: op.destination ? 'move' : 'delete', ...(op.destination ? { destinationId: op.destination } : {}) }
         : { type: op.type, groupId: id, expectedVersion: current.version, memberOrderVersion: action.counter });
     case 'restore': {
-      if (current) return { problem: 'already_exists' };
+      if (current) { return { problem: 'already_exists' }; }
       return command({ type: 'restoreTask', deletedVersion: op.deletedVersion, value: desired, afterId: action.changes[0].afterId });
     }
     case 'restoreSelection': {

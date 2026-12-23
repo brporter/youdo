@@ -28,11 +28,11 @@ final class ItemSyncTests: XCTestCase {
         XCTAssertEqual(String(data: try XCTUnwrap(request.body), encoding: .utf8), "{\"completedAt\":null}")
     }
 
-    func testSQLiteStagingAndDurableOutbox() throws {
+    func testDurableOutbox() throws {
         let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite")
         defer { try? FileManager.default.removeItem(at: file) }
         let key = SymmetricKey(size: .bits256)
-        let backing = GuestStore(file: file, key: key)
+        let backing = WorkspaceDatabase(file: file, key: key)
         let local = AccountSyncStore(backing: backing)
         try local.initialize()
         let task = TaskRecord(id: "t7", title: "Coffee")
@@ -50,7 +50,7 @@ final class ItemSyncTests: XCTestCase {
         try local.stage(0, data: data)
         XCTAssertNil(try local.load().baseline)
         let final = try JSONDecoder().decode(SyncPage.self, from: data)
-        try final.checked(after: nil, share: nil, snapshot: true)
+        try final.checked(after: nil, share: nil, expected: .snapshot)
         try local.install(final)
         let baseline = try local.load()
         XCTAssertEqual(baseline.baseline?.cursor, "first")
@@ -62,11 +62,11 @@ final class ItemSyncTests: XCTestCase {
         var pending = try local.enqueue(action)
         pending.frozen = try SyncActions.freeze(&pending, replica: baseline)
         try local.update(pending)
-        let reopened = AccountSyncStore(backing: GuestStore(file: file, key: key))
+        let reopened = AccountSyncStore(backing: WorkspaceDatabase(file: file, key: key))
         XCTAssertEqual(try reopened.load().actions.first?.frozen?.body, pending.frozen?.body)
         XCTAssertEqual(try reopened.load().workspace().tasks, [changed])
         XCTAssertThrowsError(try reopened.remove(pending.sequence, onlyUnsent: pending.id))
-        let wrong = AccountSyncStore(backing: GuestStore(file: file, key: SymmetricKey(size: .bits256)))
+        let wrong = AccountSyncStore(backing: WorkspaceDatabase(file: file, key: SymmetricKey(size: .bits256)))
         XCTAssertThrowsError(try wrong.load())
         try backing.withDatabase { db in
             XCTAssertEqual(sqlite3_exec(db, "UPDATE account_sync SET lookup=randomblob(32) WHERE category=3", nil, nil, nil), SQLITE_OK)
@@ -101,7 +101,7 @@ private final class ScopedSyncURLProtocol: URLProtocol, @unchecked Sendable {
 
 extension ItemSyncTests {
     @MainActor
-    func testScopedTransportKeepsDeveloperPrefixAndDecodesErrors() async throws {
+    func testScopedTransport() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ScopedSyncURLProtocol.self]
         let session = URLSession(configuration: configuration)

@@ -64,9 +64,9 @@ export function TaskRows({ tasks, onReorder, taskSource, ...props }) {
   const Row = sortable ? SortableRow : TaskRow;
   const rows = <ul className="task-list">{tasks.map(task =>
     <Row key={task.id} task={task} {...props} source={taskSource(task)} />)}</ul>;
-  if (!sortable) return rows;
+  if (!sortable) { return rows; }
   return <DndContext sensors={sensors} accessibility={dragAccessibility} onDragEnd={({ active, over }) => {
-    if (over && active.id !== over.id) onReorder(active.id, over.id);
+    if (over && active.id !== over.id) { onReorder(active.id, over.id); }
   }}>
     <SortableContext items={tasks} strategy={verticalListSortingStrategy}>{rows}</SortableContext>
   </DndContext>;

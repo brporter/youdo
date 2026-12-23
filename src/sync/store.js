@@ -1,3 +1,4 @@
+import { httpStatus } from '../http.js';
 import { appStorageKey } from '../app-path.js';
 
 export const storeName = appStorageKey('youdo.sync-v2');
@@ -27,9 +28,9 @@ function range(scope) {
 }
 
 export function metadataKey(item) {
-  if (item.kind === 'order') return ['order', item.collection, item.scopeId, item.section];
-  if (item.kind === 'content') return ['content', item.listId];
-  if (item.kind === 'tombstone') return ['tombstone', item.entity, item.id];
+  if (item.kind === 'order') { return ['order', item.collection, item.scopeId, item.section]; }
+  if (item.kind === 'content') { return ['content', item.listId]; }
+  if (item.kind === 'tombstone') { return ['tombstone', item.entity, item.id]; }
   return ['listInfo'];
 }
 
@@ -51,12 +52,63 @@ export async function transact(db, names, mode, run) {
   }
 }
 
+export function scopeFor(account, shareId) {
+  return shareId ? account + '/share/' + shareId : account + '/personal';
+}
+
+export async function pruneShares(account, available, grants) {
+  if (!globalThis.indexedDB) { return; }
+  const db = await openStore();
+  try {
+    const prefix = account + '/share/';
+    const scopes = await transact(db, ['scopes'], 'readonly', tables => result(tables.scopes.getAllKeys()));
+    const known = new Set([...scopes, ...grants.map(id => scopeFor(account, id))]);
+    const missing = [...known].filter(scope => scope.startsWith(prefix) && !available.has(scope.slice(prefix.length)));
+    await Promise.all(missing.map(scope => storeFor(db, scope).purge()));
+  } finally {
+    db.close();
+  }
+}
+
+// A discarded delivery must be eligible for a new claim on the next wake.
+function discard(tables, action, key) {
+  const when = action.operation.reminderClaim;
+  if (when != null && !action.receipt) {
+    tables.metadata.delete([action.scope, 'reminderClaim', action.changes[0].id, when]);
+  }
+  tables.actions.delete(key);
+}
+
+function accountRange(account) {
+  return IDBKeyRange.bound(account + '/', account + '0', false, true);
+}
+
+export function hasAccountEdits(db, account) {
+  return transact(db, ['actions'], 'readonly', async tables =>
+    await result(tables.actions.index('scope').count(accountRange(account))) > 0);
+}
+
+// Apply the decision across all lists in one transaction, including closed shares.
+export function discardAccountEdits(db, account) {
+  return transact(db, ['actions', 'metadata', 'scopes'], 'readwrite', async tables => {
+    const range = accountRange(account);
+    const index = tables.actions.index('scope');
+    const actions = await result(index.getAll(range));
+    const keys = await result(index.getAllKeys(range));
+    actions.forEach((action, i) => discard(tables, action, keys[i]));
+    for (const scope of new Set(actions.map(action => action.scope))) {
+      const stored = await result(tables.scopes.get(scope));
+      tables.scopes.put({ ...stored, commit: stored.commit + 1 }, scope);
+    }
+  });
+}
+
 export function storeFor(db, scope) {
   async function change(names, fence, write) {
     return transact(db, ['scopes', ...names], 'readwrite', async tables => {
       const baseline = await result(tables.scopes.get(scope)) ?? { commit: 0 };
-      if (baseline.revoked) throw Object.assign(new Error('Access removed'), { status: 404 });
-      if (fence && baseline.lease?.token !== fence) throw new Error('Sync lease changed');
+      if (baseline.revoked) { throw Object.assign(new Error('Access removed'), { status: httpStatus.notFound }); }
+      if (fence && baseline.lease?.token !== fence) { throw new Error('Sync lease changed'); }
       const value = await write(tables, baseline);
       tables.scopes.put({ ...baseline, commit: baseline.commit + 1 }, scope);
       return value;
@@ -64,16 +116,21 @@ export function storeFor(db, scope) {
   }
 
   return {
-    async load(since) {
+    async load(previous) {
       return transact(db, ['scopes', 'entities', 'metadata', 'actions'], 'readonly', async tables => {
         const baseline = await result(tables.scopes.get(scope));
-        if (since !== undefined && baseline?.commit === since) return null;
+        const prior = previous?.scope === scope ? previous.baseline : null;
+        if (prior && baseline?.commit === prior.commit) { return null; }
+
+        // Local writes change the queue without changing the installed rows.
+        const reuse = prior?.cursor && baseline?.cursor === prior.cursor &&
+          baseline.generation === prior.generation && baseline.through === prior.through;
         const [entities, metadata, actions, sequence] = await Promise.all([
-          result(tables.entities.getAll(range(scope))),
+          reuse ? previous.entities : result(tables.entities.getAll(range(scope))),
           result(tables.metadata.getAll(range(scope))), result(tables.actions.index('scope').getAll(scope)),
           result(tables.actions.index('scope').getAllKeys(scope)),
         ]);
-        return { baseline, entities, metadata: metadata.filter(item => item.kind !== 'reminderClaim'), actions: actions.map((action, index) => ({ ...action, sequence: sequence[index] }))
+        return { scope, baseline, entities, metadata: metadata.filter(item => item.kind !== 'reminderClaim'), actions: actions.map((action, index) => ({ ...action, sequence: sequence[index] }))
           .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.sequence - b.sequence) };
       });
     },
@@ -82,30 +139,44 @@ export function storeFor(db, scope) {
         const when = action.operation.reminderClaim;
         if (when != null) {
           const key = [scope, 'reminderClaim', action.changes[0].id, when];
-          if (await result(tables.metadata.getKey(key))) return null;
+          if (await result(tables.metadata.getKey(key))) { return null; }
           tables.metadata.put({ kind: 'reminderClaim' }, key);
         }
         return result(tables.actions.add({ ...action, scope }));
       });
     },
+    resolve(reviewed, replacement) {
+      return change(['actions', 'metadata'], null, async tables => {
+        const current = await result(tables.actions.get(reviewed.sequence));
+        if (current?.scope !== scope || current.id !== reviewed.id || current.problem !== reviewed.problem) {
+          return false;
+        }
+        if (replacement) {
+          tables.actions.put({ ...replacement, scope }, reviewed.sequence);
+        } else {
+          discard(tables, current, reviewed.sequence);
+        }
+        return true;
+      });
+    },
     update(action, fence) {
       return change(['actions'], fence, async tables => {
         const previous = await result(tables.actions.get(action.sequence));
-        if (!previous || previous.scope !== scope) throw new Error('Pending edit changed');
+        if (!previous || previous.scope !== scope) { throw new Error('Pending edit changed'); }
         tables.actions.put({ ...action, scope }, action.sequence);
       });
     },
     cancelUnsent(sequence) {
-      return change(['actions'], null, async tables => {
+      return change(['actions', 'metadata'], null, async tables => {
         const previous = await result(tables.actions.get(sequence));
-        if (!previous || previous.scope !== scope || previous.frozen) throw new Error('This edit is already syncing.');
-        tables.actions.delete(sequence);
+        if (!previous || previous.scope !== scope || previous.frozen) { throw new Error('This edit is already syncing.'); }
+        discard(tables, previous, sequence);
       });
     },
     discard(sequence, fence) {
-      return change(['actions'], fence, async tables => {
+      return change(['actions', 'metadata'], fence, async tables => {
         const previous = await result(tables.actions.get(sequence));
-        if (previous?.scope === scope) tables.actions.delete(sequence);
+        if (previous?.scope === scope) { discard(tables, previous, sequence); }
       });
     },
     startTraversal(fence) {
@@ -116,13 +187,18 @@ export function storeFor(db, scope) {
     },
     install(page, { fence, afterInstall, validate }) {
       return change(['staging', 'entities', 'metadata', 'actions'], fence, async (tables, baseline) => {
-        const pages = await result(tables.staging.getAll(range(scope)));
-        if (pages.length !== page.pageIndex + 1 || pages.at(-1)?.cursor !== page.cursor) throw new Error('Incomplete staged sync read');
+        const count = await result(tables.staging.count(range(scope)));
+        if (count !== page.pageIndex + 1) { throw new Error('Incomplete staged sync read'); }
         if (page.mode === 'snapshot') {
           tables.entities.delete(range(scope));
           tables.metadata.delete(range(scope));
         }
-        for (const slice of pages) {
+        // Keep just one page in memory and commit the entire traversal atomically.
+        for (let index = 0; index < count; index++) {
+          const slice = await result(tables.staging.get([scope, index]));
+          if (slice?.readId !== page.readId || (index === page.pageIndex && slice.cursor !== page.cursor)) {
+            throw new Error('Incomplete staged sync read');
+          }
           for (const row of slice.changes) {
             const key = [scope, row.kind, row.id];
             if (row.deleted) {
@@ -133,7 +209,7 @@ export function storeFor(db, scope) {
                 tables.metadata.delete([scope, 'content', row.id]);
                 for (const section of ['open', 'done']) tables.metadata.delete([scope, 'order', 'tasks', row.id, section]);
               }
-              if (row.kind === 'group') tables.metadata.delete([scope, 'order', 'lists', row.id, 'all']);
+              if (row.kind === 'group') { tables.metadata.delete([scope, 'order', 'lists', row.id, 'all']); }
             } else {
               tables.entities.put(row, key);
               tables.metadata.delete([scope, 'tombstone', row.kind, row.id]);
@@ -141,7 +217,7 @@ export function storeFor(db, scope) {
           }
           for (const item of slice.metadata) tables.metadata.put(item, [scope, ...metadataKey(item)]);
         }
-        if (validate) await validate(await result(tables.entities.getAll(range(scope))));
+        if (validate) { await validate(await result(tables.entities.getAll(range(scope)))); }
         const actions = await result(tables.actions.index('scope').getAll(scope));
         const keys = await result(tables.actions.index('scope').getAllKeys(scope));
         actions.forEach((action, index) => {
@@ -157,14 +233,16 @@ export function storeFor(db, scope) {
       });
     },
     discardPending() {
-      return change(['actions'], null, async tables => {
-        const keys = await result(tables.actions.index('scope').getAllKeys(scope));
-        for (const key of keys) tables.actions.delete(key);
+      return change(['actions', 'metadata'], null, async tables => {
+        const actions = tables.actions.index('scope');
+        const keys = await result(actions.getAllKeys(scope));
+        const pending = await result(actions.getAll(scope));
+        pending.forEach((action, index) => discard(tables, action, keys[index]));
       });
     },
     claimLease(token, now) {
       return change([], null, (_, baseline) => {
-        if (baseline.lease && baseline.lease.until > now && baseline.lease.token !== token) return false;
+        if (baseline.lease && baseline.lease.until > now && baseline.lease.token !== token) { return false; }
         const fence = (baseline.fence ?? 0) + 1;
         baseline.fence = fence;
         baseline.lease = { token, until: now + 45_000 };

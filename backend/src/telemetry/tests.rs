@@ -63,7 +63,7 @@ fn request(method: &str, path: &str, body: impl Into<Body>) -> Request<Body> {
 }
 
 #[tokio::test]
-async fn overlapping_roots_keep_their_own_children() {
+async fn independent_trace_roots() {
     let (telemetry, _provider, exporter, meters, metric_export) = signals();
     let barrier = Arc::new(Barrier::new(2));
     let handler = post(move |body: Bytes| {
@@ -179,10 +179,10 @@ async fn overlapping_roots_keep_their_own_children() {
 }
 
 #[tokio::test]
-async fn cancellation_records_no_status() {
+async fn cancellation_has_no_status() {
     let (telemetry, _provider, exporter, _, _) = signals();
     let router = crate::wrap(
-        Router::new().route("/api/slow", get(|| std::future::pending::<StatusCode>())),
+        Router::new().route("/api/slow", get(std::future::pending::<StatusCode>)),
         telemetry,
     );
     assert!(
@@ -203,14 +203,22 @@ async fn cancellation_records_no_status() {
 }
 
 #[tokio::test]
-async fn browser_limits_apply_before_any_increment() {
+async fn browser_limits_before_counts() {
     let (telemetry, _provider, exporter, _, _) = signals();
     let router = crate::wrap(
-        browser::routes(telemetry.clone(), "https://example.test".into(), true),
+        browser::routes(
+            telemetry.clone(),
+            "https://example.test".into(),
+            browser::Reporting::Enabled,
+        ),
         telemetry.clone(),
     );
     let disabled = crate::wrap(
-        browser::routes(telemetry.clone(), "https://example.test".into(), false),
+        browser::routes(
+            telemetry.clone(),
+            "https://example.test".into(),
+            browser::Reporting::Disabled,
+        ),
         telemetry,
     );
     let valid = r#"{"version":1,"rows":[{"operation":"session","outcome":"started","count":1},{"operation":"sync_write","outcome":"ok","count":2}]}"#;
@@ -287,7 +295,7 @@ async fn browser_limits_apply_before_any_increment() {
 }
 
 #[tokio::test]
-async fn refinements_and_unknown_bodies_reach_trace() {
+async fn trace_unknown_bodies() {
     struct Unread(Option<u64>);
     impl http_body::Body for Unread {
         type Data = Bytes;
@@ -395,7 +403,7 @@ async fn refinements_and_unknown_bodies_reach_trace() {
 }
 
 #[test]
-fn sdk_warning_omits_event_fields_and_is_rate_limited() {
+fn rate_limit_sdk_warnings() {
     let subscriber = tracing_subscriber::fmt()
         .event_format(SdkWarning::default())
         .finish();
@@ -407,7 +415,7 @@ fn sdk_warning_omits_event_fields_and_is_rate_limited() {
 }
 
 #[test]
-fn export_defaults_have_a_local_endpoint_and_unknown_revision() {
+fn local_export_defaults() {
     assert_eq!(otlp_origin(None), "http://127.0.0.1:4318");
     assert_eq!(
         resource(None).get(&opentelemetry::Key::new("service.version")),
@@ -416,7 +424,7 @@ fn export_defaults_have_a_local_endpoint_and_unknown_revision() {
 }
 
 #[test]
-fn synchronous_phases_preserve_results_with_and_without_export() {
+fn preserve_phase_results() {
     fn work() -> u32 {
         7
     }

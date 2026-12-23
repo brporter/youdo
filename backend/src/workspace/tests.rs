@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn validates_workspace_and_rejects_dangling_lists() {
+fn reject_dangling_lists() {
     let mut value = json!({
         "groups": [],
         "lists": [{"id":"work","name":"Work","groupId":"","sort":"manual"}],
@@ -22,7 +22,7 @@ fn validates_workspace_and_rejects_dangling_lists() {
 }
 
 #[test]
-fn validation_checks_ids_relations_dates_and_nested_values() {
+fn validate_nested_records() {
     let grouped = json!({"groups":[{"id":"g","name":"Group"}],
         "lists":[{"id":"l","name":"List","groupId":"g","sort":"priority"}],
         "tasks":[{"id":"t","title":"one","listId":"l","due":"","selectedDate":"",
@@ -59,7 +59,7 @@ fn validation_checks_ids_relations_dates_and_nested_values() {
 }
 
 #[test]
-fn workspace_contract_matches_browser() {
+fn match_browser_contract() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/workspace-contract.json"
     ))

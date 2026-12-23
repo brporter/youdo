@@ -88,7 +88,7 @@ extension SyncFallbackTests {
         // A custom nonce cannot be represented by CryptoKit's combined format.
         let nonce = try AES.GCM.Nonce(data: Data(repeating: 1, count: 16))
         let box = try AES.GCM.seal(Data("record".utf8), using: key, nonce: nonce)
-        XCTAssertThrowsError(try GuestStore.combinedPayload(box)) { error in
+        XCTAssertThrowsError(try WorkspaceDatabase.combinedPayload(box)) { error in
             guard case WorkspaceError.storage = error else { return XCTFail("Unexpected error: \(error)") }
         }
     }

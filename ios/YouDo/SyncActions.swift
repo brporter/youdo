@@ -219,7 +219,7 @@ enum SyncActions {
             }
             // The server validates and inserts this partial workspace in one transaction.
             let uploadOperation = operation == listBundle ? "mergeBackup" : operation
-            let pieces = (payload.count + 1_048_575) / 1_048_576
+            let pieces = (payload.count + SyncUpload.partSize - 1) / SyncUpload.partSize
             return FrozenSyncRequest(method: "POST", segments: ["uploads"], body: payload,
                                      upload: SyncUpload(operation: uploadOperation, expectedHead: baseline.through, start: UUID(),
                                                         parts: (0..<pieces).map { _ in UUID() }))

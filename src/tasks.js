@@ -1,5 +1,4 @@
-import { appStorageKey } from './app-path.js';
-import { INBOX, validateWorkspace } from './validation.js';
+import { INBOX } from './validation.js';
 export { INBOX, isWorkspace } from './validation.js';
 
 export const views = [
@@ -12,43 +11,6 @@ export const views = [
 
 export function emptyWorkspace() {
   return { tasks: [], lists: [], groups: [] };
-}
-
-export function workspaceStorage(accountId) {
-  if (!accountId) {
-    const key = appStorageKey('youdo.workspace.guest.v1');
-    function read() {
-      const raw = localStorage.getItem(key);
-      return { workspace: raw === null ? emptyWorkspace() : validateWorkspace(JSON.parse(raw)) };
-    }
-
-    function write(workspace) {
-      validateWorkspace(workspace);
-      localStorage.setItem(key, JSON.stringify(workspace));
-    }
-
-    return { key, read, write };
-  }
-
-  // Account data lives in IndexedDB. Only stage guest imports here.
-  const key = appStorageKey('youdo.workspace.account.' + accountId);
-  const transferKey = key + '.guest-transfer';
-
-  function pendingTransfer() {
-    const raw = localStorage.getItem(transferKey);
-    return raw === null ? null : JSON.parse(raw);
-  }
-
-  function stageTransfer(workspace) {
-    if (pendingTransfer() || !Object.values(workspace).some(items => items.length)) return;
-    localStorage.setItem(transferKey, JSON.stringify({ id: newId(), workspace }));
-  }
-
-  function forgetTransfer() {
-    localStorage.removeItem(transferKey);
-  }
-
-  return { key, pendingTransfer, stageTransfer, forgetTransfer };
 }
 
 export function newId() {
@@ -124,16 +86,16 @@ export function visibleTasks(tasks, view, today, query) {
 
 export function matchingTasks(tasks, title) {
   const term = normalizeSearch(title);
-  if (!term) return [];
+  if (!term) { return []; }
 
   const exact = [];
   const prefix = [];
   const partial = [];
   for (const task of tasks) {
     const name = normalizeSearch(task.title);
-    if (name === term) exact.push(task);
-    else if (name.startsWith(term)) prefix.push(task);
-    else if (name.includes(term)) partial.push(task);
+    if (name === term) { exact.push(task); }
+    else if (name.startsWith(term)) { prefix.push(task); }
+    else if (name.includes(term)) { partial.push(task); }
   }
   return [...exact, ...prefix, ...partial];
 }
@@ -158,18 +120,18 @@ export function sortTasks(tasks, sort) {
     const date = task => (sort === 'date' ? task.due : scheduledDate(task)) || '9999-99-99';
     copy.sort((a, b) => date(a).localeCompare(date(b)));
   }
-  if (sort === 'priority') copy.sort((a, b) => Number(b.priority) - Number(a.priority));
-  if (sort === 'title') copy.sort((a, b) => a.title.localeCompare(b.title));
+  if (sort === 'priority') { copy.sort((a, b) => Number(b.priority) - Number(a.priority)); }
+  if (sort === 'title') { copy.sort((a, b) => a.title.localeCompare(b.title)); }
   return copy;
 }
 
 export function moveItem(items, id, direction, inScope) {
   const indices = items.flatMap((item, index) => inScope(item) ? [index] : []);
   const position = indices.findIndex(index => items[index].id === id);
-  if (position < 0) return items;
+  if (position < 0) { return items; }
   const from = indices[position];
   const to = indices[position + direction];
-  if (to === undefined) return items;
+  if (to === undefined) { return items; }
   const reordered = [...items];
   [reordered[from], reordered[to]] = [reordered[to], reordered[from]];
   return reordered;
@@ -180,16 +142,16 @@ export function taskSection(task) {
 }
 
 export function reorderListTask(workspace, listId, id, target) {
-  if (!workspace.lists.some(list => list.id === listId && list.sort === 'manual')) return workspace;
+  if (!workspace.lists.some(list => list.id === listId && list.sort === 'manual')) { return workspace; }
   const task = workspace.tasks.find(item => item.id === id && item.listId === listId);
-  if (!task || id === target) return workspace;
+  if (!task || id === target) { return workspace; }
 
   // Keep other lists and the opposite completion section in their existing slots.
   const inSection = item => taskSection(item) === taskSection(task);
   const ordered = workspace.tasks.filter(inSection);
   const from = ordered.indexOf(task);
   const to = typeof target === 'number' ? from + target : ordered.findIndex(item => item.id === target);
-  if (to < 0 || to >= ordered.length) return workspace;
+  if (to < 0 || to >= ordered.length) { return workspace; }
   ordered.splice(from, 1);
   ordered.splice(to, 0, task);
   let index = 0;
@@ -210,7 +172,7 @@ export function nextDue(task, finishedOn) {
     }
     return dateKey(date);
   }
-  if (task.repeat === 'daily') return plusDays(after, 1);
+  if (task.repeat === 'daily') { return plusDays(after, 1); }
   if (task.repeat === 'weekdays') {
     let day = plusDays(after, 1);
     while ([0, 6].includes(localDate(day).getDay())) day = plusDays(day, 1);
@@ -222,18 +184,26 @@ export function nextDue(task, finishedOn) {
 }
 
 function shiftedReminder(reminder, oldDue, newDue) {
-  if (reminder === null) return null;
+  if (reminder === null) { return null; }
   const days = (Date.parse(newDue) - Date.parse(oldDue)) / 86_400_000;
   const date = new Date(reminder);
   date.setDate(date.getDate() + days);
   return date.getTime();
 }
 
+export function openSuccessor(workspace, task) {
+  return workspace.tasks.find(item => item.id === task.successorId && item.completedAt == null);
+}
+
+export function toggleTask(workspace, task, now) {
+  return task.completedAt == null ? completeTask(workspace, task, now) : reopenTask(workspace, task);
+}
+
 export function completeTask(data, task, now) {
-  if (!task.repeat || !task.due) return updateTask(data, task.id, { completedAt: now });
+  if (!task.repeat || !task.due) { return updateTask(data, task.id, { completedAt: now }); }
 
   const due = nextDue(task, dateKey(new Date(now)));
-  if (due.length !== 10) return updateTask(data, task.id, { completedAt: now });
+  if (due.length !== 10) { return updateTask(data, task.id, { completedAt: now }); }
   const successor = createTask({
     title: task.title, listId: task.listId, due, priority: task.priority, notes: task.notes,
     repeat: task.repeat, anchorDay: task.anchorDay ?? localDate(task.due).getDate(),

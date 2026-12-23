@@ -12,7 +12,7 @@ final class WorkspaceActionTests: XCTestCase {
         defaults.set(id, forKey: key)
         defer {
             defaults.set(previous, forKey: key)
-            try? GuestStore.deleteAccount("ui-test-" + id)
+            try? WorkspaceDatabase.deleteAccount("ui-test-" + id)
         }
         let model = WorkspaceModel()
         model.configureAccount()

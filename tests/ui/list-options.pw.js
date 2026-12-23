@@ -11,13 +11,13 @@ for (const width of [390, 1440]) {
         lists: ['Home', 'Work'].map(name => ({ id: name, name, groupId: '', sort: 'manual' })) });
     await page.route('**/api/v2/shares', route => route.fulfill({ json: [] }));
     await page.goto('/');
-    if (width === 390) await page.getByRole('button', { name: 'Lists', exact: true }).click();
+    if (width === 390) { await page.getByRole('button', { name: 'Lists', exact: true }).click(); }
     const header = page.locator('.lists-heading').filter({ hasText: 'My lists' });
     await header.getByRole('button', { name: 'Manage lists and groups' }).click();
     const manager = page.getByRole('dialog', { name: 'Manage lists and groups' });
     await expect(manager).toBeVisible();
     await manager.getByRole('button', { name: 'Close dialog' }).click();
-    if (width === 390) await page.getByRole('button', { name: 'Lists', exact: true }).click();
+    if (width === 390) { await page.getByRole('button', { name: 'Lists', exact: true }).click(); }
     await page.getByRole('button', { name: 'Options for Work' }).click();
     await page.getByRole('button', { name: 'Options for Home' }).click();
     await expect(page.getByRole('button', { name: 'Options for Work' })).toHaveAttribute('aria-expanded', 'false');

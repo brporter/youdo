@@ -28,6 +28,8 @@
     ]
   },
   "cases": [
+    { "path": "/tasks/0/due", "value": "0000-01-10", "valid": false },
+    { "path": "/tasks/0/due", "value": "0001-01-10", "valid": true },
     {
       "path": "/tasks/0/title",
       "value": "\u0085",

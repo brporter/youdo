@@ -201,6 +201,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .max_connections(5)
         .connect(&env::var("DATABASE_URL")?)
         .await?;
+    sqlx::query(include_str!("preflight.sql"))
+        .execute(&pool)
+        .await?;
     sqlx::migrate!().run(&pool).await?;
     let mut args = env::args().skip(1);
     if let Some(group) = args.next() {
@@ -226,8 +229,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &web,
         SiteOptions {
             flags: auth::SiteFlags {
-                browser: telemetry.enabled()
-                    && env::var("YOUDO_BROWSER_TELEMETRY").as_deref() == Ok("1"),
+                browser: if telemetry.enabled()
+                    && env::var("YOUDO_BROWSER_TELEMETRY").as_deref() == Ok("1")
+                {
+                    telemetry::browser::Reporting::Enabled
+                } else {
+                    telemetry::browser::Reporting::Disabled
+                },
             },
             apple_app: env::var("YOUDO_IOS_APP_ID")
                 .ok()

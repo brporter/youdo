@@ -2,7 +2,7 @@ use super::*;
 use axum::{Json, Router, http::HeaderMap, routing::post};
 
 #[tokio::test]
-async fn providers_deliver_the_same_personal_invitation() {
+async fn consistent_invitations() {
     let sender = Some("info@getyoudo.com".to_owned());
     let key = Some("example-key".to_owned());
     assert!(Mailer::configured("unknown", sender.clone(), key.clone(), None).is_none());

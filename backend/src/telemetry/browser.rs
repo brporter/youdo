@@ -24,19 +24,26 @@ const ROW_LIMIT: usize = 90;
 const COUNT_LIMIT: u16 = 1000;
 const BATCH_LIMIT: u16 = 2000;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Reporting {
+    #[default]
+    Disabled,
+    Enabled,
+}
+
 #[derive(Clone)]
 struct Browser {
     telemetry: Telemetry,
     origin: String,
-    enabled: bool,
+    reporting: Reporting,
     bucket: Arc<Mutex<(Instant, f64)>>,
 }
 
-pub(crate) fn routes(telemetry: Telemetry, origin: String, enabled: bool) -> Router {
+pub(crate) fn routes(telemetry: Telemetry, origin: String, reporting: Reporting) -> Router {
     let state = Browser {
         telemetry,
         origin,
-        enabled,
+        reporting,
         bucket: Arc::new(Mutex::new((Instant::now(), REPORT_BURST))),
     };
     Router::new()
@@ -144,7 +151,12 @@ impl Browser {
 }
 
 async fn report(State(state): State<Browser>, req: Request) -> Response {
-    let Some(export) = state.telemetry.export.as_ref().filter(|_| state.enabled) else {
+    let Some(export) = state
+        .telemetry
+        .export
+        .as_ref()
+        .filter(|_| state.reporting == Reporting::Enabled)
+    else {
         return state.result("disabled", StatusCode::NOT_FOUND);
     };
     let headers = req.headers();

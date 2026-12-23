@@ -17,11 +17,20 @@ export function project(confirmed, actions) {
     const collections = Object.groupBy(action.changes, change => change.kind + 's');
     result = { ...result };
     for (const [collection, changes] of Object.entries(collections)) {
+      // Imports can contain thousands of additions. Preserve existing positions
+      // when an acknowledged import is still visible in the local queue.
+      if (action.operation?.type === 'transfer') {
+        const items = new Map(result[collection].map(item => [item.id, item]));
+        for (const change of changes) { items.set(change.id, change.desired); }
+        result[collection] = [...items.values()];
+        continue;
+      }
+
       const next = [...result[collection]];
       for (const change of changes) {
         const index = next.findIndex(item => item.id === change.id);
         if (change.desired === null) {
-          if (index >= 0) next.splice(index, 1);
+          if (index >= 0) { next.splice(index, 1); }
         } else if (index >= 0 && change.patch) {
           next[index] = { ...next[index], ...change.patch };
         } else if (index < 0) {
@@ -33,9 +42,10 @@ export function project(confirmed, actions) {
       }
       if (action.reorder?.collection === collection) {
         const positions = [];
+        const selected = new Set(action.reorder.ids);
         const ordered = new Map();
         next.forEach((item, index) => {
-          if (action.reorder.ids.includes(item.id)) { positions.push(index); ordered.set(item.id, item); }
+          if (selected.has(item.id)) { positions.push(index); ordered.set(item.id, item); }
         });
         const ids = action.reorder.ids.filter(id => ordered.has(id));
         positions.forEach((position, index) => { next[position] = ordered.get(ids[index]); });

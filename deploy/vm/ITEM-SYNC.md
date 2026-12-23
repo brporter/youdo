@@ -3,7 +3,9 @@
 Signed-in clients use Item Sync under `/api/v2`. Guests store data locally.
 
 For existing installations, stop all replicas and back up the database
-before upgrading. Startup drops retired documents without converting them.
+before upgrading. Startup refuses to drop unconverted workspaces. If it stops, keep the backup
+and use the previous release to complete conversion before trying again.
+This check runs before maintenance commands too.
 
 ## Recovery
 

@@ -82,6 +82,7 @@ fn text_present(text: &str) -> bool {
 fn valid_date(date: &str) -> bool {
     date.is_empty()
         || (date.len() == 10
+            && !date.starts_with("0000-")
             && NaiveDate::parse_from_str(date, "%Y-%m-%d")
                 .is_ok_and(|parsed| parsed.format("%Y-%m-%d").to_string() == date))
 }

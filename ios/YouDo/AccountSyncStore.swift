@@ -41,6 +41,7 @@ struct SyncAction: Codable, Sendable {
     var problem: String?
     var remote: SyncValue?
     var retries = 0
+    var networkAttempts: Int?
     var headRetries: Int?
     var expirationRetries: Int?
     var retryDate: Date?
@@ -108,6 +109,17 @@ struct SyncReplica: Sendable {
         var records = Dictionary(grouping: sorted, by: { $0.kind.collection }).mapValues { $0.compactMap(\.value) }
         func items(for kind: SyncKind) -> [SyncValue] { records[kind.collection] ?? [] }
         for action in actions {
+            // Append imports in one pass while keeping confirmed rows on replay.
+            if action.changes.allSatisfy({ $0.original == nil && $0.desired != nil && $0.afterId == nil }) {
+                for (kind, edits) in Dictionary(grouping: action.changes, by: { $0.kind }) {
+                    var known = Set(items(for: kind).compactMap { $0["id"].text })
+                    for edit in edits where known.insert(edit.id).inserted {
+                        if let value = edit.desired { records[kind.collection, default: []].append(value) }
+                    }
+                }
+                continue
+            }
+
             for edit in action.changes {
                 var items = items(for: edit.kind)
                 let index = items.firstIndex { $0["id"].text == edit.id }
@@ -127,7 +139,8 @@ struct SyncReplica: Sendable {
             if action.operation == "moveBefore", let edit = action.changes.first {
                 let ids = action.fields["order"]?.items.compactMap(\.text) ?? []
                 var items = items(for: edit.kind)
-                let slots = items.indices.filter { index in items[index]["id"].text.map(ids.contains) == true }
+                let selected = Set(ids)
+                let slots = items.indices.filter { index in items[index]["id"].text.map(selected.contains) == true }
                 let recordsByID = Dictionary(uniqueKeysWithValues: slots.compactMap { index in
                     items[index]["id"].text.map { ($0, items[index]) }
                 })
@@ -145,7 +158,7 @@ struct SyncReplica: Sendable {
 }
 
 struct AccountSyncStore: Sendable {
-    let backing: GuestStore
+    let backing: WorkspaceDatabase
     var scope = "personal"
 
     private enum Table: Int32 { case baseline, nodes, metadata, actions, staging, tombstones = 6 }
@@ -173,7 +186,7 @@ struct AccountSyncStore: Sendable {
     }
 
     func load() throws -> SyncReplica {
-        try transaction(write: false) { try load($0) }
+        try transaction(.read) { try load($0) }
     }
 
     private func load(_ db: OpaquePointer?) throws -> SyncReplica {
@@ -298,16 +311,24 @@ struct AccountSyncStore: Sendable {
     func install(_ final: SyncPage) throws {
         guard let cursor = final.cursor else { throw AccountError.invalidResponse }
         try transaction { db in
-            let data = try rows(db, .staging, as: Data.self)
-            guard data.count == final.pageIndex + 1 else { throw AccountError.invalidResponse }
+            // Page payloads can be large. Decode one at a time inside this transaction.
+            let count = try statement(db, "SELECT count(*) FROM account_sync WHERE scope=? AND category=?") { stmt in
+                try bindScope(stmt, .staging)
+                guard try step(stmt) else { throw WorkspaceError.storage }
+                return Int(sqlite3_column_int64(stmt, 0))
+            }
+            guard count == final.pageIndex + 1 else { throw AccountError.invalidResponse }
             if final.mode == "snapshot" {
                 try delete(db, .nodes)
                 try delete(db, .metadata)
                 try delete(db, .tombstones)
             }
-            for raw in data {
+            for index in 0..<count {
+                guard let raw = try rows(db, .staging, as: Data.self, sequence: index).first else {
+                    throw AccountError.invalidResponse
+                }
                 let page = try JSONDecoder().decode(SyncPage.self, from: raw)
-                guard page.readId == final.readId else { throw AccountError.invalidResponse }
+                guard page.pageIndex == index, page.readId == final.readId else { throw AccountError.invalidResponse }
                 for row in page.changes {
                     if row.deleted {
                         try delete(db, .nodes, row.key)
@@ -323,7 +344,7 @@ struct AccountSyncStore: Sendable {
                 for item in page.metadata { try put(db, .metadata, Self.metadataKey(item), item) }
             }
             let baseline = SyncBaseline(generation: final.generation, cursor: cursor, through: final.through)
-            if final.mode == "snapshot" && scope == "personal" {
+            if scope == "personal" {
                 let confirmed = try SyncReplica(baseline: baseline, nodes: rows(db, .nodes, as: SyncRow.self),
                                                 metadata: rows(db, .metadata, as: SyncValue.self), actions: [])
                 _ = try confirmed.workspace()
@@ -361,9 +382,11 @@ struct AccountSyncStore: Sendable {
         return action
     }
 
-    private func transaction<T>(write: Bool = true, _ work: (OpaquePointer?) throws -> T) throws -> T {
+    private enum Access { case read, write }
+
+    private func transaction<T>(_ access: Access = .write, _ work: (OpaquePointer?) throws -> T) throws -> T {
         try backing.withDatabase { db in
-            try execute(db, write ? "BEGIN IMMEDIATE" : "BEGIN")
+            try execute(db, access == .write ? "BEGIN IMMEDIATE" : "BEGIN")
             do {
                 let value = try work(db)
                 try execute(db, "COMMIT")
@@ -396,7 +419,7 @@ struct AccountSyncStore: Sendable {
         let key = digest(id)
         let data = try JSONEncoder().encode(value)
         let box = try AES.GCM.seal(data, using: backing.key, authenticating: context(table, key))
-        let payload = try GuestStore.combinedPayload(box)
+        let payload = try WorkspaceDatabase.combinedPayload(box)
         try statement(db, """
             INSERT INTO account_sync(scope,category,lookup,sequence,payload) VALUES(?,?,?,?,?)
             ON CONFLICT(scope,category,lookup) DO UPDATE SET sequence=excluded.sequence,payload=excluded.payload
@@ -418,9 +441,15 @@ struct AccountSyncStore: Sendable {
         }
     }
 
-    private func rows<T: Decodable>(_ db: OpaquePointer?, _ table: Table, as type: T.Type) throws -> [T] {
-        try statement(db, "SELECT lookup,payload FROM account_sync WHERE scope=? AND category=? ORDER BY sequence,lookup") { stmt in
+    private func rows<T: Decodable>(_ db: OpaquePointer?, _ table: Table, as type: T.Type,
+                                    sequence: Int? = nil) throws -> [T] {
+        let filter = sequence == nil ? "" : " AND sequence=?"
+        let sql = "SELECT lookup,payload FROM account_sync WHERE scope=? AND category=?" + filter
+        return try statement(db, sql + " ORDER BY sequence,lookup") { stmt in
             try bindScope(stmt, table)
+            if let sequence {
+                guard sqlite3_bind_int64(stmt, 3, Int64(sequence)) == SQLITE_OK else { throw WorkspaceError.storage }
+            }
             var found = [T]()
             while try step(stmt) {
                 guard let key = sqlite3_column_blob(stmt, 0), let bytes = sqlite3_column_blob(stmt, 1) else { throw WorkspaceError.storage }

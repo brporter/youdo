@@ -10,6 +10,7 @@ mod protocol;
 mod read;
 mod recurrence;
 mod repository;
+pub(crate) use repository::normalized_catalog;
 mod uploads;
 mod write;
 
@@ -406,18 +407,6 @@ async fn catalog(
         Ok(response)
     })
     .await
-}
-
-pub(crate) async fn normalized_catalog(
-    db: &mut PgConnection,
-    actor: i64,
-) -> std::result::Result<Vec<Value>, sqlx::Error> {
-    telemetry::fetch("db.share.catalog", sqlx::query_scalar("SELECT jsonb_build_object('id',s.id::text,'listId',s.list_id,
-        'name',l.value->>'name','sort',l.value->>'sort','owned',s.owner_id=$1,
-        'email',CASE WHEN s.owner_id=$1 THEN s.email END,'pending',s.recipient_id IS NULL)
-        FROM list_shares s JOIN workspace_lists l ON (l.owner_id,l.id)=(s.owner_id,s.list_id)
-        WHERE (s.owner_id=$1 OR s.recipient_id=$1) AND (s.recipient_id IS NOT NULL OR s.expires_at>now())
-        ORDER BY s.id").bind(actor).fetch_all(db)).await
 }
 
 #[cfg(test)]
