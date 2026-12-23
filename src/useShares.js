@@ -38,7 +38,7 @@ export async function shareRequest(account, path, method, body) {
 }
 
 export function useShares(account) {
-  const [shares, setShares] = useState([]);
+  const [shares, setShares] = useState(null);
   const [error, setError] = useState('');
   const sequence = useRef(0);
   const catalog = useRef({ etag: null, grants: [] });
@@ -76,7 +76,7 @@ export function useShares(account) {
     window.addEventListener('focus', refresh);
     return () => { sequence.current++; unwatch(); window.removeEventListener('focus', refresh); };
   }, [account, refresh]);
-  return { shares, refresh, error: error?.message, requestId: error?.requestId };
+  return { shares: shares ?? [], ready: shares !== null, refresh, error: error?.message, requestId: error?.requestId };
 }
 
 export function clearInvitation() {

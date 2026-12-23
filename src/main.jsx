@@ -3,6 +3,7 @@ import { pendingDeletion } from './deletion';
 import { useReminders } from './useReminders';
 import { interaction } from './telemetry.js';
 import { afterEdit } from './edit-result.js';
+import { useListView } from './useListView.js';
 import { useSession } from './useSession.js';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { InvitationDialog, pendingInvitation, SharedTasks, SharingDialog, useShares } from './sharing';
@@ -126,9 +127,12 @@ function App({ storage, session }) {
     status: itemState?.status ?? { kind: 'checking' }, conflict: itemState?.conflict,
     retry: () => itemRunner.current?.wake(), resolve: choice => itemRunner.current?.resolve(choice, itemState.conflict),
   } : { status: { kind: 'local' } };
-  const [view, setView] = useState('today');
   const [invitation, setInvitation] = useState(pendingInvitation);
   const sharing = useShares(session.sharing && session.account?.id);
+  const [view, setView] = useListView(storage.key, data.lists, {
+    ready: !session.account || itemState?.ready,
+    sharing: session.sharing && session.account ? sharing : null,
+  });
   const sharedView = view.startsWith('shared:');
   const received = sharing.shares.find(share => !share.owned && 'shared:' + share.id === view);
   const ownedShares = sharing.shares.filter(share => share.owned && share.listId === view);
@@ -301,11 +305,6 @@ function App({ storage, session }) {
       setFailure(previous => previous?.location === 'reminder' ? null : previous);
     } catch { setFailure({ location: 'reminder', message: 'Reminder status could not be saved. YouDo will retry.' }); }
   }, [clock, data, session.account]);
-
-  useEffect(() => {
-    if (activeList || activeView || view === 'search' || sharedView) { return; }
-    setView(INBOX);
-  }, [activeList, activeView, view, sharedView]);
 
   useLayoutEffect(() => {
     const action = afterRender.current;

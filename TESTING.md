@@ -91,6 +91,10 @@ Vitest requires 100% line and function coverage. Open `coverage/index.html`.
 Playwright builds the site and runs Chromium against port 4175
 (`vitest.config.js:5-9`, `playwright.config.js:4-10`).
 
+Select a list, refresh the tab and confirm the same list opens. Select
+another list in a second tab and refresh both. Each tab should keep its
+own selection (`src/useListView.js:6-36`).
+
 ## Rust checks
 
 Run `cargo test --locked --manifest-path backend/Cargo.toml` for the default
@@ -122,8 +126,12 @@ coverage before running UI tests (`scripts/test-ios.sh:18-35`). It requires
 Open [YouDo.xcodeproj](ios/YouDo.xcodeproj) for manual testing. Keep signing
 enabled for Keychain access. Choose **Use on this device**, add a task to
 Today, quit and reopen. Verify it appears once in Inbox
-(`ios/YouDoUITests/WorkspaceTests.swift:55-78`). The guest store encrypts
+(`ios/YouDoUITests/WorkspaceTests.swift:55-79`). The guest store encrypts
 the task data (`ios/YouDo/GuestStore.swift:53-62`).
+
+Select Inbox, quit and reopen the app. Confirm it opens Inbox
+(`ios/YouDoUITests/WorkspaceTests.swift:82-98`). Repeat with a custom list.
+Search should leave the last list intact.
 
 Debug starts without an account server. Release defaults to
 `https://getyoudo.com` (`ios/YouDo/WorkspaceModel.swift:52-74`).

@@ -214,6 +214,48 @@ extension WorkspaceActionTests {
         }
     }
 
+    func testGuestPreferences() throws {
+        try withGuest { first in
+            let key = first.guestStartKey
+            let list = first.listPreference
+            defer { list.clear() }
+            list.save("upcoming")
+            try withGuest { second in
+                XCTAssertNotEqual(second.guestStartKey, key)
+                XCTAssertNil(second.listPreference.read())
+            }
+            XCTAssertEqual(first.listPreference.read(), "upcoming")
+        }
+    }
+
+    func testRestoreList() {
+        let first = ListPreference(scope: UUID().uuidString)
+        let second = ListPreference(scope: UUID().uuidString)
+        defer {
+            first.clear()
+            second.clear()
+        }
+        let list = TaskList(name: "Home")
+        let workspace = Workspace(lists: [list])
+        let navigation = WorkspaceNavigation(selection: "today")
+        navigation.restoreList(first, workspace: workspace)
+        navigation.selected = list.id
+        navigation.selected = nil
+        navigation.selected = "search"
+        navigation.restoreList(first, workspace: nil)
+        XCTAssertEqual(navigation.selected, "today")
+        navigation.restoreList(second, workspace: workspace)
+        XCTAssertEqual(navigation.selected, "today")
+        navigation.selected = "priority"
+
+        navigation.restoreList(first, workspace: workspace)
+        XCTAssertEqual(navigation.selected, list.id)
+        navigation.restoreList(second, workspace: workspace)
+        XCTAssertEqual(navigation.selected, "priority")
+        navigation.restoreList(first, workspace: Workspace())
+        XCTAssertEqual(navigation.selected, "inbox")
+    }
+
     func testWorkspaceNavigation() throws {
         try withGuest { model in
             let notifications = ReminderDelegate()

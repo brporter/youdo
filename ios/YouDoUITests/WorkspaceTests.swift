@@ -16,7 +16,7 @@ final class WorkspaceTests: XCTestCase {
     @MainActor
     func testGuestAccountControls() {
         let app = XCUIApplication()
-        app.launchArguments = ["-YouDoUITestStore", UUID().uuidString, "-guestWorkspaceEnabled", "NO"]
+        app.launchArguments = ["-YouDoUITestStore", UUID().uuidString]
         app.launch()
         let start = app.buttons["Use on this device"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
@@ -57,7 +57,8 @@ final class WorkspaceTests: XCTestCase {
         app.launchArguments = ["-YouDoUITestStore", UUID().uuidString]
         app.launch()
         let start = app.buttons["Use on this device"]
-        if start.exists { start.tap() }
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
         let title = "Coffee \(UUID().uuidString.prefix(8))"
         let field = app.textFields["Add a task"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
@@ -76,5 +77,23 @@ final class WorkspaceTests: XCTestCase {
         app.buttons[title].tap()
         XCTAssertTrue(app.navigationBars["Task details"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars.buttons["Sign in"].exists)
+    }
+
+    @MainActor
+    func testListRelaunch() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-YouDoUITestStore", UUID().uuidString]
+        app.launch()
+        let start = app.buttons["Use on this device"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 10))
+        openLists(app)
+        app.buttons["Inbox"].tap()
+        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 10))
     }
 }
