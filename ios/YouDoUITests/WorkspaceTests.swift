@@ -24,9 +24,12 @@ final class WorkspaceTests: XCTestCase {
         start.tap()
         let bars = app.navigationBars
         let signIn = bars.buttons["Sign in"]
+        // On iPhone Duo, settings appears in a side toolbar.
+        let settings = app.buttons["Data settings"]
+
         XCTAssertTrue(bars["Today"].waitForExistence(timeout: 10))
         guard signIn.exists else { return XCTFail("Missing sign-in action on Today") }
-        XCTAssertFalse(bars.buttons["Data settings"].exists)
+        XCTAssertFalse(settings.exists)
         signIn.tap()
         XCTAssertTrue(bars["Sign in"].waitForExistence(timeout: 5))
         bars.buttons["Cancel"].tap()
@@ -36,7 +39,8 @@ final class WorkspaceTests: XCTestCase {
         bars.buttons["Done"].tap()
         openLists(app)
         XCTAssertTrue(signIn.exists)
-        bars.buttons["Data settings"].tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
         XCTAssertTrue(bars["Data settings"].waitForExistence(timeout: 5))
         XCTAssertTrue(signIn.exists)
         XCTAssertFalse(app.buttons["Sign out"].exists)
@@ -44,7 +48,7 @@ final class WorkspaceTests: XCTestCase {
         app.buttons["Inbox"].tap()
         XCTAssertTrue(bars["Inbox"].waitForExistence(timeout: 5))
         XCTAssertTrue(signIn.exists)
-        XCTAssertFalse(bars.buttons["Data settings"].exists)
+        XCTAssertFalse(settings.exists)
     }
 
     @MainActor
