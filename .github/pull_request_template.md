@@ -2,9 +2,8 @@ Responsible: Full Name (@login)
 
 ## Changes
 
-Describe the change and its impact. You may explain how you used AI tools.
-The person named above is responsible for the change and its review.
+Describe the outcome and its impact. The person above owns the change and review.
 
 ## Verification
 
-List commands, results and any remaining failures.
+List the checks you ran, their results and any remaining failures.

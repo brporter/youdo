@@ -1,39 +1,74 @@
-# Item Sync
+# Item sync operations
 
-Signed-in clients use Item Sync under `/api/v2`. Guests store data locally.
+## Summary
 
-For existing installations, stop all replicas and back up the database
-before upgrading. Startup refuses to drop unconverted workspaces. If it stops, keep the backup
-and use the previous release to complete conversion before trying again.
-This check runs before maintenance commands too.
+Protect existing workspaces during upgrades, reset sync after a restore
+and check that edits reach other devices. Signed-in clients use
+[the item API](../../docs/history/item-level-updates.md). Guests keep data locally.
+
+## Upgrade checks
+
+Stop every app replica and [back up PostgreSQL](README.md#backups-and-updates).
+Startup checks for unclaimed shared data and account documents that still
+need conversion before it runs migrations or maintenance commands
+(`backend/src/preflight.sql:1-20`, `backend/src/main.rs:204-215`).
+
+If the check fails, keep traffic blocked and preserve the backup. Use a
+conversion-capable release on a copy first. Confirm account and shared
+data before upgrading the original. This release drops legacy documents
+and has no conversion command (`backend/migrations/0010_item_sync_only.sql:9-13,27`).
 
 ## Recovery
 
-After restoring to a different recovery point, block traffic and run these
-commands to invalidate old cursors, frozen reads and unfinished uploads.
+After restoring an earlier backup, keep traffic blocked. From the VM
+Compose directory, start the database and run each command only after
+the previous one succeeds. Include your usual Compose overrides.
 
 ```sh
-docker compose run --rm app sync maintenance
-docker compose run --rm app sync reset-generations
-docker compose run --rm app sync resume
+sudo docker compose up -d --wait db
+sudo docker compose run --rm app sync maintenance
+sudo docker compose run --rm app sync reset-generations
+sudo docker compose run --rm app sync resume
 ```
 
-Clients fetch a new snapshot and hold edits from earlier generations for
-review. Omit raw URLs and query strings from proxy logs to protect cursors
-and page tokens.
+The reset requires maintenance mode. It changes every workspace generation
+and clears saved reads and unfinished uploads (`backend/src/sync/bulk.rs:133-170`).
+Restart the app and run the [startup checks](README.md#startup). Clients
+need fresh snapshots. Review pending edits from before the restore.
+Keep raw URLs and query strings out of proxy logs to protect page tokens
+and cursors.
+
+## Live updates
+
+Allow a persistent PostgreSQL session for each server’s `LISTEN` connection.
+The server opens it on first subscription (`backend/src/sync/live.rs:48-64`).
+
+Forward WebSocket upgrades at `/api/v2/live`. Preserve `Origin`, cookies
+and `Sec-WebSocket-Protocol` for browsers and `Authorization` and
+`X-YouDo-Account` for native clients (`backend/src/sync/live.rs:29-45`).
+Allow more than 25 seconds of idle time on the socket and `GET /api/v2/wait`.
+Preserve the developer prefix in public URLs when using a tunnel.
+
+1. Open one account in two browser profiles. Add a task in one.
+   The other should receive `changed` and fetch the update.
+2. Block the socket and repeat. A pending wait returns `200` on change
+   or `204` after 25 idle seconds. The server closes sockets after five
+   minutes to prompt another session check (`backend/src/sync/live.rs:8-9,98-115,130-149`).
+3. Check periodic refresh. The browser schedules checks every minute
+   after socket messages and every ten seconds during fallback
+   (`src/sync/live.js:8-9,56-89`).
 
 ## Tests and measurements
 
-Run the integration tests on a disposable PostgreSQL 17 instance with a
-role that can create databases.
+Set `DATABASE_URL` to a disposable PostgreSQL 17 database with permission
+to create databases. Run `./scripts/rehearse-item-sync.sh`. This runs
+sync tests serially, including ignored tests (`scripts/rehearse-item-sync.sh:1-5`).
 
-```sh
-DATABASE_URL=postgres://localhost/youdo_test ./scripts/rehearse-item-sync.sh
-```
-
-For local benchmarks, set `YOUDO_BENCH_URL`, `YOUDO_BENCH_ACCOUNT` and
-`YOUDO_BENCH_TOKEN`. Use a different empty test account for each run.
-The script imports a workspace and measures 100 edits after 20 warm-ups.
+For each benchmark, supply a fresh empty account on a loopback server.
+Set `YOUDO_BENCH_URL`, `YOUDO_BENCH_ACCOUNT` and a native session token in
+`YOUDO_BENCH_TOKEN`. The arguments specify lists and tasks per list.
+The script measures 100 edits after 20 warm-ups
+(`scripts/item-sync-benchmark.mjs:6-21,79-100`).
 
 ```sh
 node scripts/item-sync-benchmark.mjs 10 10
@@ -41,22 +76,5 @@ node scripts/item-sync-benchmark.mjs 100 100
 node scripts/item-sync-benchmark.mjs 1 10000
 ```
 
-`YOUDO_SYNC_METRICS=1` emits request counts and duration buckets by route
-without record identifiers or request contents.
-
-## Live updates
-
-Migration 0011 enables Item Sync change signals. Each server
-uses one PostgreSQL connection for LISTEN after the first subscription. Keep
-that connection on the same database session. Transaction pooling breaks LISTEN.
-
-Forward WebSocket upgrades at `/api/v2/live`. Preserve Origin, cookies and
-Sec-WebSocket-Protocol for browsers and Authorization and X-YouDo-Account for
-native clients. Allow more than 25 seconds of idle time for the socket and
-`GET /api/v2/wait`. Both paths use the configured developer prefix.
-
-To check delivery, open one account in two separate browser profiles. Add a
-task in one profile. The other should receive `changed` and fetch the update.
-Block the socket and repeat. A pending wait should return 200 on change or
-204 after 25 idle seconds. The socket reconnects at least every five minutes
-to recheck sign-in. Clients also reconcile periodically to recover missed signals.
+Set `YOUDO_SYNC_METRICS=1` for request counts and duration buckets on
+standard error (`backend/src/sync/metrics.rs:21-46,71-82`).

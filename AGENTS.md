@@ -1,3 +1,10 @@
+# Repository guidelines
+
+## Summary
+
+Keep changes focused, document current behavior and verify each pull
+request before merging.
+
 ## Coding, Comment, and Commit Style
 - When writing something intended for human consumption, (comment, commit message, reply to prompt) use as few words as possible. Pick every word meticulously to reduce the volume to a strict minimum. Be down to the point. Less is more.
 
@@ -76,8 +83,8 @@ or operating instructions into the relevant project documentation.
 Start from current main on a feature branch. Every change requires a PR.
 Use the requesting human’s name and GitHub account in the body, for example
 `Responsible: Bryan Porter (@brporter)`. The named person owns the decisions,
-review and impact of the change. The PR description may explain which AI
-tools were used and how. Reserve authorship, signatures and sign-off for
+review and impact of the change. The PR description may explain how you used AI
+tools. Reserve authorship, signatures and sign-off for
 people. Keep tool names out of the title and commit attribution.
 
 PRs must build the container, pass all unit tests and cover 100% of executable
@@ -88,4 +95,7 @@ run `node scripts/verify-ios.mjs` on a trusted Mac. Follow the
 [local verification guide](docs/local-verification.md).
 Closing an unmerged PR does not publish anything.
 
-After a verified PR merges into main, CI publishes `ghcr.io/brporter/youdo` with the merge SHA and `latest` tags. Use the digest in the workflow summary for a reproducible release.
+After a verified pull request merges into main, CI publishes
+`ghcr.io/brporter/youdo` with the merge commit tag. CI updates `latest`
+only if main still points to that commit. Use the digest in the workflow
+summary for a reproducible release (`.github/workflows/image.yml:40-55`).
