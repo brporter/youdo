@@ -233,7 +233,9 @@ final class WorkspaceModel {
             open()
             refreshReminders()
         }
-        try WorkspaceDatabase.deleteAccount(cacheAccount(saved.account, origin: service.origin))
+        let scope = cacheAccount(saved.account, origin: service.origin)
+        try WorkspaceDatabase.deleteAccount(scope)
+        ListPreference(scope: scope).clear()
         try entry.clear()
         hasDeletionRequest = false
         deletionMessage = result.appleRevoked == false
@@ -624,6 +626,15 @@ final class WorkspaceModel {
         return false
     }
 
+    // Give each test workspace a writable onboarding preference across launches.
+    var guestStartKey: String {
+        let key = "guestWorkspaceEnabled"
+        guard let testGuestAccount else { return key }
+        return key + "." + testGuestAccount
+    }
+
+    var listPreference: ListPreference { ListPreference(scope: testGuestAccount ?? reminderScope) }
+
     var reminderScope: String {
         if let credential, let origin = accountService?.origin {
             return cacheAccount(credential.account.id, origin: origin)
@@ -745,4 +756,16 @@ final class WorkspaceModel {
             catch { self.error = "Couldn’t schedule a reminder. Check notification settings." }
         }
     }
+}
+
+struct ListPreference {
+    private let key: String
+
+    init(scope: String) {
+        key = "selectedList." + scope
+    }
+
+    func read() -> String? { UserDefaults.standard.string(forKey: key) }
+    func save(_ id: String) { UserDefaults.standard.set(id, forKey: key) }
+    func clear() { UserDefaults.standard.removeObject(forKey: key) }
 }

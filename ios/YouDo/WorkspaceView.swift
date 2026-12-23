@@ -4,11 +4,12 @@ import UserNotifications
 
 struct WorkspaceView: View {
     let notifications: ReminderDelegate
-    @AppStorage("guestWorkspaceEnabled") private var started = false
+    @AppStorage private var started: Bool
     @State private var navigation: WorkspaceNavigation
     @State private var model: WorkspaceModel
 
     init(notifications: ReminderDelegate, model: WorkspaceModel = WorkspaceModel(), selection: String = "today") {
+        _started = AppStorage(wrappedValue: false, model.guestStartKey)
         _navigation = State(initialValue: WorkspaceNavigation(selection: selection))
         self.notifications = notifications
         _model = State(initialValue: model)
@@ -22,7 +23,14 @@ struct WorkspaceView: View {
 @MainActor @Observable
 final class WorkspaceNavigation {
     var compactColumn: NavigationSplitViewColumn = .detail
-    var selected: String?
+    private var preference: ListPreference?
+    var selected: String? {
+        didSet {
+            // Returning to the sidebar or searching keeps the last list.
+            guard let selected, selected != "search" else { return }
+            preference?.save(selected)
+        }
+    }
     var taskID: String?
     var title = ""
     var due = Date()
@@ -34,6 +42,18 @@ final class WorkspaceNavigation {
 
     init(selection: String) {
         selected = selection
+    }
+
+    func restoreList(_ preference: ListPreference, workspace: Workspace?) {
+        self.preference = nil
+        selected = Builtin.today.id
+        guard let workspace else { return }
+
+        self.preference = preference
+        guard let id = preference.read() else { return }
+
+        let available = Builtin(rawValue: id) != nil || workspace.lists.contains { $0.id == id }
+        selected = available ? id : Builtin.inbox.id
     }
 }
 
@@ -182,8 +202,8 @@ struct WorkspaceContent: View {
             if phase == .active { model.now = Date(); model.refreshReminders(); model.scheduleSync() }
         }
         .onChange(of: model.signedIn, accountChanged)
+        .onChange(of: model.workspace != nil, initial: true, workspaceChanged)
         .onChange(of: notifications.destination, openReminderIfReady)
-        .onChange(of: model.workspace != nil, openReminderIfReady)
         .overlay {
             if phase != .active { Rectangle().fill(.background).ignoresSafeArea().accessibilityHidden(true) }
         }
@@ -236,7 +256,12 @@ struct WorkspaceContent: View {
         navigation.showSuggestions = false
         navigation.showDataSettings = model.methods?.suggested == true
         navigation.taskID = nil
-        navigation.selected = "today"
+        workspaceChanged()
+    }
+
+    private func workspaceChanged() {
+        navigation.restoreList(model.listPreference, workspace: model.workspace)
+        openReminderIfReady()
     }
 
     func openReminderIfReady() {
