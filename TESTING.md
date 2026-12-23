@@ -96,7 +96,7 @@ Playwright builds the site and runs Chromium against port 4175
 Run `cargo test --locked --manifest-path backend/Cargo.toml` for the default
 suite. To include database tests, export `DATABASE_URL` for a disposable
 PostgreSQL 17 instance with permission to create databases. Keep loopback
-available for sign-in tests. Match `.github/workflows/verify.yml:80-89`.
+available for sign-in tests. Match `.github/workflows/verify.yml:83-92`.
 
 ```sh
 rustup toolchain install 1.99.1 --profile minimal --component llvm-tools-preview,rustfmt,clippy
@@ -112,16 +112,17 @@ and [telemetry](docs/telemetry.md) for export checks.
 
 ## iPhone and iPad
 
-Select Xcode with an available iPhone simulator. CI uses Xcode 27.1
-(`.github/workflows/verify.yml:92-99`). Run `bash scripts/test-ios.sh`
+Select Xcode with an available iPhone simulator. For a pull request, run
+[local verification](docs/local-verification.md) on the pushed commit.
+For development, run `bash scripts/test-ios.sh`
 or pass a simulator UDID as the first argument. The script checks unit
-coverage before running UI tests (`scripts/test-ios.sh:18-34`). It requires
+coverage before running UI tests (`scripts/test-ios.sh:18-35`). It requires
 100% line coverage across app Swift files (`scripts/check-ios-coverage.py:6-29`).
 
 Open [YouDo.xcodeproj](ios/YouDo.xcodeproj) for manual testing. Keep signing
 enabled for Keychain access. Choose **Use on this device**, add a task to
 Today, quit and reopen. Verify it appears once in Inbox
-(`ios/YouDoUITests/WorkspaceTests.swift:51-74`). The guest store encrypts
+(`ios/YouDoUITests/WorkspaceTests.swift:55-78`). The guest store encrypts
 the task data (`ios/YouDo/GuestStore.swift:53-62`).
 
 Debug starts without an account server. Release defaults to
@@ -141,5 +142,6 @@ docker build --platform linux/amd64 -t youdo:release .
 bash scripts/smoke-image.sh youdo:release
 ```
 
-Wait for **Verify** before merging. It requires attribution, container,
-application and iOS checks (`.github/workflows/verify.yml:101-110`).
+Wait for **Verify** before merging. GitHub checks commit signatures,
+attribution, the container, the application and the signed iOS receipt
+(`.github/workflows/verify.yml:43-60,94-117`).

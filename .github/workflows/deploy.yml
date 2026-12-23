@@ -16,8 +16,13 @@ jobs:
       pull-requests: read
       checks: read
     steps:
-      - uses: actions/github-script@v8
+      - uses: actions/checkout@v7.0.1
         with:
+          persist-credentials: false
+      - uses: actions/github-script@v8
+        id: merged
+        with:
+          result-encoding: string
           script: |
             const {data} = await github.rest.repos.listPullRequestsAssociatedWithCommit({
               ...context.repo, commit_sha: context.sha
@@ -31,6 +36,12 @@ jobs:
             if (!checks.check_runs.some(run => run.app?.slug === 'github-actions' && run.conclusion === 'success')) {
               throw Error('Missing successful Verify check on the merged PR head.')
             }
+            return pr.head.sha
+      - name: Verify signed test receipt
+        env:
+          IOS_SIGNERS: ${{ vars.IOS_SIGNERS }}
+          PR_HEAD: ${{ steps.merged.outputs.result }}
+        run: bash scripts/check-ios-receipt.sh "$PR_HEAD"
   publish:
     needs: merge
     permissions:

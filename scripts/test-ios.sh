@@ -20,7 +20,8 @@ import json, sys
 devices = json.load(sys.stdin)["devices"]
 print(next(d["udid"] for runtime in sorted(devices, reverse=True)
            if ".iOS-" in runtime for d in devices[runtime] if d["name"].startswith("iPhone")))')}
-results=$(mktemp -d)/YouDo.xcresult
+directory=${YOUDO_IOS_RESULTS:-$(mktemp -d)}
+results="$directory/YouDo.xcresult"
 xcodebuild test -project ios/YouDo.xcodeproj -scheme YouDo \
   -destination "platform=iOS Simulator,id=$device" -only-testing:YouDoTests \
   -enableCodeCoverage YES -parallel-testing-enabled NO -resultBundlePath "$results"
@@ -31,4 +32,4 @@ xcrun xccov view --report --json "$results" | python3 scripts/check-ios-coverage
 # Launch the app separately to keep UI automation out of unit coverage.
 xcodebuild test -project ios/YouDo.xcodeproj -scheme YouDo \
   -destination "platform=iOS Simulator,id=$device" -only-testing:YouDoUITests \
-  -parallel-testing-enabled NO
+  -parallel-testing-enabled NO -resultBundlePath "$directory/YouDoUI.xcresult"

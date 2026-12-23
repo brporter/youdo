@@ -14,6 +14,7 @@ and export a backup. Anyone with the file can read the tasks and notes.
 ## Development
 
 - [Run and test YouDo](TESTING.md) with PostgreSQL, Rust and Node, or use Xcode for iOS.
+- [Sign commits and report iOS results](docs/local-verification.md) before review.
 - [Configure sign-in](docs/sign-in.md) to test accounts across devices.
 - [Review the mobile design](docs/history/ios-app.md) and [remaining release work](docs/todo/ios-release.md).
 

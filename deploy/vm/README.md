@@ -9,7 +9,8 @@ running installations unchanged.
 ## Release image
 
 After a verified pull request merges into main, **Publish** checks the
-merge and builds the image (`.github/workflows/deploy.yml:1-41`, `.github/workflows/image.yml:15-22`).
+merge and signed iOS receipt before building the image
+(`.github/workflows/deploy.yml:1-52`, `.github/workflows/image.yml:15-22`).
 Use `ghcr.io/brporter/youdo@sha256:…` with the digest from the workflow
 summary. CI tags the merge commit and updates `latest` only if main still
 points to it (`.github/workflows/image.yml:40-64`).
