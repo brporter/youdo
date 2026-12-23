@@ -1,3 +1,4 @@
+## Coding, Comment, and Commit Style
 - When writing something intended for human consumption, (comment, commit message, reply to prompt) use as few words as possible. Pick every word meticulously to reduce the volume to a strict minimum. Be down to the point. Less is more.
 
 - Avoid superlatives and praise. Stop telling me I am absolutely right. Give me the cold hard truth.
@@ -38,7 +39,26 @@ Rule 7: Use the body to explain what and why vs. how. Assume the code explains t
 
 - If the prompt indicates that a bug is being fixed, don't write the fix right away. First write the test. Observe it failing. Then write the fix. And observe the test passing.
 
-## Project plans
+## Documentation Style
+
+- Include an “Executive Summary” section in every permanent document or
+  plan. State the outcome the document or plan aims to achieve.
+- Always write in active voice and plain English. Avoid jargon.
+- Keep section titles and subtitles short. Name the topic directly.
+  Examples include “Provider Differences” and “Provider Trust”.
+- Refer to other sections by title or describe their topic. Never use
+  section identifiers such as `D1` in cross-references.
+- Place code references beside the explanation they support. Include the
+  file path and line numbers. Never collect code references at the end
+  of the document.
+- Never use an em-dash
+
+### Temporary documentation
+
+Store temporary documentation and design explanations in `.tmp/` at the
+project root.
+
+### Project plans
 
 Store plans and ideas intended for implementation as Markdown files in
 `docs/todo/`. Treat everything in that folder as unimplemented. When you
