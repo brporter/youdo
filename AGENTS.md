@@ -40,6 +40,8 @@ Rule 7: Use the body to explain what and why vs. how. Assume the code explains t
 
 ## Documentation style
 
+- Include an “Executive Summary” section in every permanent document or
+  plan. State the outcome the document or plan aims to achieve.
 - Always write in active voice and plain English. Avoid jargon.
 - Keep section titles and subtitles short. Name the topic directly.
   Examples include “Provider Differences” and “Provider Trust”.
