@@ -16,10 +16,13 @@ jobs:
       pull-requests: read
       checks: read
     steps:
-      - uses: actions/github-script@v8
-        env:
-          IOS_CHECK_APP_ID: ${{ vars.IOS_CHECK_APP_ID }}
+      - uses: actions/checkout@v7.0.1
         with:
+          persist-credentials: false
+      - uses: actions/github-script@v8
+        id: merged
+        with:
+          result-encoding: string
           script: |
             const {data} = await github.rest.repos.listPullRequestsAssociatedWithCommit({
               ...context.repo, commit_sha: context.sha
@@ -27,25 +30,18 @@ jobs:
             const pr = data.find(p => p.merged_at && p.base.ref === 'main' &&
               p.base.repo.full_name === process.env.GITHUB_REPOSITORY && p.merge_commit_sha === context.sha)
             if (!pr) { throw Error('Only a merged main PR can publish images.') }
-            const iosApp = Number(process.env.IOS_CHECK_APP_ID)
-            if (!Number.isSafeInteger(iosApp) || iosApp <= 0) {
-              throw Error('Configure IOS_CHECK_APP_ID before publishing.')
+            const {data: checks} = await github.rest.checks.listForRef({
+              ...context.repo, ref: pr.head.sha, check_name: 'Verify', filter: 'latest'
+            })
+            if (!checks.check_runs.some(run => run.app?.slug === 'github-actions' && run.conclusion === 'success')) {
+              throw Error('Missing successful Verify check on the merged PR head.')
             }
-            // Require the latest result from each trusted source for this exact PR head.
-            async function requireCheck(name, appId) {
-              const {data} = await github.rest.checks.listForRef({
-                ...context.repo, ref: pr.head.sha, check_name: name,
-                app_id: appId, filter: 'latest', per_page: 1
-              })
-              const run = data.check_runs[0]
-              if (run?.app?.id !== appId || run.head_sha !== pr.head.sha ||
-                  run.name !== name || run.conclusion !== 'success') {
-                throw Error('Missing successful ' + name + ' check on the merged PR head.')
-              }
-            }
-            const githubActions = 15368
-            await requireCheck('Verify', githubActions)
-            await requireCheck('Local iOS', iosApp)
+            return pr.head.sha
+      - name: Verify signed test receipt
+        env:
+          IOS_SIGNERS: ${{ vars.IOS_SIGNERS }}
+          PR_HEAD: ${{ steps.merged.outputs.result }}
+        run: bash scripts/check-ios-receipt.sh "$PR_HEAD"
   publish:
     needs: merge
     permissions:

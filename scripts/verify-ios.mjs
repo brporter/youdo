@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startCheck } from './ios-check.mjs';
 
 function run(command, ...args) {
   return execFileSync(command, args, { encoding: 'utf8' }).trim();
@@ -39,10 +38,14 @@ function testCommit(sha) {
     const unit = readResults(directory, 'YouDo');
     const ui = readResults(directory, 'YouDoUI');
     const { modelName, osVersion } = ui.devicesAndConfigurations[0].device;
+    const xcode = run('xcodebuild', '-version').split('\n')[0];
     return [
-      run('xcodebuild', '-version'), `${modelName}, iOS ${osVersion}`,
-      `${unit.passedTests} unit tests, ${ui.passedTests} UI tests, 100% executable line coverage.`,
-    ].join('\n\n');
+      'YouDo iOS verification v1',
+      xcode, `${modelName}, iOS ${osVersion}`,
+      `Unit tests: ${unit.passedTests} passed`,
+      `UI tests: ${ui.passedTests} passed`,
+      'Executable line coverage: 100%',
+    ].join('\n');
   } finally {
     run('git', 'worktree', 'remove', checkout);
     rmSync(directory, { recursive: true });
@@ -56,14 +59,17 @@ if (process.argv.length !== (local ? 3 : 2)) {
 }
 
 console.log('Testing commit', sha);
-const finish = local ? null : await startCheck(sha, Number(process.env.IOS_CHECK_APP_ID));
-let summary;
-try {
-  summary = testCommit(sha);
-} catch (error) {
-  await finish?.('failure', 'Local verification failed. Review the Mac test log.');
-  throw error;
-}
-
+const summary = testCommit(sha);
 console.log(summary);
-await finish?.('success', summary);
+
+if (!local) {
+  // Sign the tag and its target together. Never replace another tester's receipt.
+  const tag = 'youdo-ios/' + sha;
+  const remote = run('git', 'ls-remote', '--heads', 'origin');
+  if (!remote.split('\n').some(line => line.startsWith(sha + '\t'))) {
+    throw new Error('Push the commit to a branch on origin before reporting.');
+  }
+
+  run('git', '-c', 'gpg.format=ssh', 'tag', '-s', '-m', summary, tag, sha);
+  run('git', 'push', 'origin', 'refs/tags/' + tag);
+}

@@ -159,7 +159,8 @@ The server integration tests cover OTLP export and failures. Run
 ## Pull request coverage
 
 GitHub runs **Verify** for commit signatures, attribution, container checks,
-browser tests and Rust tests (`.github/workflows/verify.yml:43-60,78-118`).
+browser tests, Rust tests and the signed iOS receipt
+(`.github/workflows/verify.yml:43-60,78-117`).
 Run the [local iOS check](docs/local-verification.md) on the latest commit
 before merging. Both checks must pass. Use `bash scripts/test-ios.sh` for
 local development without reporting to GitHub (`scripts/test-ios.sh:18-35`).
