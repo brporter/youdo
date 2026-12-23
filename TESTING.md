@@ -91,6 +91,10 @@ Vitest requires 100% line and function coverage. Open `coverage/index.html`.
 Playwright builds the site and runs Chromium against port 4175
 (`vitest.config.js:5-9`, `playwright.config.js:4-10`).
 
+Select a list, refresh the tab and confirm the same list opens. Select
+another list in a second tab and refresh both. Each tab should keep its
+own selection (`src/useListView.js:6-36`).
+
 ## Rust checks
 
 Run `cargo test --locked --manifest-path backend/Cargo.toml` for the default

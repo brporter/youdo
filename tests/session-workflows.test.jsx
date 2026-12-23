@@ -260,3 +260,37 @@ test('deletion requires identity confirmation and clears only the deleted accoun
   expect(data().tasks[0].title).toBe('Local');
   expect(button('Sign In')).toBeTruthy();
 });
+
+test('guest selection survives refresh, stays private and falls back when deleted', async () => {
+  guest.write({ ...emptyWorkspace(), lists: [list('work', 'Work')] });
+  await start();
+  click('Work');
+  cleanup();
+  render(<Root />);
+  await screen.findByRole('heading', { name: 'Work' });
+  cleanup();
+
+  fetch.mockImplementationOnce(async () => Response.json({ account: { id: '7' }, providers: [] }));
+  server.workspace = data();
+  await start();
+  cleanup();
+
+  guest.write(emptyWorkspace());
+  render(<Root />);
+  await screen.findByRole('heading', { name: 'Inbox' });
+  cleanup();
+  render(<Root />);
+  await screen.findByRole('heading', { name: 'Inbox' });
+});
+
+test('blocked tab storage still allows navigation', async () => {
+  vi.stubGlobal('sessionStorage', {
+    getItem() { throw Error('blocked'); },
+    setItem() { throw Error('blocked'); },
+    removeItem() { throw Error('blocked'); },
+  });
+  await start();
+  click('Inbox');
+  expect(screen.getByRole('heading', { name: 'Inbox' })).toBeTruthy();
+  vi.unstubAllGlobals();
+});

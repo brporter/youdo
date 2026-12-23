@@ -160,3 +160,24 @@ test('a temporary catalog failure is shown and cleared on retry', async () => {
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByRole('button',{name:'Household (shared list)'})).toBeTruthy();
 });
+
+test('refresh restores a shared list only while access remains', async () => {
+  replica();
+  let grants = [received];
+  vi.stubGlobal('fetch', vi.fn(async url => {
+    if (url === '/api/session') {
+      return Response.json({ sharing: true, account: { id: '2' }, providers: [] });
+    }
+    return Response.json(grants);
+  }));
+  render(<Root />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Household (shared list)' }));
+  cleanup();
+  render(<Root />);
+  await screen.findByRole('heading', { name: 'Household' });
+  cleanup();
+
+  grants = [];
+  render(<Root />);
+  await screen.findByRole('heading', { name: 'Inbox' });
+});
