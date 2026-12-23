@@ -45,6 +45,9 @@ jobs:
               ...context.repo, pull_number: pr.number, per_page: 100
             })
             if (commits.length !== pr.commits) { throw Error('Cannot verify every commit. Split this PR.') }
+            if (commits.some(c => !c.commit.verification?.verified)) {
+              throw Error('Sign every commit with a key GitHub verifies.')
+            }
             const disallowed = /codex|claude|copilot|co-authored-by:.*\[bot\]|generated (with|by).*\bai\b/i
             const text = [pr.title, pr.user.login, ...commits.flatMap(c =>
               [c.commit.message, c.author?.login, c.commit.author?.name, c.commit.author?.email])]
@@ -88,22 +91,27 @@ jobs:
           cargo +1.99.1 llvm-cov --locked --manifest-path backend/Cargo.toml --summary-only \
             --ignore-filename-regex '/(tests/|tests\.rs$|flow_tests\.rs$)' --fail-under-lines 100 -- --include-ignored
 
-
-  ios:
-    runs-on: xcode-27
-    timeout-minutes: 45
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@v5
-      - run: bash scripts/test-ios.sh
-
   verify:
     name: Verify
     runs-on: ubuntu-latest
     if: always()
-    needs: [attribution, container, application, ios]
+    needs: [attribution, container, application]
     steps:
+      - name: Confirm GitHub requires the local check
+        uses: actions/github-script@v8
+        env:
+          IOS_CHECK_APP_ID: ${{ vars.IOS_CHECK_APP_ID }}
+        with:
+          script: |
+            const appId = Number(process.env.IOS_CHECK_APP_ID)
+            const rules = await github.paginate('GET /repos/{owner}/{repo}/rules/branches/{branch}', {
+              ...context.repo, branch: 'main', per_page: 100
+            })
+            const required = rules.flatMap(rule => rule.parameters?.required_status_checks ?? [])
+            if (!Number.isSafeInteger(appId) || appId <= 0 ||
+                !required.some(check => check.context === 'Local iOS' && check.integration_id === appId)) {
+              throw Error('Require Local iOS from the configured GitHub App on main.')
+            }
       - name: Require every check to pass
         env:
           RESULTS: ${{ toJSON(needs) }}

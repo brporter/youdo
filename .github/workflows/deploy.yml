@@ -17,6 +17,8 @@ jobs:
       checks: read
     steps:
       - uses: actions/github-script@v8
+        env:
+          IOS_CHECK_APP_ID: ${{ vars.IOS_CHECK_APP_ID }}
         with:
           script: |
             const {data} = await github.rest.repos.listPullRequestsAssociatedWithCommit({
@@ -25,12 +27,25 @@ jobs:
             const pr = data.find(p => p.merged_at && p.base.ref === 'main' &&
               p.base.repo.full_name === process.env.GITHUB_REPOSITORY && p.merge_commit_sha === context.sha)
             if (!pr) { throw Error('Only a merged main PR can publish images.') }
-            const {data: checks} = await github.rest.checks.listForRef({
-              ...context.repo, ref: pr.head.sha, check_name: 'Verify', filter: 'latest'
-            })
-            if (!checks.check_runs.some(run => run.app?.slug === 'github-actions' && run.conclusion === 'success')) {
-              throw Error('Missing successful Verify check on the merged PR head.')
+            const iosApp = Number(process.env.IOS_CHECK_APP_ID)
+            if (!Number.isSafeInteger(iosApp) || iosApp <= 0) {
+              throw Error('Configure IOS_CHECK_APP_ID before publishing.')
             }
+            // Require the latest result from each trusted source for this exact PR head.
+            async function requireCheck(name, appId) {
+              const {data} = await github.rest.checks.listForRef({
+                ...context.repo, ref: pr.head.sha, check_name: name,
+                app_id: appId, filter: 'latest', per_page: 1
+              })
+              const run = data.check_runs[0]
+              if (run?.app?.id !== appId || run.head_sha !== pr.head.sha ||
+                  run.name !== name || run.conclusion !== 'success') {
+                throw Error('Missing successful ' + name + ' check on the merged PR head.')
+              }
+            }
+            const githubActions = 15368
+            await requireCheck('Verify', githubActions)
+            await requireCheck('Local iOS', iosApp)
   publish:
     needs: merge
     permissions:
