@@ -5,6 +5,22 @@
 Keep changes focused, document current behavior and verify each pull
 request before merging.
 
+## SOLID principles
+
+Strictly follow all five SOLID principles when designing, writing and
+reviewing code.
+
+1. **Single responsibility**. Give each module one reason to change.
+2. **Open/closed**. Design modules so new behavior can extend them
+   without changing existing code.
+3. **Liskov substitution**. Ensure any subtype can replace its base type
+   while preserving the behavior callers rely on.
+4. **Interface segregation**. Keep interfaces focused so callers depend
+   only on the operations they use.
+5. **Dependency inversion**. Make high-level policy and low-level details
+   depend on abstractions. Keep those abstractions independent of the
+   implementation details.
+
 ## Coding, Comment, and Commit Style
 - When writing something intended for human consumption, (comment, commit message, reply to prompt) use as few words as possible. Pick every word meticulously to reduce the volume to a strict minimum. Be down to the point. Less is more.
 
