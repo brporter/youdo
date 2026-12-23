@@ -158,9 +158,9 @@ The server integration tests cover OTLP export and failures. Run
 
 ## Pull request coverage
 
-The Verify check requires every browser, Rust and native app line to be covered.
-Run `npm run coverage` and `npm run test:ui` with the browser dependencies
-installed. Use the Rust command in `.github/workflows/verify.yml` with a disposable
-PostgreSQL database. With Xcode selected, run `bash scripts/test-ios.sh` or
-supply a simulator UDID. The script runs unit tests, checks line coverage, then runs YouDoUITests. Coverage includes every
-app Swift file against the Xcode coverage report.
+GitHub runs **Verify** for commit signatures, attribution, container checks,
+browser tests, Rust tests and the signed iOS receipt
+(`.github/workflows/verify.yml:43-60,78-117`).
+Run the [local iOS check](docs/local-verification.md) on the latest commit
+before merging. Both checks must pass. Use `bash scripts/test-ios.sh` for
+local development without reporting to GitHub (`scripts/test-ios.sh:18-35`).

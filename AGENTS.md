@@ -25,6 +25,10 @@
 
 - Always use {}, even on a one-line "if" statement.
 
+Sign every commit, including merge commits. Use a signing key that GitHub
+verifies for your account. Never bypass signing. A sign-off line alone
+does not sign a commit.
+
 When you write a commit message, follow these 7 rules:
 Rule 1: Separate the subject line from the body with a single blank line.
 Rule 2: Limit the subject line to 50 characters (72 is the absolute hard limit).
@@ -41,8 +45,10 @@ Rule 7: Use the body to explain what and why vs. how. Assume the code explains t
 
 ## Documentation Style
 
-- Include an “Executive Summary” section in every permanent document or
-  plan. State the outcome the document or plan aims to achieve.
+- Include a “Summary” section only in document artifacts, including
+  written plans. State the intended outcome.
+- Omit “Summary” sections from pull requests, wikis, code comments and
+  all other non-document artifacts.
 - Always write in active voice and plain English. Avoid jargon.
 - Keep section titles and subtitles short. Name the topic directly.
   Examples include “Provider Differences” and “Provider Trust”.
@@ -76,7 +82,10 @@ people. Keep tool names out of the title and commit attribution.
 
 PRs must build the container, pass all unit tests and cover 100% of executable
 production lines. Add tests for missed paths. Never lower a threshold or
-exclude handwritten code to make CI pass. Wait for **Verify** before merging.
+exclude handwritten code to make CI pass. Before merging, require
+both **Verify** and **Local iOS** on the latest commit. After each push,
+run `node scripts/verify-ios.mjs` on a trusted Mac. Follow the
+[local verification guide](docs/local-verification.md).
 Closing an unmerged PR does not publish anything.
 
 After a verified PR merges into main, CI publishes `ghcr.io/brporter/youdo` with the merge SHA and `latest` tags. Use the digest in the workflow summary for a reproducible release.

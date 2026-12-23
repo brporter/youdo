@@ -45,6 +45,9 @@ jobs:
               ...context.repo, pull_number: pr.number, per_page: 100
             })
             if (commits.length !== pr.commits) { throw Error('Cannot verify every commit. Split this PR.') }
+            if (commits.some(c => !c.commit.verification?.verified)) {
+              throw Error('Sign every commit with a key GitHub verifies.')
+            }
             const disallowed = /codex|claude|copilot|co-authored-by:.*\[bot\]|generated (with|by).*\bai\b/i
             const text = [pr.title, pr.user.login, ...commits.flatMap(c =>
               [c.commit.message, c.author?.login, c.commit.author?.name, c.commit.author?.email])]
@@ -88,15 +91,19 @@ jobs:
           cargo +1.99.1 llvm-cov --locked --manifest-path backend/Cargo.toml --summary-only \
             --ignore-filename-regex '/(tests/|tests\.rs$|flow_tests\.rs$)' --fail-under-lines 100 -- --include-ignored
 
-
   ios:
-    runs-on: xcode-27
-    timeout-minutes: 45
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    name: Local iOS
+    needs: [application, container]
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - run: bash scripts/test-ios.sh
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify signed test receipt
+        env:
+          IOS_SIGNERS: ${{ vars.IOS_SIGNERS }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/check-ios-receipt.sh "$PR_HEAD"
 
   verify:
     name: Verify
