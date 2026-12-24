@@ -84,6 +84,7 @@
 			buildPhases = (
 				A10000000000000000000007 /* Sources */,
 				B10000000000000000000007 /* Frameworks */,
+				A10000000000000000000008 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -171,6 +172,16 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A10000000000000000000008 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		A10000000000000000000007 /* Sources */ = {
