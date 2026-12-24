@@ -60,13 +60,16 @@ final class WorkspaceNavigation {
 struct SignInButton: View {
     let model: WorkspaceModel
     var title: LocalizedStringKey = "Sign in"
+    var maxWidth: CGFloat?
     @State private var presented = false
 
     var body: some View {
         if !model.signedIn {
-            Button(title, action: show)
-                .disabled(model.accountBusy)
-                .sheet(isPresented: $presented, content: chooser)
+            Button(action: show) {
+                Text(title).frame(maxWidth: maxWidth)
+            }
+            .disabled(model.accountBusy)
+            .sheet(isPresented: $presented, content: chooser)
         }
     }
 
@@ -141,10 +144,12 @@ struct WorkspaceContent: View {
                     }
                 } actions: {
                     VStack(spacing: 16) {
-                        Button("Use on this device", action: useDevice)
-                            .buttonStyle(.borderedProminent)
+                        Button(action: useDevice) {
+                            Text("Use on this device").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
 
-                        SignInButton(model: model, title: "Sign-in for cross-device syncing")
+                        SignInButton(model: model, title: "Sign-in for cross-device syncing", maxWidth: .infinity)
                             .buttonStyle(.bordered)
 
                         Text("Signing in lets you access your lists from the app and the web!\nLearn more at [https://getyoudo.com](https://getyoudo.com)")
@@ -153,6 +158,8 @@ struct WorkspaceContent: View {
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .controlSize(.large)
+                    .buttonBorderShape(.capsule)
                     .padding(.top, 12)
                     .frame(maxWidth: 360)
                 }

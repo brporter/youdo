@@ -22,6 +22,10 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         let sync = app.buttons["Sign-in for cross-device syncing"]
         XCTAssertTrue(sync.exists)
+        XCTAssertEqual(start.frame.width, sync.frame.width, accuracy: 1)
+        XCTAssertEqual(start.frame.height, sync.frame.height, accuracy: 1)
+        XCTAssertEqual(start.frame.midX, sync.frame.midX, accuracy: 1)
+
         let explanation = NSPredicate(format: "label CONTAINS %@", "Signing in lets you access your lists from the app and the web!")
         XCTAssertTrue(app.staticTexts.matching(explanation).firstMatch.exists)
 
