@@ -145,7 +145,9 @@ struct WorkspaceContent: View {
                 } actions: {
                     VStack(spacing: 16) {
                         Button(action: useDevice) {
-                            Text("Use on this device").frame(maxWidth: .infinity)
+                            Text("Use on this device")
+                                .foregroundStyle(Color(uiColor: .systemBackground))
+                                .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
 

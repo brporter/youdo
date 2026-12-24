@@ -7,7 +7,11 @@ struct YouDoApp: App {
     @UIApplicationDelegateAdaptor(ReminderDelegate.self) private var notifications
 
     var body: some Scene {
-        WindowGroup { WorkspaceView(notifications: notifications, model: notifications.model).onOpenURL(perform: AppClient.handle).tint(Color(red: 0.08, green: 0.37, blue: 0.35)) }
+        WindowGroup {
+            WorkspaceView(notifications: notifications, model: notifications.model)
+                .onOpenURL(perform: AppClient.handle)
+                .tint(Color(.actionTint))
+        }
     }
 }
 
