@@ -1,0 +1,21 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "extended-srgb:1.00000,0.60000,0.00000,1.00000",
+      "extended-srgb:1.00000,0.22500,0.03000,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "name": "Completed note",
+      "layers": [
+        { "image-name": "Note.svg", "name": "Note with checkmark cutout" },
+        { "image-name": "Fold.svg", "name": "Folded corner" }
+      ],
+      "shadow": { "kind": "neutral", "opacity": 0.45 },
+      "specular": true,
+      "translucency": { "enabled": true, "value": 0.18 }
+    }
+  ],
+  "supported-platforms": { "squares": ["iOS"] }
+}
