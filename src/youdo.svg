@@ -1,12 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="orange" x1="0" y1="0" x2=".4" y2="1">
+    <linearGradient id="orange" x1="0" y1="0" x2="0" y2="1">
       <stop stop-color="#ff9900"/>
       <stop offset="1" stop-color="#ff3908"/>
     </linearGradient>
+    <filter id="shadow" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#602000" flood-opacity=".32"/>
+    </filter>
   </defs>
   <rect width="1024" height="1024" rx="228" fill="url(#orange)"/>
-  <path fill="#fff" fill-rule="evenodd"
-        d="M280 192H744Q832 192 832 280V624Q832 648 806 648H716Q648 648 648 716V806Q648 832 624 832H280Q192 832 192 744V280Q192 192 280 192Z M343 528L441 626C456 641 481 641 496 625L683 428C719 390 664 337 628 375L468 543L397 474C361 438 306 491 343 528Z"/>
-  <path fill="#ffd09e" d="M624 832Q648 832 648 806V716Q648 648 716 648H806Q832 648 832 624Q832 647 812 667L667 812Q647 832 624 832Z"/>
+  <path filter="url(#shadow)" fill="#ffdab0" fill-rule="evenodd" d="M280 220H744Q832 220 832 308V772Q832 860 744 860H280Q192 860 192 772V308Q192 220 280 220Z M343 528L441 626C456 641 481 641 496 625L683 428C719 390 664 337 628 375L468 543L397 474C361 438 306 491 343 528Z"/>
+  <path filter="url(#shadow)" fill="#fff0d9" fill-rule="evenodd" d="M280 220H744Q832 220 832 308V744Q832 832 744 832H280Q192 832 192 744V308Q192 220 280 220Z M343 528L441 626C456 641 481 641 496 625L683 428C719 390 664 337 628 375L468 543L397 474C361 438 306 491 343 528Z"/>
+  <path filter="url(#shadow)" fill="#ffffff" fill-rule="evenodd" d="M280 220H744Q832 220 832 308V596Q832 620 806 620H706Q648 620 648 678V778Q648 804 624 804H280Q192 804 192 716V308Q192 220 280 220Z M343 528L441 626C456 641 481 641 496 625L683 428C719 390 664 337 628 375L468 543L397 474C361 438 306 491 343 528Z"/>
+  <path filter="url(#shadow)" fill="#ffd09e" fill-rule="evenodd" d="M624 804Q648 804 648 778V678Q648 620 706 620H806Q832 620 832 596Q832 619 812 639L667 784Q647 804 624 804Z"/>
 </svg>

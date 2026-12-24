@@ -133,7 +133,11 @@ struct WorkspaceContent: View {
         Group {
             if !started && !model.signedIn {
                 ContentUnavailableView {
-                    Label("Welcome to YouDo", systemImage: "checkmark.square")
+                    Label {
+                        Text("Welcome to YouDo")
+                    } icon: {
+                        Image("YouDoLogo").resizable().frame(width: 64, height: 64)
+                    }
                 } description: {
                     Text(model.accountService == nil
                          ? "Keep your tasks on this device."
