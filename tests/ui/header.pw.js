@@ -44,6 +44,9 @@ test('guest sign-in shares the Suggestions row', async ({ page }) => {
 async function measureWorkspace(page, signedIn, width, view) {
   const account = page.getByRole('button', { name: signedIn ? 'Sign Out' : 'Sign In', exact: true });
   const brand = page.locator('.brand span');
+  await expect(page.locator('.brand img')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.brand img')).toHaveJSProperty('complete', true);
+  expect(await page.locator('.brand img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
   await expect(brand).toHaveText('YouDo');
   await expect(brand).toBeInViewport({ ratio: 1 });
   await expect(account).toBeInViewport({ ratio: 1 });

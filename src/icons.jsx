@@ -1,7 +1,6 @@
 const icons = {
   grip: <path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" strokeWidth="3.5"/>,
   cloud: <path d="M7 18h11a4 4 0 0 0 .2-8 6 6 0 0 0-11.3-1.1A4.6 4.6 0 0 0 7 18z"/>,
-  logo: <><rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" stroke="none"/><path d="m7.5 12 3 3 6-6" stroke="white" strokeWidth="2.2"/></>,
   sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></>,
   inbox: <><path d="M4 5h16l2 9v5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-5z"/><path d="M2 14h6l2 3h4l2-3h6"/></>,
   calendar: <><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></>,

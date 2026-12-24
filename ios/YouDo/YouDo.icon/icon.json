@@ -1,0 +1,76 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "extended-srgb:1.00000,0.60000,0.00000,1.00000",
+      "extended-srgb:1.00000,0.22500,0.03000,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "hidden": false,
+          "image-name": "Note.svg",
+          "name": "Note with checkmark cutout"
+        },
+        {
+          "image-name": "Fold.svg",
+          "name": "Folded corner"
+        }
+      ],
+      "name": "Top note",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.68
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.18
+      }
+    },
+    {
+      "layers": [
+        {
+          "hidden": false,
+          "image-name": "Middle.svg",
+          "name": "Note with checkmark cutout"
+        }
+      ],
+      "name": "Middle sheet",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.68
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.18
+      }
+    },
+    {
+      "layers": [
+        {
+          "hidden": false,
+          "image-name": "Back.svg",
+          "name": "Note with checkmark cutout"
+        }
+      ],
+      "name": "Back sheet",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.42
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.18
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "iOS"
+    ]
+  }
+}

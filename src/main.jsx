@@ -1,3 +1,4 @@
+import logo from './youdo.svg';
 import { guestStorage } from './workspaceStorage.js';
 import { pendingDeletion } from './deletion';
 import { useReminders } from './useReminders';
@@ -526,7 +527,7 @@ function App({ storage, session }) {
   }}>
     <header className="workspace-header">
       <button className="button secondary lists-toggle" onClick={() => setDrawer(true)}><Icon name="list" size={17} />Lists</button>
-      <div className="brand"><Icon name="logo" size={34} /><span>YouDo</span></div>
+      <div className="brand"><img src={logo} width="34" height="34" alt="" /><span>YouDo</span></div>
     </header>
     <aside className="sidebar"><Sidebar {...sidebarProps} /></aside>
     <div className="list-column">

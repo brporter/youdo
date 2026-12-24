@@ -20,9 +20,22 @@ final class WorkspaceTests: XCTestCase {
         app.launch()
         let start = app.buttons["Use on this device"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["Sign in"].exists)
-        start.tap()
+        let sync = app.buttons["Sign-in for cross-device syncing"]
+        XCTAssertTrue(sync.exists)
+        XCTAssertEqual(start.frame.width, sync.frame.width, accuracy: 1)
+        XCTAssertEqual(start.frame.height, sync.frame.height, accuracy: 1)
+        XCTAssertEqual(start.frame.midX, sync.frame.midX, accuracy: 1)
+
+        let explanation = NSPredicate(format: "label CONTAINS %@", "Signing in lets you access your lists from the app and the web!")
+        XCTAssertTrue(app.staticTexts.matching(explanation).firstMatch.exists)
+
         let bars = app.navigationBars
+        sync.tap()
+        XCTAssertTrue(bars["Sign in"].waitForExistence(timeout: 5))
+        bars.buttons["Cancel"].tap()
+        XCTAssertTrue(bars["Sign in"].waitForNonExistence(timeout: 5))
+
+        start.tap()
         let signIn = bars.buttons["Sign in"]
         // On iPhone Duo, settings appears in a side toolbar.
         let settings = app.buttons["Data settings"]

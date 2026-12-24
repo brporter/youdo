@@ -312,6 +312,7 @@
 				DEVELOPMENT_TEAM = HKZTL8G4EG;
 				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = YouDo;
 				INFOPLIST_FILE = Background.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "You Do";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
@@ -332,6 +333,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = HKZTL8G4EG;
 				GENERATE_INFOPLIST_FILE = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = YouDo;
 				INFOPLIST_FILE = Background.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "You Do";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
