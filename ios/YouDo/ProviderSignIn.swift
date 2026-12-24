@@ -97,11 +97,42 @@ struct AppClient: Decodable {
 
 }
 
+struct ProviderButton: View {
+    static let height: CGFloat = 44
+    static let radius: CGFloat = 8
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            // Reserve equal space on both sides so the title stays centered.
+            Text("Sign in with " + label)
+                .font(.body.weight(.medium))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 44)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: Self.height)
+                .overlay(alignment: .leading) {
+                    Image(label).resizable().scaledToFit()
+                        .frame(width: 20, height: 20)
+                        .padding(.leading, 12)
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(Color(white: 0.2))
+                .background(.white, in: RoundedRectangle(cornerRadius: Self.radius))
+                .overlay(RoundedRectangle(cornerRadius: Self.radius).strokeBorder(.gray, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct AppleSignInButton: UIViewRepresentable {
     let action: () -> Void
 
     func makeUIView(context: Context) -> ASAuthorizationAppleIDButton {
-        let button = ASAuthorizationAppleIDButton(type: .continue, style: .black)
+        let button = ASAuthorizationAppleIDButton(type: .signIn, style: .whiteOutline)
+        button.cornerRadius = ProviderButton.radius
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return button
     }

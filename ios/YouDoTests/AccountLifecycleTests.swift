@@ -190,6 +190,21 @@ final class AccountLifecycleTests: XCTestCase {
         return host
     }
 
+    func testProviderButtons() async throws {
+        try await fixture("ok") { model, _ in
+            await model.loadProviders()
+            XCTAssertEqual(model.options?.providers, ["apple", "google", "microsoft"])
+            for name in ["Google", "Microsoft"] {
+                XCTAssertNotNil(UIImage(named: name), "Missing sign-in logo for " + name)
+            }
+
+            let buttons = render(SignInOptions(model: model))
+            let size = buttons.sizeThatFits(in: CGSize(width: 320, height: 600))
+            XCTAssertEqual(size.width, 320, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(size.height, 3 * 44)
+        }
+    }
+
     func testAccountControls() async throws {
         let guest = WorkspaceModel()
         guest.accountIssue = "Sign-in unavailable"

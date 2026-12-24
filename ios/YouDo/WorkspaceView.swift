@@ -103,13 +103,16 @@ struct SignInOptions: View {
             Text("Sign-in is unavailable. Set YouDoAccountOrigin in the Xcode scheme to connect to a server.")
         } else if let options = model.options {
             if options.providers.isEmpty { Text("No sign-in methods are available.") }
-            ForEach(options.providers, id: \.self) { name in
-                if name == "apple" {
-                    AppleSignInButton(action: signIn(name)).frame(height: 44)
-                } else if let label = ProviderOptions.labels[name] {
-                    Button("Continue with " + label, action: signIn(name))
+            VStack(spacing: 12) {
+                ForEach(options.providers, id: \.self) { name in
+                    if name == "apple" {
+                        AppleSignInButton(action: signIn(name)).frame(height: ProviderButton.height)
+                    } else if let label = ProviderOptions.labels[name] {
+                        ProviderButton(label: label, action: signIn(name))
+                    }
                 }
             }
+            .frame(maxWidth: 360)
         } else {
             Button("Load sign-in options", action: reloadProviders)
         }
