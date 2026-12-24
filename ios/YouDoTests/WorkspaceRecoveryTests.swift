@@ -123,6 +123,8 @@ extension WorkspaceRecoveryTests {
             let guest = WorkspaceModel()
             guest.configureAccount { _ in service }
             guest.accountIssue = "Try signing in again"
+            XCTAssertNil(guest.options)
+            _ = SignInOptions(model: guest).body
             renderAccount(guest, started: false)
             XCTAssertFalse(guest.signedIn)
         }

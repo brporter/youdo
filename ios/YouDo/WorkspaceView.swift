@@ -59,11 +59,12 @@ final class WorkspaceNavigation {
 
 struct SignInButton: View {
     let model: WorkspaceModel
+    var title: LocalizedStringKey = "Sign in"
     @State private var presented = false
 
     var body: some View {
         if !model.signedIn {
-            Button("Sign in", action: show)
+            Button(title, action: show)
                 .disabled(model.accountBusy)
                 .sheet(isPresented: $presented, content: chooser)
         }
@@ -138,18 +139,23 @@ struct WorkspaceContent: View {
                     } icon: {
                         Image("YouDoLogo").resizable().frame(width: 64, height: 64)
                     }
-                } description: {
-                    Text(model.accountService == nil
-                         ? "Keep your tasks on this device."
-                         : "Start on this device or sign in to sync your tasks.")
                 } actions: {
-                    Button("Use on this device", action: useDevice).buttonStyle(.borderedProminent)
-                    if model.accountService != nil {
-                        SignInOptions(model: model).disabled(model.accountBusy)
+                    VStack(spacing: 16) {
+                        Button("Use on this device", action: useDevice)
+                            .buttonStyle(.borderedProminent)
+
+                        SignInButton(model: model, title: "Sign-in for cross-device syncing")
+                            .buttonStyle(.bordered)
+
+                        Text("Signing in lets you access your lists from the app and the web!\nLearn more at [https://getyoudo.com](https://getyoudo.com)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    if let issue = model.accountIssue { Text(issue).foregroundStyle(.secondary) }
+                    .padding(.top, 12)
+                    .frame(maxWidth: 360)
                 }
-                .overlay(alignment: .topTrailing) { SignInButton(model: model).padding() }
             } else if let workspace = model.workspace {
                 NavigationSplitView(preferredCompactColumn: $navigation.compactColumn) {
                     WorkspaceSidebar(model: model, workspace: workspace, selected: $navigation.selected)
