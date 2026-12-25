@@ -145,7 +145,9 @@ struct WorkspaceContent: View {
                 } actions: {
                     VStack(spacing: 16) {
                         Button(action: useDevice) {
-                            Text("Use on this device").frame(maxWidth: .infinity)
+                            Text("Use on this device")
+                                .foregroundStyle(Color(uiColor: .systemBackground))
+                                .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
 
@@ -423,13 +425,16 @@ struct WorkspaceContent: View {
                             .submitLabel(.done)
                             .onSubmit(add(to: view))
 
-                        Button("Add task", systemImage: "plus", action: add(to: view))
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.circle)
-                            .controlSize(.large)
-                            .tint(.blue)
-                            .disabled(!hasText(navigation.title))
+                        let canAdd = hasText(navigation.title)
+                        Button(action: add(to: view)) {
+                            Label("Add task", systemImage: "plus")
+                                .foregroundStyle(Color(uiColor: canAdd ? .systemBackground : .secondaryLabel))
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.circle)
+                        .controlSize(.large)
+                        .disabled(!canAdd)
                     }
                     if view == "upcoming" { DatePicker("Due date", selection: $navigation.due, displayedComponents: .date) }
                     ForEach(workspace.matchingTasks(tasks, title: navigation.title), content: taskMatch)
