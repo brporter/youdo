@@ -12,7 +12,6 @@
     <key>com.apple.developer.associated-domains</key>
     <array>
         <string>webcredentials:local.getyoudo.com</string>
-        <string>webcredentials:getyoudo.com</string>
     </array>
 </dict>
 </plist>

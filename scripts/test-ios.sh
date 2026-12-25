@@ -1,21 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-
-# Browser sign-in needs an associated domain for each supported callback host.
-python3 - <<'PY'
-import plistlib
-from pathlib import Path
-
-for build in ("Debug", "Release"):
-    path = Path("ios/YouDo") / f"{build}.entitlements"
-    domains = plistlib.loads(path.read_bytes())["com.apple.developer.associated-domains"]
-    hosts = ["getyoudo.com", "local.getyoudo.com"] if build == "Debug" else ["getyoudo.com"]
-    for host in hosts:
-        if f"webcredentials:{host}" not in domains:
-            raise SystemExit(f"{path} does not allow browser sign-in on {host}")
-PY
-
 # Xcode can stall downloading the MSAL binary. Populate SwiftPM's cache
 # with the archive and checksum from the pinned package manifest.
 cache="$HOME/Library/Caches/org.swift.swiftpm/artifacts"

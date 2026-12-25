@@ -99,7 +99,7 @@ for each Services ID.
      using the actual base filename.
 
 The overrides mount the key (`.devcontainer/compose.apple.yaml:1-9`,
-`deploy/vm/compose.apple.yaml:1-13`). The backend loads the key once
+`deploy/vm/compose.apple.yaml:1-14`). The backend loads the key once
 (`backend/src/oidc/apple.rs:53-85`). It signs a five-minute token per client on
 demand and renews on the first request in the last minute or later (`backend/src/oidc/apple.rs:10-12,95-104`).
 Any signing setting requires the complete configuration. Signing takes
@@ -140,13 +140,17 @@ Keep existing static credentials until production verification.
    and sign-in. Follow [Cross-device tests](#cross-device-tests).
 
 2. Browser sign-in needs an HTTPS callback on the `YouDoAccountOrigin` host.
-   Debug supports `local.getyoudo.com` and `getyoudo.com`. Release supports
-   `getyoudo.com` (`ios/YouDo/Debug.entitlements:12-15`,
+   Debug supports `local.getyoudo.com`. Release supports
+   `getyoudo.com` (`ios/YouDo/Debug.entitlements:12-14`,
    `ios/YouDo/Release.entitlements:12-14`).
 
-   Pass `YOUDO_IOS_APP_ID` to the app container and recreate it. Use the
-   signed app’s full application identifier, including the prefix. YouDo
-   serves the association file when this setting has a value
+   The VM override sets `YOUDO_IOS_APP_ID` to the Apple team ID followed
+   by a dot and the iOS bundle ID (`deploy/vm/compose.apple.yaml:4-8`).
+   If the signed app uses a different prefix, set `YOUDO_IOS_APP_ID` in
+   the Compose environment to the full signed application identifier.
+   Other deployments must pass this setting directly to the app container.
+
+   Recreate the container. YouDo serves the file when this setting has a value
    (`backend/src/main.rs:150-158,240-242`). If another server serves the
    file, update it there. Verify that the [production file](https://getyoudo.com/.well-known/apple-app-site-association)
    or [tunnel file](https://local.getyoudo.com/.well-known/apple-app-site-association)
