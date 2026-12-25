@@ -96,12 +96,12 @@ or operating instructions into the relevant project documentation.
 
 ## Pull requests and publication
 
-Create each feature branch from the latest `main` in its own Git worktree.
-Place each worktree alongside the project folder under the same parent
-directory. For example, use `~/projects/YouDo-search` alongside
-`~/projects/YouDo`.
+Every change requires a feature branch and a pull request. Start each
+feature branch from the latest `main`.
 
-Every change requires a PR.
+Separate Git worktrees are optional. If you use one, place it alongside
+the project folder under the same parent directory.
+
 Use the requesting human’s name and GitHub account in the body, for example
 `Responsible: Bryan Porter (@brporter)`. The named person owns the decisions,
 review and impact of the change. The PR description may explain how you used AI
