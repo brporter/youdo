@@ -2,6 +2,22 @@
 set -euo pipefail
 
 image=${1:?Expected image name}
+
+# Verify the VM passes the signed app identifier for browser callbacks.
+check_association() {
+    YOUDO_APPLE_TEAM_ID=TESTTEAM01 YOUDO_APPLE_KEY_ID=TESTKEY001 \
+    YOUDO_APPLE_CLIENT_ID=test.web YOUDO_APPLE_IOS_CLIENT_ID=com.getyoudo.ios \
+    YOUDO_IOS_APP_ID="$1" docker compose -p youdo-test -f - \
+        -f deploy/vm/compose.apple.yaml config --format json \
+        <<< '{"services":{"app":{"image":"youdo:test"}}}' | python3 -c '
+import json, sys
+settings = json.load(sys.stdin)["services"]["app"]["environment"]
+if settings.get("YOUDO_IOS_APP_ID") != sys.argv[1]:
+    sys.exit("Unexpected iOS application identifier")' "$2"
+}
+check_association "" TESTTEAM01.com.getyoudo.ios
+check_association OTHERAPP01.com.getyoudo.ios OTHERAPP01.com.getyoudo.ios
+
 network=$(docker network create "youdo-test-$$-$RANDOM")
 cleanup() {
     if [[ -n ${app:-} ]]; then docker rm -f "$app" >/dev/null; fi
