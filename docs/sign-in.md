@@ -139,13 +139,19 @@ Keep existing static credentials until production verification.
    browser. Confirm the callback returns to YouDo and a task survives logout
    and sign-in. Follow [Cross-device tests](#cross-device-tests).
 
-2. For iOS HTTPS callbacks, set `YOUDO_IOS_APP_ID` to the signed application identifier on
-   the server that owns the host association file. Check the
-   [shared host](https://local.getyoudo.com/.well-known/apple-app-site-association)
-   for the signed identifier at the host root. YouDo can serve this file
-   (`backend/src/main.rs:150-158,240-242`). Debug uses `local.getyoudo.com`
-   and Release uses `getyoudo.com` (`ios/YouDo/Debug.entitlements:12-14`,
+2. Browser sign-in needs an HTTPS callback on the `YouDoAccountOrigin` host.
+   Debug supports `local.getyoudo.com` and `getyoudo.com`. Release supports
+   `getyoudo.com` (`ios/YouDo/Debug.entitlements:12-15`,
    `ios/YouDo/Release.entitlements:12-14`).
+
+   Pass `YOUDO_IOS_APP_ID` to the app container and recreate it. Use the
+   signed app’s full application identifier, including the prefix. YouDo
+   serves the association file when this setting has a value
+   (`backend/src/main.rs:150-158,240-242`). If another server serves the
+   file, update it there. Verify that the [production file](https://getyoudo.com/.well-known/apple-app-site-association)
+   or [tunnel file](https://local.getyoudo.com/.well-known/apple-app-site-association)
+   returns HTTP 200 and lists the identifier under `webcredentials.apps`.
+   Native providers can still work when this file is missing.
 3. Sign in through the tunnel on web and iOS. Repeat after five minutes
    without restarting the backend. Delete a disposable account and check
    whether YouDo revoked Apple access. Repeat in production before removing both
@@ -193,7 +199,9 @@ or one directory GUID (`backend/src/oidc.rs:237-247`).
 Add the iOS platform to the existing Entra registration. Register
 `msauth.com.getyoudo.ios://auth` and set `YOUDO_MICROSOFT_IOS_CLIENT_ID`
 equal to `YOUDO_MICROSOFT_CLIENT_ID`. Test personal, work and school accounts.
-Leave the iOS ID unset to use browser sign-in. See [MSAL setup](https://learn.microsoft.com/en-us/entra/msal/objc/single-sign-on-macos-ios).
+Leave the iOS ID unset to use browser sign-in. Check the host association
+in [Verify and rotate keys](#verify-and-rotate-keys) before testing the browser flow.
+See [MSAL setup](https://learn.microsoft.com/en-us/entra/msal/objc/single-sign-on-macos-ios).
 The server rejects different Microsoft IDs (`backend/src/oidc.rs:191-201`).
 
 ## Cross-device tests
