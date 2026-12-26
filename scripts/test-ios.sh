@@ -21,6 +21,15 @@ devices = json.load(sys.stdin)["devices"]
 print(next(d["udid"] for runtime in sorted(devices, reverse=True)
            if ".iOS-" in runtime for d in devices[runtime] if d["name"].startswith("iPhone")))')}
 directory=${YOUDO_IOS_RESULTS:-$(mktemp -d)}
+
+# Check device packaging without requiring a connected phone or signing identity.
+for configuration in Debug Release; do
+    xcodebuild build -project ios/YouDo.xcodeproj -scheme YouDo \
+      -destination 'generic/platform=iOS' -configuration "$configuration" \
+      CODE_SIGNING_ALLOWED=NO SYMROOT="$directory/products"
+    bash scripts/check-ios-frameworks.sh "$directory/products/$configuration-iphoneos/YouDo.app"
+done
+
 results="$directory/YouDo.xcresult"
 xcodebuild test -project ios/YouDo.xcodeproj -scheme YouDo \
   -destination "platform=iOS Simulator,id=$device" -only-testing:YouDoTests \
