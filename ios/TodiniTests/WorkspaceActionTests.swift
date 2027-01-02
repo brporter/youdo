@@ -398,6 +398,29 @@ extension WorkspaceActionTests {
 }
 
 extension WorkspaceActionTests {
+    func testTaskTitleAlignment() throws {
+        let view = WorkspaceContent(model: WorkspaceModel(), notifications: ReminderDelegate(),
+                                    navigation: WorkspaceNavigation(selection: "today"), started: .constant(true))
+
+        let fullLine = "MMMMMMMM"
+
+        // Compare the first letter while changing the length of the second line.
+        func leadingEdge(_ secondLine: String) throws -> Data {
+            let task = TaskRecord(title: fullLine + "\n" + secondLine)
+            let row = view.completedRows([task]).content(task)
+                .frame(width: 320)
+                .multilineTextAlignment(.center)
+
+            let image = try XCTUnwrap(ImageRenderer(content: row).cgImage)
+            let titleStart = 44 + 8 // Completion button and spacing
+            let strip = CGRect(x: titleStart, y: 0, width: 14, height: image.height)
+            return try XCTUnwrap(image.cropping(to: strip).flatMap { UIImage(cgImage: $0).pngData() })
+        }
+
+        XCTAssertEqual(try leadingEdge("M"), try leadingEdge(fullLine))
+        XCTAssertNotEqual(try leadingEdge("M"), try leadingEdge("I"))
+    }
+
     func testWorkspaceFallbacks() {
         let model = WorkspaceModel()
         let navigation = WorkspaceNavigation(selection: "search")

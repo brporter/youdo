@@ -528,6 +528,7 @@ struct WorkspaceContent: View {
         HStack {
             Button(action: openTask(task)) {
                 Text(task.title)
+                    .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
             if task.completedAt != nil {
@@ -547,7 +548,9 @@ struct WorkspaceContent: View {
             .accessibilityLabel(task.completedAt == nil ? "Complete \(task.title)" : "Reopen \(task.title)")
             Button(action: openTask(task)) {
                 VStack(alignment: .leading) {
-                    Text(task.title).foregroundStyle(.primary)
+                    Text(task.title)
+                        .multilineTextAlignment(.leading)
+                        .foregroundStyle(.primary)
                     if !task.due.isEmpty { Text((task.due < model.today && task.completedAt == nil ? "Overdue · " : "Due ") + task.due)
                         .font(.caption).foregroundStyle(.secondary) }
                     if !task.steps.isEmpty { Text("\(task.steps.filter(\.done).count) of \(task.steps.count) steps")
